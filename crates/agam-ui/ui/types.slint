@@ -1,0 +1,64 @@
+export struct HistoryItem {
+    id: string,
+    text: string,
+    asr-text: string,
+    app-name: string,
+    timestamp: string,
+    asr-engine: string,
+    llm-engine: string,
+    latency-label: string,
+    words: int,
+    archived: bool,
+    has-audio: bool,
+}
+
+export struct DictItem {
+    phrase: string,
+    replacement: string,
+    is-snippet: bool,
+    manually-added: bool,
+    freq-used: int,
+    freq-seen: int,
+}
+
+export struct SuggestionItem {
+    phrase: string,
+    replacement: string,
+}
+
+export struct NoteItem {
+    id: string,
+    title: string,
+    content: string,
+    modified: string,
+}
+
+export struct MeetingListItem {
+    id: string,
+    title: string,
+    started: string,
+    duration-label: string,
+    summary-md: string,
+}
+
+export struct MeetingSegmentItem {
+    id: int,
+    speaker-id: int,
+    speaker-label: string,
+    timestamp: string,
+    text: string,
+    color-index: int,
+}
+
+export struct ModelItem {
+    id: string,
+    display-name: string,
+    kind-label: string,
+    size-label: string,
+    status-label: string,
+    installed: bool,
+    downloading: bool,
+    corrupt: bool,
+    recommended: bool,
+    progress: float,
+}

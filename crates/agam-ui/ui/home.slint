@@ -1,0 +1,212 @@
+import { Theme } from "theme.slint";
+import { ActionBtn, Card, PillBadge, SectionTitle, StatCard } from "components.slint";
+import { HistoryItem } from "types.slint";
+
+export component HomeView inherits Rectangle {
+    in property <string> words-today: "0";
+    in property <string> total-words: "0";
+    in property <string> avg-wpm: "0 WPM";
+    in property <string> time-saved: "0m";
+    in property <string> dictation-count: "0 dictations";
+    in property <bool> is-active: false;
+    in property <string> state-label: "Idle";
+    in property <string> active-asr: "sherpa-parakeet";
+    in property <string> active-llm: "rules";
+    in property <string> active-mic: "System Default";
+    in property <HistoryItem> latest-item;
+    in property <bool> has-latest: false;
+
+    callback toggle-dictation();
+    callback trigger-polish();
+    callback open-settings();
+    callback open-history();
+    callback copy-latest(string);
+
+    background: transparent;
+
+    VerticalLayout {
+        padding: Theme.space-xl;
+        spacing: Theme.space-lg;
+        alignment: start;
+
+        SectionTitle {
+            title: "Home";
+            subtitle: "Voice dictation workspace — local-first, private, fast.";
+        }
+
+        // Quick action hero card
+        Card {
+            background: Theme.bg-surface;
+            border-color: root.is-active ? Theme.emerald.with-alpha(0.6) : Theme.border;
+
+            HorizontalLayout {
+                padding: Theme.space-lg;
+                spacing: Theme.space-md;
+                alignment: space-between;
+
+                VerticalLayout {
+                    spacing: 6px;
+                    horizontal-stretch: 1;
+
+                    HorizontalLayout {
+                        spacing: 8px;
+                        alignment: start;
+                        Rectangle {
+                            width: 10px;
+                            height: 10px;
+                            y: (parent.height - self.height) / 2;
+                            border-radius: 5px;
+                            background: root.is-active ? Theme.emerald : Theme.text-muted;
+                        }
+                        Text {
+                            text: root.is-active ? "Active — " + root.state-label : "Ready to dictate";
+                            color: Theme.text-primary;
+                            font-size: Theme.text-lg;
+                            font-weight: 700;
+                        }
+                    }
+
+                    Text {
+                        text: root.is-active
+                            ? "Speak clearly into your microphone. Press Stop when done."
+                            : "Use your global push-to-talk hotkey or start a dictation session here.";
+                        color: Theme.text-secondary;
+                        font-size: Theme.text-sm;
+                        wrap: word-wrap;
+                    }
+
+                    HorizontalLayout {
+                        spacing: 8px;
+                        padding-top: 6px;
+                        alignment: start;
+
+                        PillBadge { label: "ASR: " + root.active-asr; tint: Theme.accent; bg: Theme.accent-soft; }
+                        PillBadge { label: "LLM: " + root.active-llm; tint: Theme.emerald; bg: Theme.emerald-soft; }
+                        PillBadge { label: "Mic: " + root.active-mic; tint: Theme.text-secondary; bg: Theme.bg-elevated; }
+                    }
+                }
+
+                VerticalLayout {
+                    spacing: 8px;
+                    alignment: center;
+
+                    ActionBtn {
+                        label: root.is-active ? "Stop Dictation" : "Start Dictation";
+                        primary: !root.is-active;
+                        danger: root.is-active;
+                        min-width: 148px;
+                        clicked => { root.toggle-dictation(); }
+                    }
+                    HorizontalLayout {
+                        spacing: 8px;
+                        ActionBtn {
+                            label: "Polish";
+                            horizontal-stretch: 1;
+                            clicked => { root.trigger-polish(); }
+                        }
+                        ActionBtn {
+                            label: "Engines";
+                            horizontal-stretch: 1;
+                            clicked => { root.open-settings(); }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Metrics row
+        HorizontalLayout {
+            spacing: Theme.space-md;
+
+            StatCard {
+                horizontal-stretch: 1;
+                label: "WORDS TODAY";
+                value: root.words-today;
+                detail: "Today (UTC)";
+                accent-color: Theme.accent;
+            }
+            StatCard {
+                horizontal-stretch: 1;
+                label: "TOTAL WORDS";
+                value: root.total-words;
+                detail: root.dictation-count;
+                accent-color: Theme.text-primary;
+            }
+            StatCard {
+                horizontal-stretch: 1;
+                label: "EST. SPEED";
+                value: root.avg-wpm;
+                detail: "vs 40 WPM typing";
+                accent-color: Theme.emerald;
+            }
+            StatCard {
+                horizontal-stretch: 1;
+                label: "TIME SAVED";
+                value: root.time-saved;
+                detail: "Last 30 days";
+                accent-color: Theme.amber;
+            }
+        }
+
+        // Latest dictation preview
+        Card {
+            VerticalLayout {
+                padding: Theme.space-lg;
+                spacing: Theme.space-sm;
+
+                HorizontalLayout {
+                    alignment: space-between;
+                    Text {
+                        text: "Latest Dictation";
+                        color: Theme.text-primary;
+                        font-size: Theme.text-md;
+                        font-weight: 600;
+                        vertical-alignment: center;
+                    }
+                    ActionBtn {
+                        label: "View History";
+                        height: 28px;
+                        clicked => { root.open-history(); }
+                    }
+                }
+
+                if !root.has-latest : Text {
+                    text: "No dictations recorded yet. Start a session to see your transcripts and latency metrics here.";
+                    color: Theme.text-muted;
+                    font-size: Theme.text-sm;
+                    wrap: word-wrap;
+                }
+
+                if root.has-latest : VerticalLayout {
+                    spacing: 8px;
+                    Text {
+                        text: root.latest-item.text;
+                        color: Theme.text-primary;
+                        font-size: Theme.text-md;
+                        wrap: word-wrap;
+                    }
+                    HorizontalLayout {
+                        spacing: 8px;
+                        alignment: space-between;
+                        HorizontalLayout {
+                            spacing: 6px;
+                            PillBadge { label: root.latest-item.asr-engine; tint: Theme.accent; bg: Theme.accent-soft; }
+                            PillBadge { label: root.latest-item.latency-label; tint: Theme.amber; bg: Theme.amber-soft; }
+                            Text {
+                                text: root.latest-item.timestamp;
+                                color: Theme.text-muted;
+                                font-size: Theme.text-xs;
+                                vertical-alignment: center;
+                            }
+                        }
+                        ActionBtn {
+                            label: "Copy";
+                            height: 26px;
+                            clicked => { root.copy-latest(root.latest-item.text); }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

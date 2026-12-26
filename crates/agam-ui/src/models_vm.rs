@@ -1,0 +1,286 @@
+//! Pure-Rust view-model formatters and state-mapping helpers.
+
+use agam_core::{DictationState, RetentionPolicy};
+use agam_models::{ModelKind, ModelStatus};
+use agam_platform::PermissionStatus;
+use chrono::{DateTime, Local, Utc};
+
+use crate::icons::TrayVisualState;
+
+/// Default selectable ASR backend IDs surfaced in Settings and the system tray submenu.
+pub const DEFAULT_ASR_BACKENDS: &[&str] = &[
+    "sherpa-parakeet",
+    "sherpa-moonshine-base",
+    "whisper-turbo",
+    "whisper-small",
+    "whisper-base",
+    "cloud-openai",
+    "cloud-deepgram",
+];
+
+/// Default selectable LLM refiner backend IDs surfaced in Settings and the system tray submenu.
+pub const DEFAULT_LLM_BACKENDS: &[&str] = &["rules", "off", "ollama", "openai_compat", "gemini"];
+
+/// Format a byte count into a compact human-readable label (e.g. `464.0 MB`).
+pub fn format_bytes(bytes: u64) -> String {
+    const KB: f64 = 1024.0;
+    const MB: f64 = KB * 1024.0;
+    const GB: f64 = MB * 1024.0;
+
+    let b = bytes as f64;
+    if b >= GB {
+        format!("{:.2} GB", b / GB)
+    } else if b >= MB {
+        format!("{:.1} MB", b / MB)
+    } else if b >= KB {
+        format!("{:.0} KB", b / KB)
+    } else {
+        format!("{bytes} B")
+    }
+}
+
+/// Format a duration in milliseconds as `M:SS` or `H:MM:SS`.
+pub fn format_duration_ms(ms: i64) -> String {
+    let total_s = (ms.max(0)) / 1000;
+    let h = total_s / 3600;
+    let m = (total_s % 3600) / 60;
+    let s = total_s % 60;
+    if h > 0 {
+        format!("{h}:{m:02}:{s:02}")
+    } else {
+        format!("{m}:{s:02}")
+    }
+}
+
+/// Format saved time in seconds as `45s`, `12m`, or `2h 15m`.
+pub fn format_time_saved(seconds: i64) -> String {
+    let s = seconds.max(0);
+    if s < 60 {
+        format!("{s}s")
+    } else if s < 3600 {
+        format!("{}m", s / 60)
+    } else {
+        let h = s / 3600;
+        let m = (s % 3600) / 60;
+        format!("{h}h {m}m")
+    }
+}
+
+/// Format average dictation speed in WPM.
+pub fn format_wpm(wpm: f64) -> String {
+    if !wpm.is_finite() || wpm <= 0.0 {
+        "0 WPM".to_string()
+    } else {
+        format!("{:.0} WPM", wpm.round())
+    }
+}
+
+/// Format a word count with thousands separators.
+pub fn format_count(n: i64) -> String {
+    let s = n.max(0).to_string();
+    let bytes = s.as_bytes();
+    let mut out = String::with_capacity(s.len() + s.len() / 3);
+    for (i, &b) in bytes.iter().enumerate() {
+        if i > 0 && (bytes.len() - i).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(b as char);
+    }
+    out
+}
+
+/// Format a Unix epoch millisecond timestamp as local `YYYY-MM-DD HH:MM`.
+pub fn format_timestamp_ms(ms: i64) -> String {
+    let dt = DateTime::<Utc>::from_timestamp_millis(ms).unwrap_or(DateTime::<Utc>::UNIX_EPOCH);
+    dt.with_timezone(&Local)
+        .format("%Y-%m-%d %H:%M")
+        .to_string()
+}
+
+/// Compute normalized waveform bar heights in `[0.12, 1.0]` for the floating overlay pill.
+pub fn compute_wave_bars(level: f32, phase: f32, count: usize) -> Vec<f32> {
+    if count == 0 {
+        return Vec::new();
+    }
+    let level = level.clamp(0.0, 1.0);
+    let mid = (count as f32 - 1.0) / 2.0;
+    (0..count)
+        .map(|i| {
+            let dist = ((i as f32) - mid).abs() / mid.max(1.0);
+            let envelope = 1.0 - 0.58 * dist * dist;
+            let ripple = 0.72 + 0.28 * (phase + i as f32 * 0.85).sin();
+            (0.14 + level * 0.86 * envelope * ripple).clamp(0.12, 1.0)
+        })
+        .collect()
+}
+
+/// Map a `DictationState` to `(overlay_pill_state, human_label, tray_visual_state)`.
+pub fn map_dictation_state(state: &DictationState) -> (&'static str, String, TrayVisualState) {
+    match state {
+        DictationState::Idle => ("idle", "Idle".into(), TrayVisualState::Idle),
+        DictationState::Arming => ("listening", "Starting…".into(), TrayVisualState::Listening),
+        DictationState::Recording => ("listening", "Listening…".into(), TrayVisualState::Listening),
+        DictationState::Finalizing => (
+            "processing",
+            "Finalizing…".into(),
+            TrayVisualState::Processing,
+        ),
+        DictationState::Transcribing => (
+            "processing",
+            "Transcribing…".into(),
+            TrayVisualState::Processing,
+        ),
+        DictationState::PostProcessing => (
+            "processing",
+            "Cleaning up…".into(),
+            TrayVisualState::Processing,
+        ),
+        DictationState::Refining => (
+            "processing",
+            "Refining…".into(),
+            TrayVisualState::Processing,
+        ),
+        DictationState::Inserting => (
+            "processing",
+            "Inserting…".into(),
+            TrayVisualState::Processing,
+        ),
+        DictationState::Saved => ("done", "Saved".into(), TrayVisualState::Idle),
+        DictationState::Cancelled => ("idle", "Cancelled".into(), TrayVisualState::Idle),
+        DictationState::Error(msg) => ("error", format!("Error: {msg}"), TrayVisualState::Idle),
+    }
+}
+
+/// Map `RetentionPolicy` to the Settings ComboBox index.
+pub fn retention_to_index(policy: RetentionPolicy) -> i32 {
+    match policy {
+        RetentionPolicy::Forever => 0,
+        RetentionPolicy::Days(d) if d <= 7 => 2,
+        RetentionPolicy::Days(_) => 1,
+        RetentionPolicy::Never => 3,
+    }
+}
+
+/// Map the Settings ComboBox index back to a `RetentionPolicy`.
+pub fn index_to_retention(idx: i32) -> RetentionPolicy {
+    match idx {
+        0 => RetentionPolicy::Forever,
+        2 => RetentionPolicy::Days(7),
+        3 => RetentionPolicy::Never,
+        _ => RetentionPolicy::Days(30),
+    }
+}
+
+/// Human-readable label for OS permission status.
+pub fn permission_label(status: PermissionStatus) -> &'static str {
+    match status {
+        PermissionStatus::Granted => "Granted",
+        PermissionStatus::Denied => "Denied",
+        PermissionStatus::NotDetermined => "Not Set",
+        PermissionStatus::NotRequired => "Not Required",
+    }
+}
+
+/// Human-readable badge text for a model kind.
+pub fn model_kind_label(kind: ModelKind) -> &'static str {
+    match kind {
+        ModelKind::Asr => "ASR",
+        ModelKind::Vad => "VAD",
+        ModelKind::Llm => "LLM",
+        ModelKind::Diarization => "DIAR",
+        ModelKind::Punctuation => "PUNCT",
+    }
+}
+
+/// Convert `ModelStatus` into `(label, installed, downloading, corrupt, progress_0_1)`.
+pub fn model_status_info(status: &ModelStatus) -> (String, bool, bool, bool, f32) {
+    match status {
+        ModelStatus::NotInstalled => ("Not installed".into(), false, false, false, 0.0),
+        ModelStatus::Downloading { downloaded, total } => {
+            let frac = match total {
+                Some(t) if *t > 0 => (*downloaded as f64 / *t as f64).clamp(0.0, 1.0) as f32,
+                _ => 0.0,
+            };
+            (format!("{:.0}%", frac * 100.0), false, true, false, frac)
+        }
+        ModelStatus::Installed { .. } => ("Installed".into(), true, false, false, 1.0),
+        ModelStatus::Corrupt { .. } => ("Corrupt".into(), false, false, true, 0.0),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn formatters_produce_expected_output() {
+        assert_eq!(format_bytes(512), "512 B");
+        assert_eq!(format_bytes(2048), "2 KB");
+        assert_eq!(format_bytes(5 * 1024 * 1024), "5.0 MB");
+        assert_eq!(format_bytes(2 * 1024 * 1024 * 1024), "2.00 GB");
+
+        assert_eq!(format_duration_ms(0), "0:00");
+        assert_eq!(format_duration_ms(65_000), "1:05");
+        assert_eq!(format_duration_ms(3_723_000), "1:02:03");
+
+        assert_eq!(format_time_saved(42), "42s");
+        assert_eq!(format_time_saved(180), "3m");
+        assert_eq!(format_time_saved(3_900), "1h 5m");
+
+        assert_eq!(format_wpm(0.0), "0 WPM");
+        assert_eq!(format_wpm(142.6), "143 WPM");
+
+        assert_eq!(format_count(0), "0");
+        assert_eq!(format_count(999), "999");
+        assert_eq!(format_count(12_345), "12,345");
+        assert_eq!(format_count(1_234_567), "1,234,567");
+    }
+
+    #[test]
+    fn wave_bars_stay_bounded_and_peak_in_center() {
+        let silent = compute_wave_bars(0.0, 0.0, 9);
+        assert_eq!(silent.len(), 9);
+        assert!(silent.iter().all(|&v| (0.12..=0.20).contains(&v)));
+
+        let loud = compute_wave_bars(1.0, 0.0, 9);
+        assert!(loud.iter().all(|&v| (0.12..=1.0).contains(&v)));
+        assert!(loud[4] > loud[0]);
+    }
+
+    #[test]
+    fn retention_roundtrip_and_state_mapping() {
+        assert_eq!(retention_to_index(RetentionPolicy::Forever), 0);
+        assert_eq!(retention_to_index(RetentionPolicy::Days(30)), 1);
+        assert_eq!(retention_to_index(RetentionPolicy::Days(7)), 2);
+        assert_eq!(retention_to_index(RetentionPolicy::Never), 3);
+        assert_eq!(index_to_retention(0), RetentionPolicy::Forever);
+        assert_eq!(index_to_retention(1), RetentionPolicy::Days(30));
+        assert_eq!(index_to_retention(2), RetentionPolicy::Days(7));
+        assert_eq!(index_to_retention(3), RetentionPolicy::Never);
+
+        let (pill, label, tray) = map_dictation_state(&DictationState::Recording);
+        assert_eq!(pill, "listening");
+        assert_eq!(label, "Listening…");
+        assert_eq!(tray, TrayVisualState::Listening);
+
+        let (pill, _, tray) = map_dictation_state(&DictationState::Refining);
+        assert_eq!(pill, "processing");
+        assert_eq!(tray, TrayVisualState::Processing);
+
+        let (pill, msg, tray) = map_dictation_state(&DictationState::Error("mic lost".into()));
+        assert_eq!(pill, "error");
+        assert!(msg.contains("mic lost"));
+        assert_eq!(tray, TrayVisualState::Idle);
+    }
+
+    #[test]
+    fn model_status_progress_mapping() {
+        let (lbl, inst, dl, corr, prog) = model_status_info(&ModelStatus::Downloading {
+            downloaded: 25,
+            total: Some(100),
+        });
+        assert_eq!(lbl, "25%");
+        assert!(!inst && dl && !corr);
+        assert!((prog - 0.25).abs() < 1e-5);
+    }
+}

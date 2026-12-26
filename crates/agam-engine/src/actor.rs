@@ -1,0 +1,1816 @@
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use agam_asr::{AsrOptions, BackendId, BackendRegistry, StreamingSession};
+use agam_audio::{
+    AudioCapture, AudioCaptureStream, AudioFrame, LoopbackCapture, Vad, normalize_rms,
+};
+use agam_core::{
+    AgamEvent, AppContext, BackendKind, Config, DictationMode, DictationState, PasteOutcome,
+    PolishStatus, TextBoxInfo,
+};
+use agam_llm::guardrails::{
+    MAX_LENGTH_DEVIATION_RATIO, strip_thinking_tags, within_length_guardrail,
+};
+use agam_llm::{PolishRequest, RefineRequest, RefinerRegistry};
+use agam_meeting::{
+    AcousticEmbedder, AudioChannel, ChunkedRecorder, DiarizationConfig, Diarizer, MeetingDetector,
+    ProcessObservation, RecorderConfig, finalize_meeting,
+};
+use agam_platform::{HotkeyEvent, HotkeyKind, InsertStrategy, Platform};
+use agam_store::{
+    DictionaryEntry as StoreDictionaryEntry, HistoryRecord, NoteRecord, PolishRecord, Store,
+    count_words, now_ms,
+};
+use agam_text::TextProcessor;
+use tokio::sync::{broadcast, mpsc};
+use tokio::time::Sleep;
+use uuid::Uuid;
+
+use crate::builder::EngineOptions;
+use crate::pipeline::{
+    convert_dictionary_entries, normalized_app_name, polish_status_db_str, tone_for_category,
+};
+use crate::{EngineCommand, EngineHandle, EngineStatus};
+
+struct ActiveCapture {
+    mode: DictationMode,
+    hands_free: bool,
+    context: AppContext,
+    textbox: TextBoxInfo,
+    stream: Option<Box<dyn AudioCaptureStream>>,
+    frame_rx: mpsc::Receiver<AudioFrame>,
+    samples: Vec<f32>,
+    sample_rate: u32,
+    vad: Box<dyn Vad>,
+    saw_speech: bool,
+    silence_ms: u64,
+    speech_ms: u64,
+    last_level_emit: Instant,
+    streaming: Option<Box<dyn StreamingSession>>,
+    partial_rx: Option<mpsc::Receiver<String>>,
+}
+
+struct ArmingState {
+    mode: DictationMode,
+    hands_free: bool,
+    context: AppContext,
+    textbox: TextBoxInfo,
+    deadline: std::pin::Pin<Box<Sleep>>,
+}
+
+struct UndoPolishEntry {
+    polish_id: String,
+    original_text: String,
+}
+
+struct ActiveMeeting {
+    recorder: ChunkedRecorder,
+    mic_stream: Option<Box<dyn AudioCaptureStream>>,
+    mic_rx: Option<mpsc::Receiver<AudioFrame>>,
+    loop_stream: Option<Box<dyn AudioCaptureStream>>,
+    loop_rx: Option<mpsc::Receiver<AudioFrame>>,
+}
+
+struct PendingEditCheck {
+    inserted_text: String,
+    original_before_caret: String,
+    app_name: String,
+    deadline: std::pin::Pin<Box<Sleep>>,
+}
+
+/// Core Tokio actor orchestrating Agam's dictation, polish, command, scratchpad,
+/// hot-swap, maintenance, and meeting workflows.
+pub struct AgamEngine {
+    config: Config,
+    platform: Arc<dyn Platform>,
+    store: Store,
+    asr_registry: Arc<BackendRegistry>,
+    llm_registry: Arc<RefinerRegistry>,
+    audio_capture: Arc<dyn AudioCapture>,
+    loopback_capture: Arc<dyn LoopbackCapture>,
+    vad_factory: Arc<dyn Fn() -> Box<dyn Vad> + Send + Sync>,
+    text_processor: Arc<dyn TextProcessor>,
+    options: EngineOptions,
+
+    state: DictationState,
+    mode: DictationMode,
+    paused: bool,
+    last_dictated_text: Option<String>,
+    undo_polish: Option<UndoPolishEntry>,
+    active_scratchpad_note_id: Option<String>,
+
+    arming: Option<ArmingState>,
+    capture: Option<ActiveCapture>,
+    active_meeting: Option<ActiveMeeting>,
+    meeting_detector: MeetingDetector,
+    pending_edit_checks: Vec<PendingEditCheck>,
+
+    cmd_tx: mpsc::Sender<EngineCommand>,
+    cmd_rx: mpsc::Receiver<EngineCommand>,
+    event_tx: broadcast::Sender<AgamEvent>,
+    hotkey_rx: mpsc::Receiver<HotkeyEvent>,
+}
+
+/// Spawn an [`AgamEngine`] actor on the current Tokio runtime and return its handle and join handle.
+pub fn spawn_engine_actor(engine: AgamEngine) -> (EngineHandle, tokio::task::JoinHandle<()>) {
+    let handle = engine.handle();
+    let task = tokio::spawn(engine.run());
+    (handle, task)
+}
+
+impl AgamEngine {
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn new(
+        config: Config,
+        platform: Arc<dyn Platform>,
+        store: Store,
+        asr_registry: Arc<BackendRegistry>,
+        llm_registry: Arc<RefinerRegistry>,
+        audio_capture: Arc<dyn AudioCapture>,
+        loopback_capture: Arc<dyn LoopbackCapture>,
+        vad_factory: Arc<dyn Fn() -> Box<dyn Vad> + Send + Sync>,
+        text_processor: Arc<dyn TextProcessor>,
+        options: EngineOptions,
+    ) -> Self {
+        let (cmd_tx, cmd_rx) = mpsc::channel(options.command_channel_capacity.max(16));
+        let (event_tx, _) = broadcast::channel(options.event_channel_capacity.max(32));
+        let hotkey_rx = platform.hotkeys().subscribe();
+        let meeting_detector = MeetingDetector::new(options.meeting_cooldown, true);
+
+        Self {
+            config,
+            platform,
+            store,
+            asr_registry,
+            llm_registry,
+            audio_capture,
+            loopback_capture,
+            vad_factory,
+            text_processor,
+            options,
+            state: DictationState::Idle,
+            mode: DictationMode::Dictation,
+            paused: false,
+            last_dictated_text: None,
+            undo_polish: None,
+            active_scratchpad_note_id: None,
+            arming: None,
+            capture: None,
+            active_meeting: None,
+            meeting_detector,
+            pending_edit_checks: Vec::new(),
+            cmd_tx,
+            cmd_rx,
+            event_tx,
+            hotkey_rx,
+        }
+    }
+
+    /// Return a cloneable [`EngineHandle`] connected to this engine instance.
+    pub fn handle(&self) -> EngineHandle {
+        EngineHandle::new(self.cmd_tx.clone(), self.event_tx.clone())
+    }
+
+    /// Run the engine actor loop until [`EngineCommand::Shutdown`] or all senders drop.
+    pub async fn run(mut self) {
+        let mut maintenance_tick = tokio::time::interval(
+            self.options
+                .maintenance_interval
+                .max(Duration::from_secs(1)),
+        );
+        maintenance_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        // Consume the immediate first tick so we don't prune/unload at startup.
+        maintenance_tick.tick().await;
+
+        let mut meeting_tick = tokio::time::interval(
+            self.options
+                .meeting_poll_interval
+                .max(Duration::from_secs(1)),
+        );
+        meeting_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        meeting_tick.tick().await;
+
+        loop {
+            let arming_fut = async {
+                if let Some(arm) = &mut self.arming {
+                    arm.deadline.as_mut().await;
+                } else {
+                    std::future::pending::<()>().await;
+                }
+            };
+
+            let (cap_frame_rx, cap_partial_rx) = match &mut self.capture {
+                Some(cap) => (Some(&mut cap.frame_rx), cap.partial_rx.as_mut()),
+                None => (None, None),
+            };
+            let frame_fut = async {
+                if let Some(rx) = cap_frame_rx {
+                    rx.recv().await
+                } else {
+                    std::future::pending::<Option<AudioFrame>>().await
+                }
+            };
+            let partial_fut = async {
+                if let Some(rx) = cap_partial_rx {
+                    rx.recv().await
+                } else {
+                    std::future::pending::<Option<String>>().await
+                }
+            };
+
+            let (mtg_mic_rx, mtg_loop_rx) = match &mut self.active_meeting {
+                Some(mtg) => (mtg.mic_rx.as_mut(), mtg.loop_rx.as_mut()),
+                None => (None, None),
+            };
+            let meeting_mic_fut = async {
+                if let Some(rx) = mtg_mic_rx {
+                    rx.recv().await
+                } else {
+                    std::future::pending::<Option<AudioFrame>>().await
+                }
+            };
+            let meeting_loop_fut = async {
+                if let Some(rx) = mtg_loop_rx {
+                    rx.recv().await
+                } else {
+                    std::future::pending::<Option<AudioFrame>>().await
+                }
+            };
+
+            let edit_check_fut = async {
+                if let Some(first) = self.pending_edit_checks.first_mut() {
+                    first.deadline.as_mut().await;
+                } else {
+                    std::future::pending::<()>().await;
+                }
+            };
+
+            tokio::select! {
+                cmd = self.cmd_rx.recv() => {
+                    match cmd {
+                        Some(EngineCommand::Shutdown) | None => {
+                            self.cancel_active_capture();
+                            if self.active_meeting.is_some() {
+                                self.stop_meeting().await;
+                            }
+                            break;
+                        }
+                        Some(c) => self.handle_command(c).await,
+                    }
+                }
+                hk = self.hotkey_rx.recv() => {
+                    if let Some(event) = hk {
+                        self.handle_hotkey(event).await;
+                    }
+                }
+                _ = arming_fut => {
+                    self.complete_arming().await;
+                }
+                maybe_frame = frame_fut => {
+                    if let Some(frame) = maybe_frame {
+                        let should_stop = self.handle_audio_frame(frame).await;
+                        if should_stop {
+                            self.finalize_capture().await;
+                        }
+                    } else if self.capture.is_some() {
+                        // Frame channel closed unexpectedly (e.g., mic unplugged or test dropped sender).
+                        self.finalize_capture().await;
+                    }
+                }
+                maybe_partial = partial_fut => {
+                    if let Some(text) = maybe_partial {
+                        self.emit(AgamEvent::Partial(text));
+                    } else if let Some(cap) = &mut self.capture {
+                        cap.partial_rx = None;
+                    }
+                }
+                maybe_mtg_mic = meeting_mic_fut => {
+                    if let Some(frame) = maybe_mtg_mic {
+                        if let Some(mtg) = &mut self.active_meeting
+                            && let Err(e) = mtg.recorder.push_samples(AudioChannel::Mic, &frame.samples)
+                        {
+                            tracing::warn!(error = %e, "meeting mic chunk push failed");
+                        }
+                    } else if let Some(mtg) = &mut self.active_meeting {
+                        mtg.mic_rx = None;
+                    }
+                }
+                maybe_mtg_loop = meeting_loop_fut => {
+                    if let Some(frame) = maybe_mtg_loop {
+                        if let Some(mtg) = &mut self.active_meeting
+                            && let Err(e) = mtg.recorder.push_samples(AudioChannel::Loopback, &frame.samples)
+                        {
+                            tracing::warn!(error = %e, "meeting loopback chunk push failed");
+                        }
+                    } else if let Some(mtg) = &mut self.active_meeting {
+                        mtg.loop_rx = None;
+                    }
+                }
+                _ = edit_check_fut => {
+                    if !self.pending_edit_checks.is_empty() {
+                        let check = self.pending_edit_checks.remove(0);
+                        self.run_edit_detection(check).await;
+                    }
+                }
+                _ = maintenance_tick.tick() => {
+                    self.run_maintenance().await;
+                }
+                _ = meeting_tick.tick() => {
+                    self.poll_meetings();
+                }
+            }
+        }
+    }
+
+    fn emit(&self, event: AgamEvent) {
+        let _ = self.event_tx.send(event);
+    }
+
+    fn set_state(&mut self, next: DictationState) {
+        self.state = next.clone();
+        self.emit(AgamEvent::StateChanged {
+            state: next,
+            mode: self.mode,
+        });
+    }
+
+    async fn settle_to_idle(&mut self) {
+        if !self.options.transient_state_hold.is_zero() {
+            tokio::time::sleep(self.options.transient_state_hold).await;
+        }
+        self.set_state(DictationState::Idle);
+    }
+
+    fn status_snapshot(&self) -> EngineStatus {
+        let active_asr = self.asr_registry.active().id().to_string();
+        let active_llm = self.llm_registry.active_id();
+        EngineStatus {
+            state: self.state.clone(),
+            mode: self.mode,
+            active_asr,
+            active_llm,
+            recording_meeting: self.active_meeting.is_some(),
+        }
+    }
+
+    async fn handle_command(&mut self, cmd: EngineCommand) {
+        match cmd {
+            EngineCommand::StartCapture { mode } => {
+                if self.paused {
+                    tracing::debug!("ignoring StartCapture while engine is paused");
+                    return;
+                }
+                self.begin_capture(mode, false, Duration::ZERO).await;
+            }
+            EngineCommand::StopCapture => {
+                if self.arming.is_some() {
+                    self.cancel_active_capture();
+                    self.set_state(DictationState::Cancelled);
+                    self.settle_to_idle().await;
+                } else if self.capture.is_some() {
+                    self.finalize_capture().await;
+                }
+            }
+            EngineCommand::Cancel => {
+                if self.arming.is_some() || self.capture.is_some() || self.state.is_active() {
+                    self.cancel_active_capture();
+                    self.set_state(DictationState::Cancelled);
+                    self.settle_to_idle().await;
+                }
+            }
+            EngineCommand::ToggleHandsFree => {
+                if self.paused {
+                    return;
+                }
+                if self.capture.is_some() {
+                    self.finalize_capture().await;
+                } else if self.arming.is_some() {
+                    self.complete_arming().await;
+                    if let Some(cap) = &mut self.capture {
+                        cap.hands_free = true;
+                    }
+                } else {
+                    self.begin_capture(DictationMode::Dictation, true, Duration::ZERO)
+                        .await;
+                }
+            }
+            EngineCommand::ReloadConfig(new_cfg) => {
+                if let Err(e) = new_cfg.validate() {
+                    self.emit(AgamEvent::Error {
+                        stage: "config".into(),
+                        message: format!("invalid config rejected: {e}"),
+                    });
+                    return;
+                }
+                self.config = *new_cfg;
+                if self
+                    .asr_registry
+                    .set_active(&BackendId::from(self.config.asr.default.as_str()))
+                    .is_ok()
+                {
+                    self.emit(AgamEvent::BackendSwitched {
+                        kind: BackendKind::Asr,
+                        id: self.config.asr.default.clone(),
+                    });
+                }
+                let _ = self
+                    .asr_registry
+                    .set_fallback(&BackendId::from(self.config.asr.fallback.as_str()));
+                if self.llm_registry.switch(&self.config.llm.default).is_ok() {
+                    self.emit(AgamEvent::BackendSwitched {
+                        kind: BackendKind::Llm,
+                        id: self.config.llm.default.clone(),
+                    });
+                }
+            }
+            EngineCommand::SwitchAsrBackend { id } => {
+                let backend_id = BackendId::from(id.as_str());
+                match self.asr_registry.set_active(&backend_id) {
+                    Ok(()) => {
+                        self.config.asr.default = id.clone();
+                        self.emit(AgamEvent::BackendSwitched {
+                            kind: BackendKind::Asr,
+                            id,
+                        });
+                    }
+                    Err(e) => {
+                        self.emit(AgamEvent::Error {
+                            stage: "switch_asr".into(),
+                            message: e.to_string(),
+                        });
+                    }
+                }
+            }
+            EngineCommand::SwitchLlmBackend { id } => match self.llm_registry.switch(&id) {
+                Ok(_) => {
+                    self.config.llm.default = id.clone();
+                    self.emit(AgamEvent::BackendSwitched {
+                        kind: BackendKind::Llm,
+                        id,
+                    });
+                }
+                Err(e) => {
+                    self.emit(AgamEvent::Error {
+                        stage: "switch_llm".into(),
+                        message: e.to_string(),
+                    });
+                }
+            },
+            EngineCommand::PasteLast => {
+                if let Some(text) = self.last_dictated_text.clone() {
+                    match self.platform.inserter().insert(&text, InsertStrategy::Auto) {
+                        Ok(outcome) => self.emit(AgamEvent::Inserted { outcome }),
+                        Err(e) => self.emit(AgamEvent::Error {
+                            stage: "paste_last".into(),
+                            message: e.to_string(),
+                        }),
+                    }
+                } else {
+                    self.emit(AgamEvent::Error {
+                        stage: "paste_last".into(),
+                        message: "no dictated text available to paste".into(),
+                    });
+                }
+            }
+            EngineCommand::UndoPolish => {
+                if let Some(entry) = self.undo_polish.take() {
+                    match self
+                        .platform
+                        .inserter()
+                        .insert(&entry.original_text, InsertStrategy::Auto)
+                    {
+                        Ok(outcome) => {
+                            if let Err(e) =
+                                self.store.mark_polish_undone(&entry.polish_id, true).await
+                            {
+                                tracing::warn!(error = %e, "failed to mark polish undone in store");
+                            }
+                            self.emit(AgamEvent::Inserted { outcome });
+                        }
+                        Err(e) => {
+                            // Restore undo entry so caller can retry.
+                            self.undo_polish = Some(entry);
+                            self.emit(AgamEvent::Error {
+                                stage: "undo_polish".into(),
+                                message: e.to_string(),
+                            });
+                        }
+                    }
+                } else {
+                    self.emit(AgamEvent::Error {
+                        stage: "undo_polish".into(),
+                        message: "no recent polish operation to undo".into(),
+                    });
+                }
+            }
+            EngineCommand::SetPaused(paused) => {
+                self.paused = paused;
+                if paused && (self.arming.is_some() || self.capture.is_some()) {
+                    self.cancel_active_capture();
+                    self.set_state(DictationState::Cancelled);
+                    self.settle_to_idle().await;
+                }
+            }
+            EngineCommand::StartMeeting { title } => {
+                self.start_meeting(title).await;
+            }
+            EngineCommand::StopMeeting => {
+                self.stop_meeting().await;
+            }
+            EngineCommand::GetStatus(reply) => {
+                let _ = reply.send(self.status_snapshot());
+            }
+            EngineCommand::RerunHistory { id, asr_id, llm_id } => {
+                self.rerun_history(id, asr_id, llm_id).await;
+            }
+            EngineCommand::Shutdown => {}
+        }
+    }
+
+    async fn handle_hotkey(&mut self, event: HotkeyEvent) {
+        if self.paused && !matches!(event, HotkeyEvent::Pressed(HotkeyKind::Cancel)) {
+            return;
+        }
+        match event {
+            HotkeyEvent::Pressed(HotkeyKind::PushToTalk) => {
+                if self.arming.is_none() && self.capture.is_none() && !self.state.is_active() {
+                    let hold = Duration::from_millis(self.config.hotkeys.hold_threshold_ms);
+                    self.begin_capture(DictationMode::Dictation, false, hold)
+                        .await;
+                }
+            }
+            HotkeyEvent::Released(HotkeyKind::PushToTalk) => {
+                if self.arming.is_some() && self.mode == DictationMode::Dictation {
+                    self.cancel_active_capture();
+                    self.set_state(DictationState::Cancelled);
+                    self.settle_to_idle().await;
+                } else if let Some(cap) = &self.capture
+                    && cap.mode == DictationMode::Dictation
+                    && !cap.hands_free
+                {
+                    self.finalize_capture().await;
+                }
+            }
+            HotkeyEvent::DoubleTapped(HotkeyKind::PushToTalk)
+            | HotkeyEvent::Pressed(HotkeyKind::HandsFree)
+            | HotkeyEvent::DoubleTapped(HotkeyKind::HandsFree) => {
+                if self.capture.is_some() {
+                    self.finalize_capture().await;
+                } else if self.arming.is_some() {
+                    self.complete_arming().await;
+                    if let Some(cap) = &mut self.capture {
+                        cap.hands_free = true;
+                    }
+                } else {
+                    self.begin_capture(DictationMode::Dictation, true, Duration::ZERO)
+                        .await;
+                }
+            }
+            HotkeyEvent::Pressed(HotkeyKind::Polish) => {
+                if self.arming.is_none() && self.capture.is_none() && !self.state.is_active() {
+                    self.begin_capture(DictationMode::Polish, false, Duration::ZERO)
+                        .await;
+                } else if let Some(cap) = &self.capture
+                    && cap.mode == DictationMode::Polish
+                {
+                    self.finalize_capture().await;
+                }
+            }
+            HotkeyEvent::Released(HotkeyKind::Polish) => {
+                if let Some(cap) = &self.capture
+                    && cap.mode == DictationMode::Polish
+                    && !cap.hands_free
+                {
+                    self.finalize_capture().await;
+                }
+            }
+            HotkeyEvent::Pressed(HotkeyKind::Scratchpad) => {
+                if self.arming.is_none() && self.capture.is_none() && !self.state.is_active() {
+                    self.begin_capture(DictationMode::Scratchpad, true, Duration::ZERO)
+                        .await;
+                } else if let Some(cap) = &self.capture
+                    && cap.mode == DictationMode::Scratchpad
+                {
+                    self.finalize_capture().await;
+                }
+            }
+            HotkeyEvent::Pressed(HotkeyKind::Cancel)
+                if self.arming.is_some() || self.capture.is_some() || self.state.is_active() =>
+            {
+                self.cancel_active_capture();
+                self.set_state(DictationState::Cancelled);
+                self.settle_to_idle().await;
+            }
+            _ => {}
+        }
+    }
+
+    async fn begin_capture(&mut self, mode: DictationMode, hands_free: bool, arm_delay: Duration) {
+        if self.capture.is_some() || self.arming.is_some() {
+            return;
+        }
+
+        // Capture focused app context and textbox snapshot BEFORE any focus shifts.
+        let textbox = self
+            .platform
+            .context()
+            .focused_textbox()
+            .unwrap_or_default();
+        let mut context = self
+            .platform
+            .context()
+            .active_context()
+            .unwrap_or_else(|_| textbox.app_context.clone());
+        if context.app_name.is_empty() && !textbox.app_context.app_name.is_empty() {
+            context = textbox.app_context.clone();
+        }
+
+        self.mode = mode;
+
+        // Validate Polish preconditions early so we never record useless audio.
+        if mode == DictationMode::Polish {
+            if !textbox.is_editable {
+                self.record_polish_early_error(&context, "", PolishStatus::NotEditable)
+                    .await;
+                self.emit(AgamEvent::Error {
+                    stage: "polish".into(),
+                    message: "focused text box is not editable".into(),
+                });
+                self.set_state(DictationState::Error("target is not editable".into()));
+                self.settle_to_idle().await;
+                return;
+            }
+            let selected = textbox.selected_text.as_deref().unwrap_or("").trim();
+            if selected.is_empty() {
+                self.record_polish_early_error(&context, "", PolishStatus::NoText)
+                    .await;
+                self.emit(AgamEvent::Error {
+                    stage: "polish".into(),
+                    message: "no text selected for polish mode".into(),
+                });
+                self.set_state(DictationState::Error("no text selected".into()));
+                self.settle_to_idle().await;
+                return;
+            }
+        }
+
+        self.set_state(DictationState::Arming);
+        self.arming = Some(ArmingState {
+            mode,
+            hands_free,
+            context,
+            textbox,
+            deadline: Box::pin(tokio::time::sleep(arm_delay)),
+        });
+
+        if arm_delay.is_zero() {
+            self.complete_arming().await;
+        }
+    }
+
+    async fn complete_arming(&mut self) {
+        let Some(arm) = self.arming.take() else {
+            return;
+        };
+
+        let sample_rate = self.config.audio.sample_rate;
+        let pre_roll_ms = self.config.audio.pre_roll_ms;
+        let (frame_tx, frame_rx) = mpsc::channel(256);
+
+        let stream = match self.audio_capture.start(
+            self.config.audio.device.as_deref(),
+            sample_rate,
+            pre_roll_ms,
+            frame_tx,
+        ) {
+            Ok(s) => s,
+            Err(e) => {
+                let msg = format!("audio capture failed: {e}");
+                self.emit(AgamEvent::Error {
+                    stage: "audio_capture".into(),
+                    message: msg.clone(),
+                });
+                self.set_state(DictationState::Error(msg));
+                self.settle_to_idle().await;
+                return;
+            }
+        };
+
+        // Optionally start streaming ASR session for live partial transcripts.
+        let (streaming, partial_rx) = self.maybe_start_stream(&arm.context).await;
+
+        self.capture = Some(ActiveCapture {
+            mode: arm.mode,
+            hands_free: arm.hands_free,
+            context: arm.context,
+            textbox: arm.textbox,
+            stream: Some(stream),
+            frame_rx,
+            samples: Vec::new(),
+            sample_rate,
+            vad: (self.vad_factory)(),
+            saw_speech: false,
+            silence_ms: 0,
+            speech_ms: 0,
+            last_level_emit: Instant::now() - self.options.level_emit_interval,
+            streaming,
+            partial_rx,
+        });
+
+        self.set_state(DictationState::Recording);
+    }
+
+    async fn maybe_start_stream(
+        &mut self,
+        context: &AppContext,
+    ) -> (
+        Option<Box<dyn StreamingSession>>,
+        Option<mpsc::Receiver<String>>,
+    ) {
+        let engine = self
+            .asr_registry
+            .resolve_for_app(&self.config.asr, Some(&context.app_name));
+        if !engine.capabilities().streaming || !engine.is_available().await {
+            return (None, None);
+        }
+        let (partial_tx, partial_rx) = mpsc::channel(32);
+        let opts = AsrOptions {
+            language: self.config.asr.language.clone(),
+            ..Default::default()
+        };
+        match engine.start_stream(&opts, partial_tx).await {
+            Ok(session) => (Some(session), Some(partial_rx)),
+            Err(e) => {
+                tracing::debug!(error = %e, "streaming ASR unavailable; falling back to batch");
+                (None, None)
+            }
+        }
+    }
+
+    async fn handle_audio_frame(&mut self, frame: AudioFrame) -> bool {
+        let Some(cap) = &mut self.capture else {
+            return false;
+        };
+
+        let sr = if frame.sample_rate > 0 {
+            frame.sample_rate
+        } else {
+            cap.sample_rate
+        };
+        cap.sample_rate = sr;
+        cap.samples.extend_from_slice(&frame.samples);
+
+        // Emit throttled normalized audio level (~30 Hz).
+        let now = Instant::now();
+        if now.duration_since(cap.last_level_emit) >= self.options.level_emit_interval {
+            let level = normalize_rms(frame.rms);
+            let _ = self.event_tx.send(AgamEvent::AudioLevel(level));
+            cap.last_level_emit = now;
+        }
+
+        // Feed streaming session if active.
+        if let Some(session) = &mut cap.streaming
+            && let Err(e) = session.push_audio(&frame.samples, sr).await
+        {
+            tracing::debug!(error = %e, "streaming session push failed");
+            cap.streaming = None;
+        }
+
+        // Update VAD and auto-stop on hands-free silence timeout.
+        let frame_ms = ((frame.samples.len() as u64) * 1000) / u64::from(sr.max(1));
+        if let Ok(decision) = cap.vad.process(&frame.samples, sr) {
+            if decision.is_speech {
+                cap.saw_speech = true;
+                cap.silence_ms = 0;
+                cap.speech_ms = cap.speech_ms.saturating_add(frame_ms);
+            } else if cap.saw_speech {
+                cap.silence_ms = cap.silence_ms.saturating_add(frame_ms);
+                if cap.hands_free && cap.silence_ms >= u64::from(self.config.audio.vad_silence_ms) {
+                    return true;
+                }
+            }
+        }
+
+        false
+    }
+
+    fn cancel_active_capture(&mut self) {
+        self.arming = None;
+        if let Some(mut cap) = self.capture.take() {
+            if let Some(mut stream) = cap.stream.take() {
+                let _ = stream.stop();
+            }
+            if let Some(session) = cap.streaming.take() {
+                session.cancel();
+            }
+        }
+    }
+
+    async fn finalize_capture(&mut self) {
+        let Some(mut cap) = self.capture.take() else {
+            return;
+        };
+
+        self.set_state(DictationState::Finalizing);
+
+        // Drain any remaining queued audio frames before stopping.
+        while let Ok(frame) = cap.frame_rx.try_recv() {
+            cap.samples.extend_from_slice(&frame.samples);
+            if frame.sample_rate > 0 {
+                cap.sample_rate = frame.sample_rate;
+            }
+        }
+
+        let stream_samples = if let Some(mut stream) = cap.stream.take() {
+            match stream.stop() {
+                Ok(s) => s,
+                Err(e) => {
+                    tracing::warn!(error = %e, "error stopping audio capture stream");
+                    Vec::new()
+                }
+            }
+        } else {
+            Vec::new()
+        };
+
+        let samples = if !stream_samples.is_empty() {
+            stream_samples
+        } else {
+            cap.samples
+        };
+        let sample_rate = cap.sample_rate.max(1);
+        let duration_ms = ((samples.len() as u64) * 1000) / u64::from(sample_rate);
+        let total_started = Instant::now();
+
+        // Cancel streaming session (we use registry routing for final batch transcription
+        // with hotwords and automatic fallback unless streaming gave us a sole engine result).
+        if let Some(session) = cap.streaming.take() {
+            session.cancel();
+        }
+
+        // Load dictionary entries / snippets / hotwords from Store.
+        let stored_dict = self.store.list_dictionary(false).await.unwrap_or_default();
+        let stored_snippets = self.store.list_dictionary(true).await.unwrap_or_default();
+        let mut all_dict_entries = stored_dict;
+        all_dict_entries.extend(stored_snippets);
+        let (dict_entries, snippets, hotwords) = convert_dictionary_entries(&all_dict_entries);
+
+        // 1. Transcribe
+        self.set_state(DictationState::Transcribing);
+        let asr_opts = AsrOptions {
+            language: self.config.asr.language.clone(),
+            hotwords: hotwords.clone(),
+            ..Default::default()
+        };
+        let asr_started = Instant::now();
+        let transcript = match self
+            .asr_registry
+            .transcribe_with_routing(
+                &self.config.asr,
+                Some(&cap.context.app_name),
+                &samples,
+                sample_rate,
+                &asr_opts,
+            )
+            .await
+        {
+            Ok(t) => t,
+            Err(e) => {
+                let msg = format!("transcription failed: {e}");
+                self.emit(AgamEvent::Error {
+                    stage: "asr".into(),
+                    message: msg.clone(),
+                });
+                self.set_state(DictationState::Error(msg));
+                self.settle_to_idle().await;
+                return;
+            }
+        };
+        let lat_asr_ms = asr_started.elapsed().as_millis() as u64;
+        let asr_engine = transcript.engine.to_string();
+        let asr_text = transcript.text;
+
+        // 2. Deterministic post-processing
+        self.set_state(DictationState::PostProcessing);
+        let processed = match self.text_processor.process(
+            &asr_text,
+            &cap.context,
+            &dict_entries,
+            &snippets,
+            &[],
+        ) {
+            Ok(p) => p,
+            Err(e) => {
+                tracing::warn!(error = %e, "text processor failed; using raw ASR text");
+                agam_text::ProcessResult {
+                    cleaned_text: asr_text.trim().to_string(),
+                    matched_command: None,
+                    applied_dictionary: Vec::new(),
+                    applied_snippets: Vec::new(),
+                    removed_fillers: 0,
+                }
+            }
+        };
+        let cleaned_text = processed.cleaned_text;
+
+        // Update dictionary usage stats asynchronously.
+        for phrase in &processed.applied_dictionary {
+            let _ = self.store.increment_dictionary_used(phrase).await;
+        }
+
+        // Dispatch by mode.
+        match cap.mode {
+            DictationMode::Dictation => {
+                self.complete_dictation(
+                    cap.context,
+                    cap.textbox,
+                    samples,
+                    sample_rate,
+                    duration_ms,
+                    cap.speech_ms,
+                    asr_text,
+                    cleaned_text,
+                    transcript.language,
+                    asr_engine,
+                    hotwords,
+                    lat_asr_ms,
+                    total_started,
+                )
+                .await;
+            }
+            DictationMode::Scratchpad => {
+                self.complete_scratchpad(
+                    cap.context,
+                    samples,
+                    sample_rate,
+                    duration_ms,
+                    cap.speech_ms,
+                    asr_text,
+                    cleaned_text,
+                    transcript.language,
+                    asr_engine,
+                    hotwords,
+                    lat_asr_ms,
+                    total_started,
+                )
+                .await;
+            }
+            DictationMode::Polish => {
+                self.complete_polish(cap.context, cap.textbox, cleaned_text, total_started)
+                    .await;
+            }
+            DictationMode::Command => {
+                self.complete_command(
+                    cap.context,
+                    samples,
+                    sample_rate,
+                    duration_ms,
+                    cap.speech_ms,
+                    asr_text,
+                    cleaned_text,
+                    transcript.language,
+                    asr_engine,
+                    lat_asr_ms,
+                    total_started,
+                )
+                .await;
+            }
+        }
+    }
+
+    async fn run_refine_with_guardrail(
+        &mut self,
+        cleaned_text: &str,
+        context: &AppContext,
+        language: Option<String>,
+        dictionary_hints: Vec<String>,
+        text_before_caret: Option<String>,
+    ) -> (String, String, u64) {
+        let refiner = self.llm_registry.active();
+        let refiner_id = refiner.id().to_string();
+        if refiner_id == "off" || cleaned_text.trim().is_empty() {
+            return (cleaned_text.to_string(), refiner_id, 0);
+        }
+
+        let req = RefineRequest {
+            raw_text: cleaned_text.to_string(),
+            language,
+            tone: tone_for_category(context.category),
+            app_context: context.clone(),
+            category: context.category,
+            dictionary_hints,
+            text_before_caret,
+            timeout_ms: self.config.llm.timeout_ms,
+        };
+
+        let started = Instant::now();
+        let timeout = Duration::from_millis(self.config.llm.timeout_ms.max(1));
+        let result = tokio::time::timeout(timeout, refiner.refine(&req)).await;
+        let lat_ms = started.elapsed().as_millis() as u64;
+
+        match result {
+            Ok(Ok(resp)) => {
+                let candidate = strip_thinking_tags(&resp.text);
+                if within_length_guardrail(cleaned_text, &candidate, MAX_LENGTH_DEVIATION_RATIO) {
+                    (candidate, resp.engine, lat_ms)
+                } else {
+                    tracing::warn!(
+                        engine = %resp.engine,
+                        "LLM refine output failed ±40% length guardrail; falling back to cleaned text"
+                    );
+                    (cleaned_text.to_string(), "rules".to_string(), lat_ms)
+                }
+            }
+            Ok(Err(e)) => {
+                tracing::warn!(engine = %refiner_id, error = %e, "LLM refine failed; falling back to cleaned text");
+                (cleaned_text.to_string(), "rules".to_string(), lat_ms)
+            }
+            Err(_) => {
+                tracing::warn!(engine = %refiner_id, timeout_ms = self.config.llm.timeout_ms, "LLM refine timed out; falling back to cleaned text");
+                (cleaned_text.to_string(), "rules".to_string(), lat_ms)
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn complete_dictation(
+        &mut self,
+        context: AppContext,
+        textbox: TextBoxInfo,
+        samples: Vec<f32>,
+        sample_rate: u32,
+        duration_ms: u64,
+        speech_ms: u64,
+        asr_text: String,
+        cleaned_text: String,
+        language: Option<String>,
+        asr_engine: String,
+        hotwords: Vec<String>,
+        lat_asr_ms: u64,
+        total_started: Instant,
+    ) {
+        // 3. Optional LLM refine
+        self.set_state(DictationState::Refining);
+        let (final_text, llm_engine, lat_llm_ms) = self
+            .run_refine_with_guardrail(
+                &cleaned_text,
+                &context,
+                language.clone(),
+                hotwords,
+                textbox.text_before_caret.clone(),
+            )
+            .await;
+
+        // 4. Insert text (or ClipboardOnly fallback when target is not editable)
+        self.set_state(DictationState::Inserting);
+        self.last_dictated_text = Some(final_text.clone());
+
+        let outcome = if !textbox.is_editable {
+            match self
+                .platform
+                .inserter()
+                .insert(&final_text, InsertStrategy::ClipboardOnly)
+            {
+                Ok(PasteOutcome::Pasted | PasteOutcome::Typed) => PasteOutcome::ClipboardOnly {
+                    reason: "target not editable".into(),
+                },
+                Ok(other) => other,
+                Err(e) => PasteOutcome::ClipboardOnly {
+                    reason: format!("target not editable ({e})"),
+                },
+            }
+        } else {
+            match self
+                .platform
+                .inserter()
+                .insert(&final_text, InsertStrategy::Auto)
+            {
+                Ok(o) => o,
+                Err(e) => PasteOutcome::Failed(e.to_string()),
+            }
+        };
+
+        let lat_total_ms = total_started.elapsed().as_millis() as u64;
+        let id = Uuid::now_v7().to_string();
+        let status = match &outcome {
+            PasteOutcome::Pasted => "pasted",
+            PasteOutcome::Typed => "typed",
+            PasteOutcome::ClipboardOnly { .. } => "clipboard_only",
+            PasteOutcome::Failed(_) => "failed",
+        };
+
+        // 5. Persist history (+ optional encoded audio honoring retention policy)
+        if self.config.retention.should_persist() {
+            let audio_bytes = if !samples.is_empty() {
+                agam_audio::encode_wav(&samples, sample_rate)
+                    .ok()
+                    .map(|enc| enc.bytes)
+            } else {
+                None
+            };
+            let record = HistoryRecord {
+                id: id.clone(),
+                created_at: now_ms(),
+                app: normalized_app_name(&context),
+                window_title: context.window_title.clone(),
+                url: context.url.clone(),
+                language,
+                asr_engine: asr_engine.clone(),
+                llm_engine: llm_engine.clone(),
+                asr_text: asr_text.clone(),
+                cleaned_text: cleaned_text.clone(),
+                final_text: final_text.clone(),
+                edited_text: None,
+                status: status.to_string(),
+                duration_ms: duration_ms as i64,
+                speech_ms: speech_ms as i64,
+                words: count_words(&final_text),
+                lat_asr_ms: lat_asr_ms as i64,
+                lat_llm_ms: lat_llm_ms as i64,
+                lat_total_ms: lat_total_ms as i64,
+                audio_opus: audio_bytes,
+                archived: false,
+            };
+            if let Err(e) = self.store.insert_history(record).await {
+                tracing::warn!(error = %e, "failed to persist dictation history");
+            }
+        }
+
+        // 6. Schedule optional post-insert edit detection
+        if let Some(delay) = self.options.post_insert_check_delay
+            && matches!(outcome, PasteOutcome::Pasted | PasteOutcome::Typed)
+            && !final_text.trim().is_empty()
+        {
+            self.pending_edit_checks.push(PendingEditCheck {
+                inserted_text: final_text.clone(),
+                original_before_caret: textbox.text_before_caret.unwrap_or_default(),
+                app_name: normalized_app_name(&context),
+                deadline: Box::pin(tokio::time::sleep(delay)),
+            });
+        }
+
+        self.emit(AgamEvent::Final {
+            id,
+            asr_text,
+            cleaned_text,
+            final_text,
+            engine: asr_engine,
+            llm_engine,
+            lat_total_ms,
+        });
+        self.emit(AgamEvent::Inserted { outcome });
+        self.set_state(DictationState::Saved);
+        self.settle_to_idle().await;
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn complete_scratchpad(
+        &mut self,
+        context: AppContext,
+        samples: Vec<f32>,
+        sample_rate: u32,
+        duration_ms: u64,
+        speech_ms: u64,
+        asr_text: String,
+        cleaned_text: String,
+        language: Option<String>,
+        asr_engine: String,
+        hotwords: Vec<String>,
+        lat_asr_ms: u64,
+        total_started: Instant,
+    ) {
+        self.set_state(DictationState::Refining);
+        let (final_text, llm_engine, lat_llm_ms) = self
+            .run_refine_with_guardrail(&cleaned_text, &context, language.clone(), hotwords, None)
+            .await;
+
+        self.set_state(DictationState::Inserting);
+        self.last_dictated_text = Some(final_text.clone());
+
+        // Create or append to the active scratchpad note WITHOUT calling Inserter.
+        let note_saved = if let Some(note_id) = self.active_scratchpad_note_id.clone() {
+            if let Ok(Some(existing)) = self.store.get_note(&note_id).await {
+                let updated = if existing.content.trim().is_empty() {
+                    final_text.clone()
+                } else {
+                    format!("{}\n{}", existing.content.trim_end(), final_text)
+                };
+                self.store
+                    .update_note(&existing.id, &existing.title, updated)
+                    .await
+                    .unwrap_or(false)
+            } else {
+                false
+            }
+        } else {
+            false
+        };
+
+        if !note_saved {
+            let note = NoteRecord::new("Scratchpad", &final_text);
+            match self.store.create_note(note).await {
+                Ok(id) => self.active_scratchpad_note_id = Some(id),
+                Err(e) => tracing::warn!(error = %e, "failed to create scratchpad note"),
+            }
+        }
+
+        let lat_total_ms = total_started.elapsed().as_millis() as u64;
+        let id = Uuid::now_v7().to_string();
+
+        if self.config.retention.should_persist() {
+            let audio_bytes = if !samples.is_empty() {
+                agam_audio::encode_wav(&samples, sample_rate)
+                    .ok()
+                    .map(|enc| enc.bytes)
+            } else {
+                None
+            };
+            let record = HistoryRecord {
+                id: id.clone(),
+                created_at: now_ms(),
+                app: "Scratchpad".to_string(),
+                window_title: context.window_title.clone(),
+                url: context.url.clone(),
+                language,
+                asr_engine: asr_engine.clone(),
+                llm_engine: llm_engine.clone(),
+                asr_text: asr_text.clone(),
+                cleaned_text: cleaned_text.clone(),
+                final_text: final_text.clone(),
+                edited_text: None,
+                status: "scratchpad".to_string(),
+                duration_ms: duration_ms as i64,
+                speech_ms: speech_ms as i64,
+                words: count_words(&final_text),
+                lat_asr_ms: lat_asr_ms as i64,
+                lat_llm_ms: lat_llm_ms as i64,
+                lat_total_ms: lat_total_ms as i64,
+                audio_opus: audio_bytes,
+                archived: false,
+            };
+            let _ = self.store.insert_history(record).await;
+        }
+
+        self.emit(AgamEvent::Final {
+            id,
+            asr_text,
+            cleaned_text,
+            final_text,
+            engine: asr_engine,
+            llm_engine,
+            lat_total_ms,
+        });
+        self.emit(AgamEvent::Inserted {
+            outcome: PasteOutcome::ClipboardOnly {
+                reason: "saved to scratchpad note".into(),
+            },
+        });
+        self.set_state(DictationState::Saved);
+        self.settle_to_idle().await;
+    }
+
+    async fn complete_polish(
+        &mut self,
+        context: AppContext,
+        textbox: TextBoxInfo,
+        instruction: String,
+        total_started: Instant,
+    ) {
+        let selected_text = textbox.selected_text.unwrap_or_default();
+        if instruction.trim().is_empty() {
+            self.record_polish_early_error(&context, &selected_text, PolishStatus::NoInstructions)
+                .await;
+            self.emit(AgamEvent::Error {
+                stage: "polish".into(),
+                message: "no polish instruction spoken".into(),
+            });
+            self.set_state(DictationState::Error("no polish instruction".into()));
+            self.settle_to_idle().await;
+            return;
+        }
+
+        self.set_state(DictationState::Refining);
+        let refiner = self.llm_registry.active();
+        let refiner_id = refiner.id().to_string();
+        let req = PolishRequest {
+            selected_text: selected_text.clone(),
+            instruction: instruction.clone(),
+            tone: tone_for_category(context.category),
+            app_context: context.clone(),
+            timeout_ms: self.config.llm.timeout_ms,
+        };
+
+        let proc_started = Instant::now();
+        let timeout = Duration::from_millis(self.config.llm.timeout_ms.max(1));
+        let (status, polished_text, engine_used) =
+            match tokio::time::timeout(timeout, refiner.polish(&req)).await {
+                Ok(Ok(resp)) => (resp.status, strip_thinking_tags(&resp.text), resp.engine),
+                Ok(Err(e)) => {
+                    tracing::warn!(error = %e, "polish request failed");
+                    (PolishStatus::Error, selected_text.clone(), refiner_id)
+                }
+                Err(_) => {
+                    tracing::warn!(
+                        timeout_ms = self.config.llm.timeout_ms,
+                        "polish request timed out"
+                    );
+                    (PolishStatus::Timeout, selected_text.clone(), refiner_id)
+                }
+            };
+        let processing_ms = proc_started.elapsed().as_millis() as i64;
+
+        let polish_record = PolishRecord::new(
+            normalized_app_name(&context),
+            &instruction,
+            &selected_text,
+            &polished_text,
+            polish_status_db_str(status),
+            processing_ms,
+        );
+        let polish_id = self
+            .store
+            .insert_polish(polish_record)
+            .await
+            .unwrap_or_else(|_| Uuid::now_v7().to_string());
+
+        if status == PolishStatus::Succeeded {
+            self.set_state(DictationState::Inserting);
+            self.last_dictated_text = Some(polished_text.clone());
+            let outcome = match self
+                .platform
+                .inserter()
+                .insert(&polished_text, InsertStrategy::Auto)
+            {
+                Ok(o) => o,
+                Err(e) => PasteOutcome::Failed(e.to_string()),
+            };
+            if matches!(outcome, PasteOutcome::Pasted | PasteOutcome::Typed) {
+                self.undo_polish = Some(UndoPolishEntry {
+                    polish_id: polish_id.clone(),
+                    original_text: selected_text.clone(),
+                });
+            }
+            let lat_total_ms = total_started.elapsed().as_millis() as u64;
+            self.emit(AgamEvent::Final {
+                id: polish_id,
+                asr_text: instruction,
+                cleaned_text: selected_text,
+                final_text: polished_text,
+                engine: self.asr_registry.active().id().to_string(),
+                llm_engine: engine_used,
+                lat_total_ms,
+            });
+            self.emit(AgamEvent::Inserted { outcome });
+            self.set_state(DictationState::Saved);
+            self.settle_to_idle().await;
+        } else {
+            self.emit(AgamEvent::Error {
+                stage: "polish".into(),
+                message: format!("polish ended with status {}", polish_status_db_str(status)),
+            });
+            self.set_state(DictationState::Idle);
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn complete_command(
+        &mut self,
+        context: AppContext,
+        samples: Vec<f32>,
+        sample_rate: u32,
+        duration_ms: u64,
+        speech_ms: u64,
+        asr_text: String,
+        instruction: String,
+        language: Option<String>,
+        asr_engine: String,
+        lat_asr_ms: u64,
+        total_started: Instant,
+    ) {
+        self.set_state(DictationState::Refining);
+        let refiner = self.llm_registry.active();
+        let refiner_id = refiner.id().to_string();
+
+        let llm_started = Instant::now();
+        let req = PolishRequest {
+            selected_text: "[blank draft]".to_string(),
+            instruction: instruction.clone(),
+            tone: tone_for_category(context.category),
+            app_context: context.clone(),
+            timeout_ms: self.config.llm.timeout_ms,
+        };
+        let timeout = Duration::from_millis(self.config.llm.timeout_ms.max(1));
+        let (final_text, llm_engine) = match tokio::time::timeout(timeout, refiner.polish(&req))
+            .await
+        {
+            Ok(Ok(resp)) if resp.status == PolishStatus::Succeeded => {
+                let text = strip_thinking_tags(&resp.text);
+                if text.is_empty() {
+                    (instruction.clone(), "rules".to_string())
+                } else {
+                    (text, resp.engine)
+                }
+            }
+            Ok(Ok(_)) => (instruction.clone(), refiner_id),
+            Ok(Err(e)) => {
+                tracing::warn!(error = %e, "command generation failed; using spoken instruction");
+                (instruction.clone(), "rules".to_string())
+            }
+            Err(_) => {
+                tracing::warn!(
+                    timeout_ms = self.config.llm.timeout_ms,
+                    "command generation timed out"
+                );
+                (instruction.clone(), "rules".to_string())
+            }
+        };
+        let lat_llm_ms = llm_started.elapsed().as_millis() as u64;
+
+        self.set_state(DictationState::Inserting);
+        self.last_dictated_text = Some(final_text.clone());
+        let outcome = match self
+            .platform
+            .inserter()
+            .insert(&final_text, InsertStrategy::Auto)
+        {
+            Ok(o) => o,
+            Err(e) => PasteOutcome::Failed(e.to_string()),
+        };
+
+        let lat_total_ms = total_started.elapsed().as_millis() as u64;
+        let id = Uuid::now_v7().to_string();
+
+        if self.config.retention.should_persist() {
+            let audio_bytes = if !samples.is_empty() {
+                agam_audio::encode_wav(&samples, sample_rate)
+                    .ok()
+                    .map(|enc| enc.bytes)
+            } else {
+                None
+            };
+            let record = HistoryRecord {
+                id: id.clone(),
+                created_at: now_ms(),
+                app: normalized_app_name(&context),
+                window_title: context.window_title.clone(),
+                url: context.url.clone(),
+                language,
+                asr_engine: asr_engine.clone(),
+                llm_engine: llm_engine.clone(),
+                asr_text: asr_text.clone(),
+                cleaned_text: instruction.clone(),
+                final_text: final_text.clone(),
+                edited_text: None,
+                status: "command".to_string(),
+                duration_ms: duration_ms as i64,
+                speech_ms: speech_ms as i64,
+                words: count_words(&final_text),
+                lat_asr_ms: lat_asr_ms as i64,
+                lat_llm_ms: lat_llm_ms as i64,
+                lat_total_ms: lat_total_ms as i64,
+                audio_opus: audio_bytes,
+                archived: false,
+            };
+            let _ = self.store.insert_history(record).await;
+        }
+
+        self.emit(AgamEvent::Final {
+            id,
+            asr_text,
+            cleaned_text: instruction,
+            final_text,
+            engine: asr_engine,
+            llm_engine,
+            lat_total_ms,
+        });
+        self.emit(AgamEvent::Inserted { outcome });
+        self.set_state(DictationState::Saved);
+        self.settle_to_idle().await;
+    }
+
+    async fn record_polish_early_error(
+        &mut self,
+        context: &AppContext,
+        selected: &str,
+        status: PolishStatus,
+    ) {
+        let rec = PolishRecord::new(
+            normalized_app_name(context),
+            "",
+            selected,
+            "",
+            polish_status_db_str(status),
+            0,
+        );
+        let _ = self.store.insert_polish(rec).await;
+    }
+
+    async fn run_edit_detection(&mut self, check: PendingEditCheck) {
+        let Ok(tb) = self.platform.context().focused_textbox() else {
+            return;
+        };
+        let Some(after) = tb.text_before_caret else {
+            return;
+        };
+        let edited_slice = after
+            .strip_prefix(&check.original_before_caret)
+            .unwrap_or(&after);
+        if edited_slice.trim() == check.inserted_text.trim() {
+            return;
+        }
+        let suggestions = self
+            .text_processor
+            .suggest_edits(&check.inserted_text, edited_slice);
+        for sug in suggestions {
+            tracing::debug!(
+                app = %check.app_name,
+                phrase = %sug.phrase,
+                replacement = %sug.replacement,
+                "post-insert edit detected"
+            );
+            let updated = self
+                .store
+                .increment_dictionary_seen(&sug.phrase)
+                .await
+                .unwrap_or(false);
+            if !updated {
+                let mut entry = StoreDictionaryEntry::new(&sug.phrase, &sug.replacement);
+                entry.manually_added = false;
+                entry.freq_seen = 1;
+                entry.last_seen = Some(now_ms());
+                let _ = self.store.upsert_dictionary(entry).await;
+            }
+            self.emit(AgamEvent::DictionarySuggestion {
+                phrase: sug.phrase,
+                replacement: sug.replacement,
+            });
+        }
+    }
+
+    async fn start_meeting(&mut self, title: Option<String>) {
+        if self.active_meeting.is_some() {
+            self.emit(AgamEvent::Error {
+                stage: "meeting".into(),
+                message: "a meeting recording is already active".into(),
+            });
+            return;
+        }
+
+        let session_dir = self.options.meetings_dir.join(Uuid::now_v7().to_string());
+        let label = title.filter(|t| !t.trim().is_empty()).unwrap_or_else(|| {
+            format!("Meeting {}", chrono::Local::now().format("%Y-%m-%d %H:%M"))
+        });
+        let app_name = self
+            .platform
+            .context()
+            .active_context()
+            .ok()
+            .map(|c| c.app_name)
+            .filter(|n| !n.is_empty());
+
+        let rec_cfg = RecorderConfig {
+            sample_rate: self.config.audio.sample_rate,
+            chunk_samples: self.config.audio.sample_rate as usize * 10,
+        };
+        let recorder = match ChunkedRecorder::start(&session_dir, label, app_name, rec_cfg) {
+            Ok(r) => r,
+            Err(e) => {
+                self.emit(AgamEvent::Error {
+                    stage: "meeting".into(),
+                    message: format!("failed to start meeting recorder: {e}"),
+                });
+                return;
+            }
+        };
+
+        let (mic_tx, mic_rx) = mpsc::channel(256);
+        let mic_stream = self
+            .audio_capture
+            .start(
+                self.config.audio.device.as_deref(),
+                self.config.audio.sample_rate,
+                0,
+                mic_tx,
+            )
+            .ok();
+        let mic_rx = mic_stream.as_ref().map(|_| mic_rx);
+
+        let (loop_stream, loop_rx) = if self.loopback_capture.is_available() {
+            let (tx, rx) = mpsc::channel(256);
+            match self
+                .loopback_capture
+                .start(self.config.audio.sample_rate, tx)
+            {
+                Ok(s) => (Some(s), Some(rx)),
+                Err(e) => {
+                    tracing::warn!(error = %e, "loopback capture failed for meeting");
+                    (None, None)
+                }
+            }
+        } else {
+            (None, None)
+        };
+
+        self.active_meeting = Some(ActiveMeeting {
+            recorder,
+            mic_stream,
+            mic_rx,
+            loop_stream,
+            loop_rx,
+        });
+    }
+
+    async fn stop_meeting(&mut self) {
+        let Some(mut mtg) = self.active_meeting.take() else {
+            return;
+        };
+
+        if let Some(mut s) = mtg.mic_stream.take()
+            && let Ok(remaining) = s.stop()
+            && !remaining.is_empty()
+        {
+            let _ = mtg.recorder.push_samples(AudioChannel::Mic, &remaining);
+        }
+        if let Some(mut s) = mtg.loop_stream.take()
+            && let Ok(remaining) = s.stop()
+            && !remaining.is_empty()
+        {
+            let _ = mtg
+                .recorder
+                .push_samples(AudioChannel::Loopback, &remaining);
+        }
+
+        let diarizer = Diarizer::new(DiarizationConfig::default(), AcousticEmbedder::new());
+        let asr = self.asr_registry.active();
+        let refiner = self.llm_registry.active();
+        let opts = AsrOptions {
+            language: self.config.asr.language.clone(),
+            ..Default::default()
+        };
+
+        if let Err(e) = finalize_meeting(
+            &self.store,
+            &mut mtg.recorder,
+            &diarizer,
+            asr.as_ref(),
+            refiner.as_ref(),
+            &opts,
+            self.config.llm.timeout_ms,
+        )
+        .await
+        {
+            self.emit(AgamEvent::Error {
+                stage: "meeting".into(),
+                message: format!("meeting finalization failed: {e}"),
+            });
+        }
+    }
+
+    async fn rerun_history(&mut self, id: String, asr_id: Option<String>, llm_id: Option<String>) {
+        let total_started = Instant::now();
+        let record = match self.store.get_history(&id, true).await {
+            Ok(Some(r)) => r,
+            Ok(None) => {
+                self.emit(AgamEvent::Error {
+                    stage: "rerun".into(),
+                    message: format!("history record '{id}' not found"),
+                });
+                return;
+            }
+            Err(e) => {
+                self.emit(AgamEvent::Error {
+                    stage: "rerun".into(),
+                    message: e.to_string(),
+                });
+                return;
+            }
+        };
+
+        let Some(audio_bytes) = record.audio_opus else {
+            self.emit(AgamEvent::Error {
+                stage: "rerun".into(),
+                message: format!("history record '{id}' has no stored audio"),
+            });
+            return;
+        };
+
+        let (samples, sr) = match agam_audio::decode_wav(&audio_bytes) {
+            Ok(d) => d,
+            Err(e) => {
+                self.emit(AgamEvent::Error {
+                    stage: "rerun".into(),
+                    message: format!("failed to decode stored audio: {e}"),
+                });
+                return;
+            }
+        };
+
+        let asr_engine = asr_id
+            .as_deref()
+            .and_then(|aid| self.asr_registry.get(&BackendId::from(aid)))
+            .unwrap_or_else(|| self.asr_registry.active());
+        let opts = AsrOptions {
+            language: record
+                .language
+                .clone()
+                .or_else(|| self.config.asr.language.clone()),
+            ..Default::default()
+        };
+        let transcript = match asr_engine.transcribe(&samples, sr, &opts).await {
+            Ok(t) => t,
+            Err(e) => {
+                self.emit(AgamEvent::Error {
+                    stage: "rerun".into(),
+                    message: format!("rerun ASR failed: {e}"),
+                });
+                return;
+            }
+        };
+
+        let ctx = AppContext {
+            app_name: record.app.clone(),
+            window_title: record.window_title.clone(),
+            url: record.url.clone(),
+            ..Default::default()
+        };
+        let cleaned = self
+            .text_processor
+            .process(&transcript.text, &ctx, &[], &[], &[])
+            .map(|p| p.cleaned_text)
+            .unwrap_or_else(|_| transcript.text.clone());
+
+        let refiner = llm_id
+            .as_deref()
+            .and_then(|lid| self.llm_registry.get(lid))
+            .unwrap_or_else(|| self.llm_registry.active());
+        let ref_req = RefineRequest {
+            raw_text: cleaned.clone(),
+            language: transcript.language.clone(),
+            tone: tone_for_category(ctx.category),
+            app_context: ctx.clone(),
+            category: ctx.category,
+            dictionary_hints: Vec::new(),
+            text_before_caret: None,
+            timeout_ms: self.config.llm.timeout_ms,
+        };
+        let (final_text, used_llm) = match tokio::time::timeout(
+            Duration::from_millis(self.config.llm.timeout_ms.max(1)),
+            refiner.refine(&ref_req),
+        )
+        .await
+        {
+            Ok(Ok(r)) => (strip_thinking_tags(&r.text), r.engine),
+            _ => (cleaned.clone(), "rules".to_string()),
+        };
+
+        self.emit(AgamEvent::Final {
+            id,
+            asr_text: transcript.text,
+            cleaned_text: cleaned,
+            final_text,
+            engine: asr_engine.id().to_string(),
+            llm_engine: used_llm,
+            lat_total_ms: total_started.elapsed().as_millis() as u64,
+        });
+    }
+
+    async fn run_maintenance(&mut self) {
+        if let Err(e) = self.store.prune_audio_blobs(self.config.retention).await {
+            tracing::warn!(error = %e, "retention pruning failed");
+        }
+        if self.config.asr.idle_unload_secs > 0 && self.capture.is_none() {
+            let idle = Duration::from_secs(self.config.asr.idle_unload_secs);
+            let unloaded = self.asr_registry.unload_idle(idle).await;
+            if !unloaded.is_empty() {
+                tracing::debug!(?unloaded, "unloaded idle ASR backends");
+            }
+        }
+    }
+
+    fn poll_meetings(&mut self) {
+        if self.active_meeting.is_some() {
+            return;
+        }
+        let Ok(apps) = self.platform.mic_monitor().active_mic_apps() else {
+            return;
+        };
+        if apps.is_empty() {
+            return;
+        }
+        let observations: Vec<ProcessObservation> = apps
+            .into_iter()
+            .map(|process_name| ProcessObservation {
+                process_name,
+                window_title: None,
+                url: None,
+                mic_active: true,
+            })
+            .collect();
+        for detected in self.meeting_detector.detect(&observations) {
+            self.emit(AgamEvent::MeetingDetected {
+                app: detected.app_name,
+            });
+        }
+    }
+}

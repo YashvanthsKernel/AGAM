@@ -1,0 +1,146 @@
+import { Theme } from "theme.slint";
+
+export component OverlayWindow inherits Window {
+    title: "Agam Overlay";
+    no-frame: true;
+    always-on-top: true;
+    background: transparent;
+    width: 340px;
+    height: 58px;
+
+    in property <string> pill-state: "idle"; // "idle" | "listening" | "processing" | "done" | "error"
+    in property <string> status-text: "Ready";
+    in property <string> partial-text: "";
+    in property <float> audio-level: 0.0;
+    in property <[float]> wave-bars: [0.15, 0.25, 0.4, 0.65, 0.85, 0.65, 0.4, 0.25, 0.15];
+    in property <bool> show-cancel: false;
+
+    callback cancel-clicked();
+    callback pill-clicked();
+
+    pill := Rectangle {
+        x: 6px;
+        y: 6px;
+        width: root.width - 12px;
+        height: root.height - 12px;
+        border-radius: Theme.radius-pill;
+        background: #0b1120eb;
+        border-width: 1.5px;
+        border-color: root.pill-state == "listening" ? Theme.emerald
+            : root.pill-state == "processing" ? Theme.amber
+            : root.pill-state == "done" ? Theme.accent
+            : root.pill-state == "error" ? Theme.danger
+            : Theme.border-strong;
+
+        TouchArea {
+            mouse-cursor: pointer;
+            clicked => { root.pill-clicked(); }
+        }
+
+        HorizontalLayout {
+            padding-left: 14px;
+            padding-right: 12px;
+            spacing: 12px;
+            alignment: center;
+
+            // Left indicator / status glyph
+            Rectangle {
+                width: 24px;
+                height: 24px;
+                y: (parent.height - self.height) / 2;
+                border-radius: 12px;
+                background: root.pill-state == "listening" ? Theme.emerald-soft
+                    : root.pill-state == "processing" ? Theme.amber-soft
+                    : root.pill-state == "done" ? Theme.accent-soft
+                    : root.pill-state == "error" ? Theme.danger-soft
+                    : Theme.bg-elevated;
+
+                if root.pill-state == "done" : Text {
+                    text: "✓";
+                    color: Theme.accent;
+                    font-size: 13px;
+                    font-weight: 700;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+                if root.pill-state == "error" : Text {
+                    text: "!";
+                    color: Theme.danger;
+                    font-size: 13px;
+                    font-weight: 700;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+                if root.pill-state == "idle" || root.pill-state == "listening" || root.pill-state == "processing" : Rectangle {
+                    width: root.pill-state == "listening" ? 10px : 8px;
+                    height: self.width;
+                    border-radius: self.width / 2;
+                    background: root.pill-state == "listening" ? Theme.emerald
+                        : root.pill-state == "processing" ? Theme.amber
+                        : Theme.text-muted;
+                    animate width { duration: 140ms; }
+                }
+            }
+
+            // Live waveform bars during listening
+            if root.pill-state == "listening" : HorizontalLayout {
+                spacing: 3px;
+                height: 26px;
+                y: (parent.height - self.height) / 2;
+                alignment: center;
+
+                for bar[idx] in root.wave-bars : Rectangle {
+                    width: 3px;
+                    height: max(4px, min(24px, bar * 24px));
+                    y: (parent.height - self.height) / 2;
+                    border-radius: 2px;
+                    background: idx == 4 ? Theme.emerald : Theme.accent;
+                    animate height { duration: 80ms; }
+                }
+            }
+
+            // Processing shimmer trio
+            if root.pill-state == "processing" : HorizontalLayout {
+                spacing: 4px;
+                y: (parent.height - self.height) / 2;
+                height: 12px;
+                Rectangle { width: 6px; height: 6px; border-radius: 3px; background: Theme.amber; }
+                Rectangle { width: 6px; height: 6px; border-radius: 3px; background: Theme.amber.with-alpha(0.65); }
+                Rectangle { width: 6px; height: 6px; border-radius: 3px; background: Theme.amber.with-alpha(0.35); }
+            }
+
+            // Caption / partial text
+            Text {
+                horizontal-stretch: 1;
+                text: root.partial-text != "" ? root.partial-text : root.status-text;
+                color: root.pill-state == "error" ? Theme.danger : Theme.text-primary;
+                font-size: Theme.text-sm;
+                font-weight: 500;
+                overflow: elide;
+                vertical-alignment: center;
+            }
+
+            // Cancel button when active
+            if root.show-cancel : Rectangle {
+                width: 22px;
+                height: 22px;
+                y: (parent.height - self.height) / 2;
+                border-radius: 11px;
+                background: cancel-touch.has-hover ? Theme.bg-hover : transparent;
+
+                Text {
+                    text: "×";
+                    color: Theme.text-secondary;
+                    font-size: 15px;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+
+                cancel-touch := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { root.cancel-clicked(); }
+                }
+            }
+        }
+    }
+}

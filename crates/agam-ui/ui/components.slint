@@ -1,0 +1,188 @@
+import { Theme } from "theme.slint";
+
+export component Card inherits Rectangle {
+    background: Theme.bg-surface;
+    border-radius: Theme.radius-md;
+    border-width: 1px;
+    border-color: Theme.border;
+}
+
+export component PillBadge inherits Rectangle {
+    in property <string> label;
+    in property <color> tint: Theme.accent;
+    in property <color> bg: Theme.accent-soft;
+
+    height: 22px;
+    horizontal-stretch: 0;
+    background: root.bg;
+    border-radius: Theme.radius-pill;
+    border-width: 1px;
+    border-color: root.tint.with-alpha(0.35);
+
+    HorizontalLayout {
+        padding-left: 8px;
+        padding-right: 8px;
+        alignment: center;
+        Text {
+            text: root.label;
+            color: root.tint;
+            font-size: Theme.text-xs;
+            font-weight: 600;
+            vertical-alignment: center;
+        }
+    }
+}
+
+export component ActionBtn inherits Rectangle {
+    in property <string> label;
+    in property <bool> primary: false;
+    in property <bool> danger: false;
+    in property <bool> enabled: true;
+    callback clicked();
+
+    height: 32px;
+    border-radius: Theme.radius-sm;
+    background: !root.enabled ? Theme.bg-elevated.with-alpha(0.5)
+        : root.primary ? (touch.has-hover ? Theme.accent-hover : Theme.accent)
+        : root.danger ? (touch.has-hover ? Theme.danger.with-alpha(0.3) : Theme.danger-soft)
+        : (touch.has-hover ? Theme.bg-hover : Theme.bg-elevated);
+    border-width: root.primary ? 0px : 1px;
+    border-color: root.danger ? Theme.danger.with-alpha(0.45) : Theme.border-strong;
+
+    HorizontalLayout {
+        padding-left: 12px;
+        padding-right: 12px;
+        alignment: center;
+        Text {
+            text: root.label;
+            color: !root.enabled ? Theme.text-muted
+                : root.primary ? #06131f
+                : root.danger ? Theme.danger
+                : Theme.text-primary;
+            font-size: Theme.text-sm;
+            font-weight: 600;
+            vertical-alignment: center;
+        }
+    }
+
+    touch := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+export component SectionTitle inherits VerticalLayout {
+    in property <string> title;
+    in property <string> subtitle;
+    spacing: 2px;
+
+    Text {
+        text: root.title;
+        color: Theme.text-primary;
+        font-size: Theme.text-xl;
+        font-weight: 700;
+    }
+    if root.subtitle != "" : Text {
+        text: root.subtitle;
+        color: Theme.text-secondary;
+        font-size: Theme.text-sm;
+    }
+}
+
+export component StatCard inherits Card {
+    in property <string> label;
+    in property <string> value;
+    in property <string> detail;
+    in property <color> accent-color: Theme.accent;
+
+    min-height: 92px;
+
+    VerticalLayout {
+        padding: Theme.space-md;
+        spacing: 6px;
+
+        Text {
+            text: root.label;
+            color: Theme.text-secondary;
+            font-size: Theme.text-xs;
+            font-weight: 600;
+        }
+        Text {
+            text: root.value;
+            color: root.accent-color;
+            font-size: 26px;
+            font-weight: 700;
+        }
+        if root.detail != "" : Text {
+            text: root.detail;
+            color: Theme.text-muted;
+            font-size: Theme.text-xs;
+        }
+    }
+}
+
+export component NavItem inherits Rectangle {
+    in property <string> label;
+    in property <string> icon-text;
+    in property <bool> active: false;
+    callback clicked();
+
+    height: 36px;
+    border-radius: Theme.radius-sm;
+    background: root.active ? Theme.accent-soft : (touch.has-hover ? Theme.bg-elevated : transparent);
+    border-width: root.active ? 1px : 0px;
+    border-color: Theme.accent.with-alpha(0.35);
+
+    HorizontalLayout {
+        padding-left: 10px;
+        padding-right: 10px;
+        spacing: 10px;
+        alignment: start;
+
+        Text {
+            text: root.icon-text;
+            color: root.active ? Theme.accent : Theme.text-muted;
+            font-size: 13px;
+            font-weight: 700;
+            width: 18px;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+        Text {
+            text: root.label;
+            color: root.active ? Theme.text-primary : Theme.text-secondary;
+            font-size: Theme.text-sm;
+            font-weight: root.active ? 600 : 500;
+            vertical-alignment: center;
+        }
+    }
+
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+export component AcousticMark inherits Rectangle {
+    in property <color> bar-color: Theme.accent;
+    in property <color> center-color: Theme.emerald;
+    width: 28px;
+    height: 28px;
+    border-radius: 8px;
+    background: Theme.bg-elevated;
+    border-width: 1px;
+    border-color: Theme.border-strong;
+
+    HorizontalLayout {
+        padding: 5px;
+        spacing: 2px;
+        alignment: center;
+
+        Rectangle { width: 2px; height: 6px;  y: (parent.height - self.height) / 2; border-radius: 1px; background: root.bar-color; }
+        Rectangle { width: 2px; height: 12px; y: (parent.height - self.height) / 2; border-radius: 1px; background: root.bar-color; }
+        Rectangle { width: 2px; height: 17px; y: (parent.height - self.height) / 2; border-radius: 1px; background: root.center-color; }
+        Rectangle { width: 2px; height: 11px; y: (parent.height - self.height) / 2; border-radius: 1px; background: root.bar-color; }
+        Rectangle { width: 2px; height: 6px;  y: (parent.height - self.height) / 2; border-radius: 1px; background: root.bar-color; }
+    }
+}

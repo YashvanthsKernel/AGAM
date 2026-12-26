@@ -1,0 +1,194 @@
+import { LineEdit, ListView } from "std-widgets.slint";
+import { Theme } from "theme.slint";
+import { ActionBtn, Card, PillBadge, SectionTitle } from "components.slint";
+import { DictItem, SuggestionItem } from "types.slint";
+
+export component DictionaryView inherits Rectangle {
+    in property <bool> snippets-mode: false;
+    in property <[DictItem]> entries;
+    in property <[SuggestionItem]> suggestions;
+
+    in-out property <string> form-phrase: "";
+    in-out property <string> form-replacement: "";
+    in property <string> feedback: "";
+
+    callback save-entry(string, string, bool);
+    callback delete-entry(string);
+    callback accept-suggestion(string, string);
+    callback dismiss-suggestion(string);
+
+    background: transparent;
+
+    VerticalLayout {
+        padding: Theme.space-xl;
+        spacing: Theme.space-md;
+
+        SectionTitle {
+            title: root.snippets-mode ? "Snippets" : "Dictionary";
+            subtitle: root.snippets-mode
+                ? "Expand spoken trigger phrases into reusable text snippets."
+                : "Teach Agam domain terms, names, acronyms, and preferred spellings.";
+        }
+
+        // Add / edit form
+        Card {
+            HorizontalLayout {
+                padding: Theme.space-md;
+                spacing: Theme.space-sm;
+
+                LineEdit {
+                    horizontal-stretch: 1;
+                    placeholder-text: root.snippets-mode ? "Trigger phrase (e.g. my email)" : "Heard phrase (e.g. agam)";
+                    text <=> root.form-phrase;
+                }
+                LineEdit {
+                    horizontal-stretch: 1.4;
+                    placeholder-text: root.snippets-mode ? "Expanded snippet text..." : "Replacement (e.g. Agam)";
+                    text <=> root.form-replacement;
+                }
+                ActionBtn {
+                    label: root.snippets-mode ? "Save Snippet" : "Save Word";
+                    primary: true;
+                    clicked => {
+                        root.save-entry(root.form-phrase, root.form-replacement, root.snippets-mode);
+                        root.form-phrase = "";
+                        root.form-replacement = "";
+                    }
+                }
+            }
+        }
+
+        if root.feedback != "" : Text {
+            text: root.feedback;
+            color: Theme.emerald;
+            font-size: Theme.text-xs;
+        }
+
+        // Learned suggestions panel (dictionary view)
+        if !root.snippets-mode && root.suggestions.length > 0 : Card {
+            border-color: Theme.amber.with-alpha(0.45);
+            VerticalLayout {
+                padding: Theme.space-md;
+                spacing: 8px;
+
+                Text {
+                    text: "Suggested From Your Edits";
+                    color: Theme.amber;
+                    font-size: Theme.text-sm;
+                    font-weight: 700;
+                }
+                for sug in root.suggestions : HorizontalLayout {
+                    spacing: 8px;
+                    alignment: space-between;
+                    Text {
+                        text: sug.phrase + "  →  " + sug.replacement;
+                        color: Theme.text-primary;
+                        font-size: Theme.text-sm;
+                        vertical-alignment: center;
+                        horizontal-stretch: 1;
+                    }
+                    ActionBtn {
+                        label: "Accept";
+                        height: 26px;
+                        primary: true;
+                        clicked => { root.accept-suggestion(sug.phrase, sug.replacement); }
+                    }
+                    ActionBtn {
+                        label: "Dismiss";
+                        height: 26px;
+                        clicked => { root.dismiss-suggestion(sug.phrase); }
+                    }
+                }
+            }
+        }
+
+        // Entries list
+        if root.entries.length == 0 : Card {
+            height: 110px;
+            VerticalLayout {
+                alignment: center;
+                Text {
+                    text: root.snippets-mode ? "No snippets configured yet." : "No custom dictionary entries yet.";
+                    color: Theme.text-muted;
+                    font-size: Theme.text-md;
+                    horizontal-alignment: center;
+                }
+            }
+        }
+
+        if root.entries.length > 0 : ListView {
+            vertical-stretch: 1;
+
+            for entry in root.entries : Rectangle {
+                height: 60px;
+                background: transparent;
+
+                Card {
+                    y: 3px;
+                    height: parent.height - 6px;
+                    width: parent.width;
+
+                    HorizontalLayout {
+                        padding-left: Theme.space-md;
+                        padding-right: Theme.space-md;
+                        spacing: Theme.space-md;
+                        alignment: space-between;
+
+                        HorizontalLayout {
+                            spacing: 10px;
+                            horizontal-stretch: 1;
+                            Text {
+                                text: entry.phrase;
+                                color: Theme.accent;
+                                font-size: Theme.text-md;
+                                font-weight: 600;
+                                vertical-alignment: center;
+                            }
+                            Text {
+                                text: "→";
+                                color: Theme.text-muted;
+                                vertical-alignment: center;
+                            }
+                            Text {
+                                text: entry.replacement;
+                                color: Theme.text-primary;
+                                font-size: Theme.text-md;
+                                overflow: elide;
+                                horizontal-stretch: 1;
+                                vertical-alignment: center;
+                            }
+                        }
+
+                        HorizontalLayout {
+                            spacing: 6px;
+                            PillBadge {
+                                label: "used " + entry.freq-used;
+                                tint: Theme.emerald;
+                                bg: Theme.emerald-soft;
+                            }
+                            PillBadge {
+                                label: "seen " + entry.freq-seen;
+                                tint: Theme.text-secondary;
+                                bg: Theme.bg-elevated;
+                            }
+                            ActionBtn {
+                                label: "Edit";
+                                height: 26px;
+                                clicked => {
+                                    root.form-phrase = entry.phrase;
+                                    root.form-replacement = entry.replacement;
+                                }
+                            }
+                            ActionBtn {
+                                label: "Delete";
+                                height: 26px;
+                                danger: true;
+                                clicked => { root.delete-entry(entry.phrase); }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

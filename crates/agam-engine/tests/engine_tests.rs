@@ -1,0 +1,899 @@
+use std::f32::consts::TAU;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use agam_asr::mock::MockSpeechEngine;
+use agam_asr::{BackendId, BackendRegistry, SpeechEngine};
+use agam_audio::{AudioCapture, AudioCaptureStream, AudioDeviceInfo, AudioFrame};
+use agam_core::{
+    AgamError, AgamEvent, AppCategory, AppContext, BackendKind, Config, DictationMode,
+    DictationState, PasteOutcome, PolishStatus, Result, TextBoxInfo,
+};
+use agam_engine::{EngineBuilder, EngineCommand, EngineHandle, EngineOptions};
+use agam_llm::{
+    PolishRequest, PolishResponse, RefineRequest, RefineResponse, Refiner, RefinerRegistry,
+    SummaryRequest, SummaryResponse,
+};
+use agam_platform::mock::MockPlatform;
+use agam_platform::{HotkeyEvent, HotkeyKind, InsertStrategy};
+use agam_store::Store;
+use async_trait::async_trait;
+use tokio::sync::{broadcast, mpsc};
+
+struct MockCaptureStream {
+    sample_rate: u32,
+    samples: Vec<f32>,
+}
+
+impl AudioCaptureStream for MockCaptureStream {
+    fn stop(&mut self) -> Result<Vec<f32>> {
+        Ok(std::mem::take(&mut self.samples))
+    }
+
+    fn sample_rate(&self) -> u32 {
+        self.sample_rate
+    }
+}
+
+struct MockAudioCapture {
+    stop_samples: Mutex<Vec<f32>>,
+    frame_tx: Mutex<Option<mpsc::Sender<AudioFrame>>>,
+}
+
+impl MockAudioCapture {
+    fn with_samples(samples: Vec<f32>) -> Self {
+        Self {
+            stop_samples: Mutex::new(samples),
+            frame_tx: Mutex::new(None),
+        }
+    }
+
+    fn streaming() -> Self {
+        Self {
+            stop_samples: Mutex::new(Vec::new()),
+            frame_tx: Mutex::new(None),
+        }
+    }
+
+    async fn push_frame(&self, samples: Vec<f32>, sample_rate: u32) {
+        let tx = self.frame_tx.lock().expect("lock").clone();
+        if let Some(tx) = tx {
+            let rms = AudioFrame::compute_rms(&samples);
+            let _ = tx
+                .send(AudioFrame {
+                    samples,
+                    sample_rate,
+                    timestamp_ms: 0,
+                    rms,
+                })
+                .await;
+        }
+    }
+}
+
+impl AudioCapture for MockAudioCapture {
+    fn list_input_devices(&self) -> Result<Vec<AudioDeviceInfo>> {
+        Ok(vec![AudioDeviceInfo {
+            id: "mock-mic".into(),
+            name: "Mock Mic".into(),
+            is_default: true,
+            sample_rate: 16_000,
+            channels: 1,
+        }])
+    }
+
+    fn start(
+        &self,
+        _device_id: Option<&str>,
+        target_sample_rate: u32,
+        _pre_roll_ms: u32,
+        frame_tx: mpsc::Sender<AudioFrame>,
+    ) -> Result<Box<dyn AudioCaptureStream>> {
+        *self.frame_tx.lock().expect("lock") = Some(frame_tx);
+        let samples = self.stop_samples.lock().expect("lock").clone();
+        Ok(Box::new(MockCaptureStream {
+            sample_rate: target_sample_rate,
+            samples,
+        }))
+    }
+}
+
+struct FakeRefiner {
+    id: String,
+    refine_text: Mutex<Option<String>>,
+    refine_delay_ms: Mutex<u64>,
+    fail_refine: AtomicBool,
+    polish_text: Mutex<String>,
+    calls: AtomicUsize,
+}
+
+impl FakeRefiner {
+    fn new(id: &str) -> Self {
+        Self {
+            id: id.to_string(),
+            refine_text: Mutex::new(None),
+            refine_delay_ms: Mutex::new(0),
+            fail_refine: AtomicBool::new(false),
+            polish_text: Mutex::new(String::new()),
+            calls: AtomicUsize::new(0),
+        }
+    }
+
+    fn with_refine(self, text: impl Into<String>) -> Self {
+        *self.refine_text.lock().unwrap() = Some(text.into());
+        self
+    }
+
+    fn with_polish(self, text: impl Into<String>) -> Self {
+        *self.polish_text.lock().unwrap() = text.into();
+        self
+    }
+
+    fn with_delay_ms(self, ms: u64) -> Self {
+        *self.refine_delay_ms.lock().unwrap() = ms;
+        self
+    }
+
+    fn with_fail(self) -> Self {
+        self.fail_refine.store(true, Ordering::Release);
+        self
+    }
+
+    fn call_count(&self) -> usize {
+        self.calls.load(Ordering::Acquire)
+    }
+}
+
+#[async_trait]
+impl Refiner for FakeRefiner {
+    fn id(&self) -> &str {
+        &self.id
+    }
+
+    async fn is_available(&self) -> bool {
+        true
+    }
+
+    async fn refine(&self, req: &RefineRequest) -> Result<RefineResponse> {
+        self.calls.fetch_add(1, Ordering::AcqRel);
+        let delay = *self.refine_delay_ms.lock().unwrap();
+        if delay > 0 {
+            tokio::time::sleep(Duration::from_millis(delay)).await;
+        }
+        if self.fail_refine.load(Ordering::Acquire) {
+            return Err(AgamError::Llm("fake refiner error".into()));
+        }
+        let text = self
+            .refine_text
+            .lock()
+            .unwrap()
+            .clone()
+            .unwrap_or_else(|| req.raw_text.clone());
+        Ok(RefineResponse {
+            text,
+            engine: self.id.clone(),
+            latency_ms: delay,
+            used_fallback: false,
+        })
+    }
+
+    async fn polish(&self, req: &PolishRequest) -> Result<PolishResponse> {
+        self.calls.fetch_add(1, Ordering::AcqRel);
+        let out = self.polish_text.lock().unwrap().clone();
+        let text = if out.is_empty() {
+            req.selected_text.clone()
+        } else {
+            out
+        };
+        Ok(PolishResponse {
+            status: PolishStatus::Succeeded,
+            text,
+            engine: self.id.clone(),
+            latency_ms: 1,
+        })
+    }
+
+    async fn summarize(&self, _req: &SummaryRequest) -> Result<SummaryResponse> {
+        Ok(SummaryResponse {
+            overview: "Summary".into(),
+            key_points: vec![],
+            action_items: vec![],
+            engine: self.id.clone(),
+            latency_ms: 1,
+        })
+    }
+}
+
+fn editable_platform(app_name: &str, selected: Option<&str>) -> Arc<MockPlatform> {
+    let plat = Arc::new(MockPlatform::new());
+    let ctx = AppContext {
+        app_name: app_name.to_string(),
+        category: AppCategory::Docs,
+        ..Default::default()
+    };
+    plat.context.set_context(ctx.clone());
+    plat.context.set_textbox(TextBoxInfo {
+        is_editable: true,
+        selected_text: selected.map(str::to_string),
+        text_before_caret: None,
+        text_after_caret: None,
+        app_context: ctx,
+    });
+    plat
+}
+
+fn voiced_frame(freq: f32, sr: u32, duration_ms: u32, amp: f32) -> Vec<f32> {
+    let n = (sr as u64 * duration_ms as u64 / 1000) as usize;
+    (0..n)
+        .map(|i| amp * (TAU * freq * i as f32 / sr as f32).sin())
+        .collect()
+}
+
+async fn collect_until<F>(rx: &mut broadcast::Receiver<AgamEvent>, pred: F) -> Vec<AgamEvent>
+where
+    F: Fn(&AgamEvent) -> bool,
+{
+    let mut events = Vec::new();
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        let rem = deadline.saturating_duration_since(tokio::time::Instant::now());
+        if rem.is_zero() {
+            panic!("timed out waiting for event; collected: {events:?}");
+        }
+        match tokio::time::timeout(rem, rx.recv()).await {
+            Ok(Ok(ev)) => {
+                let done = pred(&ev);
+                events.push(ev);
+                if done {
+                    return events;
+                }
+            }
+            Ok(Err(broadcast::error::RecvError::Lagged(_))) => continue,
+            other => panic!("unexpected recv result {other:?}; collected: {events:?}"),
+        }
+    }
+}
+
+async fn wait_for_state(
+    rx: &mut broadcast::Receiver<AgamEvent>,
+    target: DictationState,
+) -> Vec<AgamEvent> {
+    collect_until(
+        rx,
+        |ev| matches!(ev, AgamEvent::StateChanged { state, .. } if *state == target),
+    )
+    .await
+}
+
+async fn shutdown(handle: EngineHandle, task: tokio::task::JoinHandle<()>) {
+    let _ = handle.send(EngineCommand::Shutdown).await;
+    let _ = tokio::time::timeout(Duration::from_secs(3), task).await;
+}
+
+#[tokio::test]
+async fn test_01_full_dictation_happy_path() {
+    let plat = editable_platform("Notepad", None);
+    let store = Store::open_in_memory().await.unwrap();
+    let asr = Arc::new(MockSpeechEngine::new("mock-asr", "um hello world"));
+    let asr_reg = Arc::new(BackendRegistry::new(asr));
+    let audio = Arc::new(MockAudioCapture::with_samples(voiced_frame(
+        220.0, 16_000, 200, 0.3,
+    )));
+
+    let mut cfg = Config::default();
+    cfg.asr.default = "mock-asr".into();
+    cfg.llm.default = "rules".into();
+
+    let (handle, task) = EngineBuilder::new(cfg, plat.clone(), store.clone())
+        .asr_registry(asr_reg)
+        .audio_capture(audio)
+        .options(EngineOptions {
+            meetings_dir: tempfile::tempdir().unwrap().keep(),
+            ..Default::default()
+        })
+        .spawn();
+
+    let mut rx = handle.subscribe();
+    handle
+        .send(EngineCommand::StartCapture {
+            mode: DictationMode::Dictation,
+        })
+        .await
+        .unwrap();
+    wait_for_state(&mut rx, DictationState::Recording).await;
+
+    handle.send(EngineCommand::StopCapture).await.unwrap();
+    let events = wait_for_state(&mut rx, DictationState::Idle).await;
+
+    assert!(events.iter().any(|e| matches!(
+        e,
+        AgamEvent::Final { asr_text, final_text, engine, .. }
+        if asr_text == "um hello world" && final_text == "Hello world." && engine == "mock-asr"
+    )));
+    assert!(events.iter().any(|e| matches!(
+        e,
+        AgamEvent::Inserted {
+            outcome: PasteOutcome::Pasted
+        }
+    )));
+
+    let inserted = plat.inserter.take_inserted();
+    assert_eq!(
+        inserted,
+        vec![("Hello world.".into(), InsertStrategy::Auto)]
+    );
+
+    let page = store.list_history(Default::default()).await.unwrap();
+    assert_eq!(page.total, 1);
+    let rec = store
+        .get_history(&page.items[0].id, true)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(rec.final_text, "Hello world.");
+    assert_eq!(rec.status, "pasted");
+    assert!(rec.audio_opus.is_some(), "expected stored WAV audio blob");
+
+    shutdown(handle, task).await;
+}
+
+#[tokio::test]
+async fn test_02_cancel_mid_recording_pastes_nothing() {
+    let plat = editable_platform("Editor", None);
+    let store = Store::open_in_memory().await.unwrap();
+    let asr_reg = Arc::new(BackendRegistry::new(Arc::new(MockSpeechEngine::new(
+        "mock-asr",
+        "should not appear",
+    ))));
+    let audio = Arc::new(MockAudioCapture::with_samples(vec![0.1; 1600]));
+
+    let mut cfg = Config::default();
+    cfg.asr.default = "mock-asr".into();
+
+    let (handle, task) = EngineBuilder::new(cfg, plat.clone(), store.clone())
+        .asr_registry(asr_reg)
+        .audio_capture(audio)
+        .spawn();
+
+    let mut rx = handle.subscribe();
+    handle
+        .send(EngineCommand::StartCapture {
+            mode: DictationMode::Dictation,
+        })
+        .await
+        .unwrap();
+    wait_for_state(&mut rx, DictationState::Recording).await;
+
+    handle.send(EngineCommand::Cancel).await.unwrap();
+    let events = wait_for_state(&mut rx, DictationState::Idle).await;
+
+    assert!(events.iter().any(|e| matches!(
+        e,
+        AgamEvent::StateChanged {
+            state: DictationState::Cancelled,
+            ..
+        }
+    )));
+    assert!(plat.inserter.take_inserted().is_empty());
+    assert_eq!(store.count_history(true).await.unwrap(), 0);
+
+    shutdown(handle, task).await;
+}
+
+#[tokio::test]
+async fn test_03_asr_primary_error_falls_back_automatically() {
+    let plat = editable_platform("Docs", None);
+    let store = Store::open_in_memory().await.unwrap();
+    let primary = Arc::new(MockSpeechEngine::new("primary", "bad"));
+    primary.set_fail(true);
+    let fallback = Arc::new(MockSpeechEngine::new("fallback", "hello from fallback"));
+
+    let asr_reg = Arc::new(BackendRegistry::new(
+        primary.clone() as Arc<dyn SpeechEngine>
+    ));
+    asr_reg.register(fallback.clone() as Arc<dyn SpeechEngine>);
+    asr_reg.set_fallback(&BackendId::from("fallback")).unwrap();
+
+    let mut cfg = Config::default();
+    cfg.asr.default = "primary".into();
+    cfg.asr.fallback = "fallback".into();
+
+    let (handle, task) = EngineBuilder::new(cfg, plat.clone(), store)
+        .asr_registry(asr_reg)
+        .audio_capture(Arc::new(MockAudioCapture::with_samples(vec![0.1; 800])))
+        .spawn();
+
+    let mut rx = handle.subscribe();
+    handle
+        .send(EngineCommand::StartCapture {
+            mode: DictationMode::Dictation,
+        })
+        .await
+        .unwrap();
+    wait_for_state(&mut rx, DictationState::Recording).await;
+    handle.send(EngineCommand::StopCapture).await.unwrap();
+    let events = wait_for_state(&mut rx, DictationState::Idle).await;
+
+    assert_eq!(primary.call_count(), 1);
+    assert_eq!(fallback.call_count(), 1);
+    assert!(events.iter().any(|e| matches!(
+        e,
+        AgamEvent::Final { final_text, engine, .. }
+        if final_text == "Hello from fallback." && engine == "fallback"
+    )));
+
+    shutdown(handle, task).await;
+}
+
+#[tokio::test]
+async fn test_04_llm_timeout_falls_back_to_cleaned_text() {
+    let plat = editable_platform("Docs", None);
+    let store = Store::open_in_memory().await.unwrap();
+    let asr_reg = Arc::new(BackendRegistry::new(Arc::new(MockSpeechEngine::new(
+        "mock-asr",
+        "um ship it today",
+    ))));
+    let slow_llm = Arc::new(
+        FakeRefiner::new("slow-llm")
+            .with_delay_ms(400)
+            .with_refine("wrong"),
+    );
+    let llm_reg = Arc::new(RefinerRegistry::new(slow_llm as Arc<dyn Refiner>));
+
+    let mut cfg = Config::default();
+    cfg.asr.default = "mock-asr".into();
+    cfg.llm.default = "slow-llm".into();
+    cfg.llm.timeout_ms = 50;
+
+    let (handle, task) = EngineBuilder::new(cfg, plat.clone(), store)
+        .asr_registry(asr_reg)
+        .llm_registry(llm_reg)
+        .audio_capture(Arc::new(MockAudioCapture::with_samples(vec![0.1; 800])))
+        .spawn();
+
+    let mut rx = handle.subscribe();
+    handle
+        .send(EngineCommand::StartCapture {
+            mode: DictationMode::Dictation,
+        })
+        .await
+        .unwrap();
+    wait_for_state(&mut rx, DictationState::Recording).await;
+    handle.send(EngineCommand::StopCapture).await.unwrap();
+    let events = wait_for_state(&mut rx, DictationState::Idle).await;
+
+    assert!(events.iter().any(|e| matches!(
+        e,
+        AgamEvent::Final { cleaned_text, final_text, llm_engine, .. }
+        if cleaned_text == "Ship it today." && final_text == "Ship it today." && llm_engine == "rules"
+    )));
+
+    shutdown(handle, task).await;
+}
+
+#[tokio::test]
+async fn test_05_not_editable_target_clipboard_fallback_and_paste_last() {
+    let plat = Arc::new(MockPlatform::new());
+    plat.context.set_textbox(TextBoxInfo {
+        is_editable: false,
+        selected_text: None,
+        text_before_caret: None,
+        text_after_caret: None,
+        app_context: AppContext {
+            app_name: "PDF Viewer".into(),
+            category: AppCategory::Other,
+            ..Default::default()
+        },
+    });
+    let store = Store::open_in_memory().await.unwrap();
+    let asr_reg = Arc::new(BackendRegistry::new(Arc::new(MockSpeechEngine::new(
+        "mock-asr",
+        "saved text here",
+    ))));
+
+    let mut cfg = Config::default();
+    cfg.asr.default = "mock-asr".into();
+
+    let (handle, task) = EngineBuilder::new(cfg, plat.clone(), store)
+        .asr_registry(asr_reg)
+        .audio_capture(Arc::new(MockAudioCapture::with_samples(vec![0.1; 800])))
+        .spawn();
+
+    let mut rx = handle.subscribe();
+    handle
+        .send(EngineCommand::StartCapture {
+            mode: DictationMode::Dictation,
+        })
+        .await
+        .unwrap();
+    wait_for_state(&mut rx, DictationState::Recording).await;
+    handle.send(EngineCommand::StopCapture).await.unwrap();
+    let events = wait_for_state(&mut rx, DictationState::Idle).await;
+
+    assert!(events.iter().any(|e| matches!(
+        e,
+        AgamEvent::Inserted {
+            outcome: PasteOutcome::ClipboardOnly { .. }
+        }
+    )));
+    let first = plat.inserter.take_inserted();
+    assert_eq!(
+        first,
+        vec![("Saved text here".into(), InsertStrategy::ClipboardOnly)]
+    );
+
+    // Now invoke PasteLast once user moves to an editable field.
+    handle.send(EngineCommand::PasteLast).await.unwrap();
+    collect_until(&mut rx, |e| matches!(e, AgamEvent::Inserted { .. })).await;
+    let second = plat.inserter.take_inserted();
+    assert_eq!(
+        second,
+        vec![("Saved text here".into(), InsertStrategy::Auto)]
+    );
+
+    shutdown(handle, task).await;
+}
+
+#[tokio::test]
+async fn test_06_polish_and_undo_polish_restores_original_and_marks_db() {
+    let original = "this email is kinda rough";
+    let polished = "This email has been refined clearly.";
+    let plat = editable_platform("Outlook", Some(original));
+    let store = Store::open_in_memory().await.unwrap();
+    let asr_reg = Arc::new(BackendRegistry::new(Arc::new(MockSpeechEngine::new(
+        "mock-asr",
+        "make it professional",
+    ))));
+    let llm = Arc::new(FakeRefiner::new("mock-llm").with_polish(polished));
+    let llm_reg = Arc::new(RefinerRegistry::new(llm as Arc<dyn Refiner>));
+
+    let mut cfg = Config::default();
+    cfg.asr.default = "mock-asr".into();
+    cfg.llm.default = "mock-llm".into();
+
+    let (handle, task) = EngineBuilder::new(cfg, plat.clone(), store.clone())
+        .asr_registry(asr_reg)
+        .llm_registry(llm_reg)
+        .audio_capture(Arc::new(MockAudioCapture::with_samples(vec![0.1; 800])))
+        .spawn();
+
+    let mut rx = handle.subscribe();
+    handle
+        .send(EngineCommand::StartCapture {
+            mode: DictationMode::Polish,
+        })
+        .await
+        .unwrap();
+    wait_for_state(&mut rx, DictationState::Recording).await;
+    handle.send(EngineCommand::StopCapture).await.unwrap();
+    wait_for_state(&mut rx, DictationState::Idle).await;
+
+    assert_eq!(
+        plat.inserter.take_inserted(),
+        vec![(polished.into(), InsertStrategy::Auto)]
+    );
+    let recent = store.list_recent_polish(10).await.unwrap();
+    assert_eq!(recent.len(), 1);
+    assert_eq!(recent[0].initial_text, original);
+    assert_eq!(recent[0].polished_text, polished);
+    assert!(!recent[0].undone);
+
+    // Undo polish
+    handle.send(EngineCommand::UndoPolish).await.unwrap();
+    collect_until(&mut rx, |e| matches!(e, AgamEvent::Inserted { .. })).await;
+    assert_eq!(
+        plat.inserter.take_inserted(),
+        vec![(original.into(), InsertStrategy::Auto)]
+    );
+    let recent_after = store.list_recent_polish(10).await.unwrap();
+    assert!(recent_after[0].undone);
+
+    shutdown(handle, task).await;
+}
+
+#[tokio::test]
+async fn test_07_command_mode_generates_and_inserts_text() {
+    let plat = editable_platform("Mail", None);
+    let store = Store::open_in_memory().await.unwrap();
+    let asr_reg = Arc::new(BackendRegistry::new(Arc::new(MockSpeechEngine::new(
+        "mock-asr",
+        "write a brief thank you note",
+    ))));
+    let llm =
+        Arc::new(FakeRefiner::new("cmd-llm").with_polish("Thank you so much for your time today."));
+    let llm_reg = Arc::new(RefinerRegistry::new(llm as Arc<dyn Refiner>));
+
+    let mut cfg = Config::default();
+    cfg.asr.default = "mock-asr".into();
+    cfg.llm.default = "cmd-llm".into();
+
+    let (handle, task) = EngineBuilder::new(cfg, plat.clone(), store.clone())
+        .asr_registry(asr_reg)
+        .llm_registry(llm_reg)
+        .audio_capture(Arc::new(MockAudioCapture::with_samples(vec![0.1; 800])))
+        .spawn();
+
+    let mut rx = handle.subscribe();
+    handle
+        .send(EngineCommand::StartCapture {
+            mode: DictationMode::Command,
+        })
+        .await
+        .unwrap();
+    wait_for_state(&mut rx, DictationState::Recording).await;
+    handle.send(EngineCommand::StopCapture).await.unwrap();
+    wait_for_state(&mut rx, DictationState::Idle).await;
+
+    assert_eq!(
+        plat.inserter.take_inserted(),
+        vec![(
+            "Thank you so much for your time today.".into(),
+            InsertStrategy::Auto
+        )]
+    );
+
+    let hist = store.list_history(Default::default()).await.unwrap();
+    assert_eq!(hist.total, 1);
+    assert_eq!(hist.items[0].status, "command");
+
+    shutdown(handle, task).await;
+}
+
+#[tokio::test]
+async fn test_08_scratchpad_creates_and_appends_note_without_inserter() {
+    let plat = editable_platform("ExternalApp", None);
+    let store = Store::open_in_memory().await.unwrap();
+    let asr = Arc::new(MockSpeechEngine::new("mock-asr", "alpha scratchpad note"));
+    let asr_reg = Arc::new(BackendRegistry::new(asr));
+
+    let mut cfg = Config::default();
+    cfg.asr.default = "mock-asr".into();
+
+    let (handle, task) = EngineBuilder::new(cfg, plat.clone(), store.clone())
+        .asr_registry(asr_reg.clone())
+        .audio_capture(Arc::new(MockAudioCapture::with_samples(vec![0.1; 800])))
+        .spawn();
+
+    let mut rx = handle.subscribe();
+
+    // First note entry
+    handle
+        .send(EngineCommand::StartCapture {
+            mode: DictationMode::Scratchpad,
+        })
+        .await
+        .unwrap();
+    wait_for_state(&mut rx, DictationState::Recording).await;
+    handle.send(EngineCommand::StopCapture).await.unwrap();
+    wait_for_state(&mut rx, DictationState::Idle).await;
+
+    // Second entry appends to same note
+    asr_reg.register(Arc::new(MockSpeechEngine::new(
+        "mock-asr",
+        "beta scratchpad note",
+    )));
+    handle
+        .send(EngineCommand::StartCapture {
+            mode: DictationMode::Scratchpad,
+        })
+        .await
+        .unwrap();
+    wait_for_state(&mut rx, DictationState::Recording).await;
+    handle.send(EngineCommand::StopCapture).await.unwrap();
+    wait_for_state(&mut rx, DictationState::Idle).await;
+
+    assert!(
+        plat.inserter.take_inserted().is_empty(),
+        "scratchpad must not invoke Inserter"
+    );
+
+    let notes = store.list_notes(false, 10).await.unwrap();
+    assert_eq!(notes.len(), 1);
+    assert_eq!(
+        notes[0].content,
+        "Alpha scratchpad note.\nBeta scratchpad note."
+    );
+
+    shutdown(handle, task).await;
+}
+
+#[tokio::test]
+async fn test_09_hotswap_asr_and_llm_mid_session() {
+    let plat = editable_platform("Docs", None);
+    let store = Store::open_in_memory().await.unwrap();
+
+    let asr1 = Arc::new(MockSpeechEngine::new("asr-1", "from primary engine"));
+    let asr2 = Arc::new(MockSpeechEngine::new("asr-2", "from beta engine"));
+    let asr_reg = Arc::new(BackendRegistry::new(asr1 as Arc<dyn SpeechEngine>));
+    asr_reg.register(asr2 as Arc<dyn SpeechEngine>);
+
+    let llm1 = Arc::new(FakeRefiner::new("llm-1").with_refine("From alpha engine."));
+    let llm2 = Arc::new(FakeRefiner::new("llm-2").with_refine("From beta engine!"));
+    let llm_reg = Arc::new(RefinerRegistry::new(llm1.clone() as Arc<dyn Refiner>));
+    llm_reg.register(llm2.clone() as Arc<dyn Refiner>);
+
+    let mut cfg = Config::default();
+    cfg.asr.default = "asr-1".into();
+    cfg.llm.default = "llm-1".into();
+
+    let (handle, task) = EngineBuilder::new(cfg, plat.clone(), store)
+        .asr_registry(asr_reg)
+        .llm_registry(llm_reg)
+        .audio_capture(Arc::new(MockAudioCapture::with_samples(vec![0.1; 800])))
+        .spawn();
+
+    let mut rx = handle.subscribe();
+
+    handle
+        .send(EngineCommand::SwitchAsrBackend { id: "asr-2".into() })
+        .await
+        .unwrap();
+    collect_until(
+        &mut rx,
+        |e| matches!(e, AgamEvent::BackendSwitched { kind: BackendKind::Asr, id } if id == "asr-2"),
+    )
+    .await;
+
+    handle
+        .send(EngineCommand::SwitchLlmBackend { id: "llm-2".into() })
+        .await
+        .unwrap();
+    collect_until(
+        &mut rx,
+        |e| matches!(e, AgamEvent::BackendSwitched { kind: BackendKind::Llm, id } if id == "llm-2"),
+    )
+    .await;
+
+    let status = handle.status().await.unwrap();
+    assert_eq!(status.active_asr, "asr-2");
+    assert_eq!(status.active_llm, "llm-2");
+
+    handle
+        .send(EngineCommand::StartCapture {
+            mode: DictationMode::Dictation,
+        })
+        .await
+        .unwrap();
+    wait_for_state(&mut rx, DictationState::Recording).await;
+    handle.send(EngineCommand::StopCapture).await.unwrap();
+    let events = wait_for_state(&mut rx, DictationState::Idle).await;
+
+    assert!(events.iter().any(|e| matches!(
+        e,
+        AgamEvent::Final { engine, llm_engine, final_text, .. }
+        if engine == "asr-2" && llm_engine == "llm-2" && final_text == "From beta engine!"
+    )));
+    assert_eq!(llm1.call_count(), 0);
+    assert_eq!(llm2.call_count(), 1);
+
+    shutdown(handle, task).await;
+}
+
+#[tokio::test]
+async fn test_10_hands_free_toggle_and_vad_silence_auto_finalize() {
+    let plat = editable_platform("Docs", None);
+    let store = Store::open_in_memory().await.unwrap();
+    let asr_reg = Arc::new(BackendRegistry::new(Arc::new(MockSpeechEngine::new(
+        "mock-asr",
+        "auto finalized utterance",
+    ))));
+    let audio = Arc::new(MockAudioCapture::streaming());
+
+    let mut cfg = Config::default();
+    cfg.asr.default = "mock-asr".into();
+    cfg.audio.vad_silence_ms = 200;
+
+    let (handle, task) = EngineBuilder::new(cfg, plat.clone(), store)
+        .asr_registry(asr_reg)
+        .audio_capture(audio.clone())
+        .spawn();
+
+    let mut rx = handle.subscribe();
+    handle.send(EngineCommand::ToggleHandsFree).await.unwrap();
+    wait_for_state(&mut rx, DictationState::Recording).await;
+
+    // Push voiced frames so VAD marks speech detected, then silence exceeding vad_silence_ms.
+    let speech = voiced_frame(220.0, 16_000, 20, 0.3);
+    for _ in 0..8 {
+        audio.push_frame(speech.clone(), 16_000).await;
+    }
+    let silence = vec![0.0f32; 320]; // 20 ms
+    for _ in 0..25 {
+        audio.push_frame(silence.clone(), 16_000).await;
+    }
+
+    let events = wait_for_state(&mut rx, DictationState::Idle).await;
+    assert!(events.iter().any(|e| matches!(
+        e,
+        AgamEvent::Final { final_text, .. } if final_text == "Auto finalized utterance."
+    )));
+    assert_eq!(
+        plat.inserter.take_inserted(),
+        vec![("Auto finalized utterance.".into(), InsertStrategy::Auto)]
+    );
+
+    shutdown(handle, task).await;
+}
+
+#[tokio::test]
+async fn test_11_hotkey_arming_cancel_on_short_tap() {
+    let plat = editable_platform("Docs", None);
+    let store = Store::open_in_memory().await.unwrap();
+    let asr_reg = Arc::new(BackendRegistry::new(Arc::new(MockSpeechEngine::new(
+        "mock-asr",
+        "should not paste",
+    ))));
+
+    let mut cfg = Config::default();
+    cfg.asr.default = "mock-asr".into();
+    cfg.hotkeys.hold_threshold_ms = 500;
+
+    let (handle, task) = EngineBuilder::new(cfg, plat.clone(), store)
+        .asr_registry(asr_reg)
+        .audio_capture(Arc::new(MockAudioCapture::with_samples(vec![0.1; 800])))
+        .spawn();
+
+    let mut rx = handle.subscribe();
+    plat.hotkeys
+        .emit(HotkeyEvent::Pressed(HotkeyKind::PushToTalk));
+    wait_for_state(&mut rx, DictationState::Arming).await;
+
+    // Release quickly before hold_threshold_ms expires -> cancelled, no recording.
+    plat.hotkeys
+        .emit(HotkeyEvent::Released(HotkeyKind::PushToTalk));
+    let events = wait_for_state(&mut rx, DictationState::Idle).await;
+    assert!(events.iter().any(|e| matches!(
+        e,
+        AgamEvent::StateChanged {
+            state: DictationState::Cancelled,
+            ..
+        }
+    )));
+    assert!(plat.inserter.take_inserted().is_empty());
+
+    shutdown(handle, task).await;
+}
+
+#[tokio::test]
+async fn test_12_llm_error_falls_back_to_cleaned_text() {
+    let plat = editable_platform("Docs", None);
+    let store = Store::open_in_memory().await.unwrap();
+    let asr_reg = Arc::new(BackendRegistry::new(Arc::new(MockSpeechEngine::new(
+        "mock-asr",
+        "um keep this exact sentence",
+    ))));
+    let failing_llm = Arc::new(FakeRefiner::new("err-llm").with_fail());
+    let llm_reg = Arc::new(RefinerRegistry::new(failing_llm as Arc<dyn Refiner>));
+
+    let mut cfg = Config::default();
+    cfg.asr.default = "mock-asr".into();
+    cfg.llm.default = "err-llm".into();
+
+    let (handle, task) = EngineBuilder::new(cfg, plat.clone(), store)
+        .asr_registry(asr_reg)
+        .llm_registry(llm_reg)
+        .audio_capture(Arc::new(MockAudioCapture::with_samples(vec![0.1; 800])))
+        .spawn();
+
+    let mut rx = handle.subscribe();
+    handle
+        .send(EngineCommand::StartCapture {
+            mode: DictationMode::Dictation,
+        })
+        .await
+        .unwrap();
+    wait_for_state(&mut rx, DictationState::Recording).await;
+    handle.send(EngineCommand::StopCapture).await.unwrap();
+    let events = wait_for_state(&mut rx, DictationState::Idle).await;
+
+    assert!(events.iter().any(|e| matches!(
+        e,
+        AgamEvent::Final { cleaned_text, final_text, llm_engine, .. }
+        if cleaned_text == "Keep this exact sentence."
+            && final_text == "Keep this exact sentence."
+            && llm_engine == "rules"
+    )));
+
+    shutdown(handle, task).await;
+}

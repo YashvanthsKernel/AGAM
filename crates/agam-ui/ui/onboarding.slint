@@ -1,0 +1,158 @@
+import { ProgressIndicator } from "std-widgets.slint";
+import { Theme } from "theme.slint";
+import { ActionBtn, Card, PillBadge, SectionTitle } from "components.slint";
+
+export component OnboardingView inherits Rectangle {
+    in property <string> perm-mic: "Unknown";
+    in property <string> perm-accessibility: "Unknown";
+    in property <string> perm-screen-audio: "Unknown";
+    in property <float> mic-level: 0.0;
+    in property <bool> step1-done: false;
+    in property <bool> step2-done: false;
+    in property <bool> step3-done: false;
+
+    callback check-permissions();
+    callback test-mic();
+    callback run-first-dictation();
+    callback finish-onboarding();
+
+    background: transparent;
+
+    VerticalLayout {
+        padding: Theme.space-xl;
+        spacing: Theme.space-lg;
+        alignment: start;
+
+        SectionTitle {
+            title: "Welcome to Agam";
+            subtitle: "Three quick checks to verify permissions, audio levels, and your first dictation.";
+        }
+
+        // Step 1: Permissions
+        Card {
+            border-color: root.step1-done ? Theme.emerald.with-alpha(0.5) : Theme.border;
+            VerticalLayout {
+                padding: Theme.space-lg;
+                spacing: Theme.space-sm;
+
+                HorizontalLayout {
+                    alignment: space-between;
+                    HorizontalLayout {
+                        spacing: 10px;
+                        PillBadge {
+                            label: root.step1-done ? "✓ Step 1" : "Step 1";
+                            tint: root.step1-done ? Theme.emerald : Theme.accent;
+                            bg: root.step1-done ? Theme.emerald-soft : Theme.accent-soft;
+                        }
+                        Text {
+                            text: "OS Permissions";
+                            color: Theme.text-primary;
+                            font-size: Theme.text-md;
+                            font-weight: 700;
+                            vertical-alignment: center;
+                        }
+                    }
+                    ActionBtn {
+                        label: "Check Permissions";
+                        clicked => { root.check-permissions(); }
+                    }
+                }
+
+                HorizontalLayout {
+                    spacing: Theme.space-md;
+                    PillBadge { label: "Mic: " + root.perm-mic; tint: Theme.text-primary; bg: Theme.bg-elevated; }
+                    PillBadge { label: "Accessibility: " + root.perm-accessibility; tint: Theme.text-primary; bg: Theme.bg-elevated; }
+                    PillBadge { label: "System Audio: " + root.perm-screen-audio; tint: Theme.text-primary; bg: Theme.bg-elevated; }
+                }
+            }
+        }
+
+        // Step 2: Mic test
+        Card {
+            border-color: root.step2-done ? Theme.emerald.with-alpha(0.5) : Theme.border;
+            VerticalLayout {
+                padding: Theme.space-lg;
+                spacing: Theme.space-sm;
+
+                HorizontalLayout {
+                    alignment: space-between;
+                    HorizontalLayout {
+                        spacing: 10px;
+                        PillBadge {
+                            label: root.step2-done ? "✓ Step 2" : "Step 2";
+                            tint: root.step2-done ? Theme.emerald : Theme.accent;
+                            bg: root.step2-done ? Theme.emerald-soft : Theme.accent-soft;
+                        }
+                        Text {
+                            text: "Microphone Check";
+                            color: Theme.text-primary;
+                            font-size: Theme.text-md;
+                            font-weight: 700;
+                            vertical-alignment: center;
+                        }
+                    }
+                    ActionBtn {
+                        label: "Test Mic";
+                        clicked => { root.test-mic(); }
+                    }
+                }
+
+                ProgressIndicator {
+                    progress: root.mic-level;
+                }
+                Text {
+                    text: "Speak normally for a second to confirm your live input meter responds.";
+                    color: Theme.text-secondary;
+                    font-size: Theme.text-xs;
+                }
+            }
+        }
+
+        // Step 3: First dictation
+        Card {
+            border-color: root.step3-done ? Theme.emerald.with-alpha(0.5) : Theme.border;
+            VerticalLayout {
+                padding: Theme.space-lg;
+                spacing: Theme.space-sm;
+
+                HorizontalLayout {
+                    alignment: space-between;
+                    HorizontalLayout {
+                        spacing: 10px;
+                        PillBadge {
+                            label: root.step3-done ? "✓ Step 3" : "Step 3";
+                            tint: root.step3-done ? Theme.emerald : Theme.accent;
+                            bg: root.step3-done ? Theme.emerald-soft : Theme.accent-soft;
+                        }
+                        Text {
+                            text: "Try Your First Dictation";
+                            color: Theme.text-primary;
+                            font-size: Theme.text-md;
+                            font-weight: 700;
+                            vertical-alignment: center;
+                        }
+                    }
+                    ActionBtn {
+                        label: "Start Dictation";
+                        primary: true;
+                        clicked => { root.run-first-dictation(); }
+                    }
+                }
+                Text {
+                    text: "Trigger a short dictation to verify capture, transcription, and history logging end to end.";
+                    color: Theme.text-secondary;
+                    font-size: Theme.text-xs;
+                }
+            }
+        }
+
+        HorizontalLayout {
+            alignment: end;
+            ActionBtn {
+                label: "Go to Home";
+                primary: root.step1-done && root.step2-done && root.step3-done;
+                clicked => { root.finish-onboarding(); }
+            }
+        }
+    }
+}

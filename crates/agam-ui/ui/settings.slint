@@ -1,0 +1,350 @@
+import { ComboBox, LineEdit, ProgressIndicator, ScrollView, Switch } from "std-widgets.slint";
+import { Theme } from "theme.slint";
+import { ActionBtn, Card, PillBadge, SectionTitle } from "components.slint";
+import { ModelItem } from "types.slint";
+
+export component SettingsView inherits Rectangle {
+    in property <[string]> asr-backends: ["sherpa-parakeet", "sherpa-moonshine-base", "whisper-turbo", "whisper-small", "whisper-base", "cloud-openai", "cloud-deepgram"];
+    in-out property <int> selected-asr-index: 0;
+
+    in property <[string]> llm-backends: ["rules", "off", "ollama", "openai_compat", "gemini"];
+    in-out property <int> selected-llm-index: 0;
+
+    in property <[string]> mic-devices: ["System Default"];
+    in-out property <int> selected-mic-index: 0;
+    in property <float> mic-level: 0.0;
+
+    in property <[string]> retention-options: ["Forever", "30 days", "7 days", "Never"];
+    in-out property <int> selected-retention-index: 1;
+
+    in-out property <string> hk-ptt: "Ctrl+Super";
+    in-out property <string> hk-hands-free: "Ctrl+Super double-tap";
+    in-out property <string> hk-polish: "Ctrl+Shift+Super";
+    in-out property <string> hk-scratchpad: "Alt+Super+N";
+    in-out property <string> hk-cancel: "Escape";
+
+    in-out property <bool> sound-cues: true;
+    in-out property <bool> launch-at-login: false;
+
+    in-out property <string> key-gemini: "";
+    in-out property <string> key-openai: "";
+    in-out property <string> key-cloud-asr: "";
+    in property <string> feedback: "";
+
+    in property <[ModelItem]> models;
+
+    callback select-asr-backend(string);
+    callback select-llm-backend(string);
+    callback select-mic-device(string);
+    callback select-retention(int);
+    callback toggle-sound-cues(bool);
+    callback toggle-autostart(bool);
+    callback save-secret(string, string);
+    callback download-model(string);
+    callback verify-model(string);
+    callback save-settings();
+
+    background: transparent;
+
+    ScrollView {
+        width: parent.width;
+        height: parent.height;
+
+        VerticalLayout {
+            padding: Theme.space-xl;
+            spacing: Theme.space-lg;
+            alignment: start;
+
+            HorizontalLayout {
+                alignment: space-between;
+                SectionTitle {
+                    title: "Settings";
+                    subtitle: "Configure engines, hotkeys, microphones, OS keychain API keys, and local models.";
+                }
+                ActionBtn {
+                    label: "Save Settings";
+                    primary: true;
+                    clicked => { root.save-settings(); }
+                }
+            }
+
+            if root.feedback != "" : Text {
+                text: root.feedback;
+                color: Theme.emerald;
+                font-size: Theme.text-sm;
+            }
+
+            // Engine selection
+            Card {
+                VerticalLayout {
+                    padding: Theme.space-lg;
+                    spacing: Theme.space-md;
+
+                    Text {
+                        text: "Speech & Refinement Engines";
+                        color: Theme.text-primary;
+                        font-size: Theme.text-md;
+                        font-weight: 700;
+                    }
+
+                    HorizontalLayout {
+                        spacing: Theme.space-lg;
+
+                        VerticalLayout {
+                            horizontal-stretch: 1;
+                            spacing: 6px;
+                            Text { text: "ASR Engine (Live Hot-Swap)"; color: Theme.text-secondary; font-size: Theme.text-xs; }
+                            ComboBox {
+                                model: root.asr-backends;
+                                current-index <=> root.selected-asr-index;
+                                selected(val) => { root.select-asr-backend(val); }
+                            }
+                        }
+
+                        VerticalLayout {
+                            horizontal-stretch: 1;
+                            spacing: 6px;
+                            Text { text: "LLM Refiner (Live Hot-Swap)"; color: Theme.text-secondary; font-size: Theme.text-xs; }
+                            ComboBox {
+                                model: root.llm-backends;
+                                current-index <=> root.selected-llm-index;
+                                selected(val) => { root.select-llm-backend(val); }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Audio & mic
+            Card {
+                VerticalLayout {
+                    padding: Theme.space-lg;
+                    spacing: Theme.space-md;
+
+                    Text {
+                        text: "Audio & Microphone";
+                        color: Theme.text-primary;
+                        font-size: Theme.text-md;
+                        font-weight: 700;
+                    }
+
+                    HorizontalLayout {
+                        spacing: Theme.space-md;
+                        VerticalLayout {
+                            horizontal-stretch: 1;
+                            spacing: 6px;
+                            Text { text: "Input Device"; color: Theme.text-secondary; font-size: Theme.text-xs; }
+                            ComboBox {
+                                model: root.mic-devices;
+                                current-index <=> root.selected-mic-index;
+                                selected(val) => { root.select-mic-device(val); }
+                            }
+                        }
+                        VerticalLayout {
+                            width: 180px;
+                            spacing: 6px;
+                            Text { text: "Live Input Level"; color: Theme.text-secondary; font-size: Theme.text-xs; }
+                            ProgressIndicator {
+                                progress: root.mic-level;
+                            }
+                        }
+                    }
+
+                    HorizontalLayout {
+                        spacing: Theme.space-xl;
+                        Switch {
+                            text: "Play sound cues (start / stop / paste / error)";
+                            checked <=> root.sound-cues;
+                            toggled => { root.toggle-sound-cues(root.sound-cues); }
+                        }
+                        Switch {
+                            text: "Launch Agam at login";
+                            checked <=> root.launch-at-login;
+                            toggled => { root.toggle-autostart(root.launch-at-login); }
+                        }
+                    }
+                }
+            }
+
+            // Hotkeys & retention
+            Card {
+                VerticalLayout {
+                    padding: Theme.space-lg;
+                    spacing: Theme.space-md;
+
+                    Text {
+                        text: "Hotkeys & Privacy";
+                        color: Theme.text-primary;
+                        font-size: Theme.text-md;
+                        font-weight: 700;
+                    }
+
+                    HorizontalLayout {
+                        spacing: Theme.space-md;
+                        VerticalLayout {
+                            horizontal-stretch: 1;
+                            spacing: 4px;
+                            Text { text: "Push-to-Talk"; color: Theme.text-secondary; font-size: Theme.text-xs; }
+                            LineEdit { text <=> root.hk-ptt; }
+                        }
+                        VerticalLayout {
+                            horizontal-stretch: 1;
+                            spacing: 4px;
+                            Text { text: "Hands-Free Toggle"; color: Theme.text-secondary; font-size: Theme.text-xs; }
+                            LineEdit { text <=> root.hk-hands-free; }
+                        }
+                        VerticalLayout {
+                            horizontal-stretch: 1;
+                            spacing: 4px;
+                            Text { text: "Polish Selection"; color: Theme.text-secondary; font-size: Theme.text-xs; }
+                            LineEdit { text <=> root.hk-polish; }
+                        }
+                    }
+
+                    HorizontalLayout {
+                        spacing: Theme.space-md;
+                        VerticalLayout {
+                            horizontal-stretch: 1;
+                            spacing: 4px;
+                            Text { text: "Scratchpad"; color: Theme.text-secondary; font-size: Theme.text-xs; }
+                            LineEdit { text <=> root.hk-scratchpad; }
+                        }
+                        VerticalLayout {
+                            horizontal-stretch: 1;
+                            spacing: 4px;
+                            Text { text: "Cancel"; color: Theme.text-secondary; font-size: Theme.text-xs; }
+                            LineEdit { text <=> root.hk-cancel; }
+                        }
+                        VerticalLayout {
+                            horizontal-stretch: 1;
+                            spacing: 4px;
+                            Text { text: "Audio Retention Policy"; color: Theme.text-secondary; font-size: Theme.text-xs; }
+                            ComboBox {
+                                model: root.retention-options;
+                                current-index <=> root.selected-retention-index;
+                                selected(_v) => { root.select-retention(root.selected-retention-index); }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // API keys (stored in OS keychain only)
+            Card {
+                VerticalLayout {
+                    padding: Theme.space-lg;
+                    spacing: Theme.space-sm;
+
+                    Text {
+                        text: "Cloud API Keys (OS Keychain)";
+                        color: Theme.text-primary;
+                        font-size: Theme.text-md;
+                        font-weight: 700;
+                    }
+                    Text {
+                        text: "Keys are stored exclusively in your operating system credential store and never written to config.toml.";
+                        color: Theme.text-muted;
+                        font-size: Theme.text-xs;
+                    }
+
+                    HorizontalLayout {
+                        spacing: Theme.space-sm;
+                        Text { width: 120px; text: "Gemini API Key"; color: Theme.text-secondary; font-size: Theme.text-sm; vertical-alignment: center; }
+                        LineEdit { horizontal-stretch: 1; input-type: password; placeholder-text: "AIza..."; text <=> root.key-gemini; }
+                        ActionBtn { label: "Save"; clicked => { root.save-secret("gemini_api_key", root.key-gemini); root.key-gemini = ""; } }
+                    }
+                    HorizontalLayout {
+                        spacing: Theme.space-sm;
+                        Text { width: 120px; text: "OpenAI Compat"; color: Theme.text-secondary; font-size: Theme.text-sm; vertical-alignment: center; }
+                        LineEdit { horizontal-stretch: 1; input-type: password; placeholder-text: "sk-..."; text <=> root.key-openai; }
+                        ActionBtn { label: "Save"; clicked => { root.save-secret("openai_compat_api_key", root.key-openai); root.key-openai = ""; } }
+                    }
+                    HorizontalLayout {
+                        spacing: Theme.space-sm;
+                        Text { width: 120px; text: "Cloud ASR Key"; color: Theme.text-secondary; font-size: Theme.text-sm; vertical-alignment: center; }
+                        LineEdit { horizontal-stretch: 1; input-type: password; placeholder-text: "Deepgram / Whisper API key"; text <=> root.key-cloud-asr; }
+                        ActionBtn { label: "Save"; clicked => { root.save-secret("cloud_asr_api_key", root.key-cloud-asr); root.key-cloud-asr = ""; } }
+                    }
+                }
+            }
+
+            // Local model catalog
+            Card {
+                VerticalLayout {
+                    padding: Theme.space-lg;
+                    spacing: Theme.space-sm;
+
+                    Text {
+                        text: "Local Model Catalog";
+                        color: Theme.text-primary;
+                        font-size: Theme.text-md;
+                        font-weight: 700;
+                    }
+
+                    for m in root.models : Rectangle {
+                        height: m.downloading ? 74px : 54px;
+                        border-radius: Theme.radius-sm;
+                        background: Theme.bg-elevated;
+                        border-width: 1px;
+                        border-color: Theme.border;
+
+                        VerticalLayout {
+                            padding-left: Theme.space-md;
+                            padding-right: Theme.space-md;
+                            padding-top: 8px;
+                            padding-bottom: 8px;
+                            spacing: 6px;
+
+                            HorizontalLayout {
+                                spacing: 8px;
+                                alignment: space-between;
+
+                                HorizontalLayout {
+                                    spacing: 8px;
+                                    horizontal-stretch: 1;
+                                    PillBadge { label: m.kind-label; tint: Theme.accent; bg: Theme.accent-soft; }
+                                    Text {
+                                        text: m.display-name;
+                                        color: Theme.text-primary;
+                                        font-size: Theme.text-sm;
+                                        font-weight: 600;
+                                        overflow: elide;
+                                        vertical-alignment: center;
+                                    }
+                                    if m.recommended : PillBadge { label: "Recommended"; tint: Theme.emerald; bg: Theme.emerald-soft; }
+                                }
+
+                                HorizontalLayout {
+                                    spacing: 8px;
+                                    Text { text: m.size-label; color: Theme.text-secondary; font-size: Theme.text-xs; vertical-alignment: center; }
+                                    PillBadge {
+                                        label: m.status-label;
+                                        tint: m.installed ? Theme.emerald : (m.corrupt ? Theme.danger : Theme.text-secondary);
+                                        bg: m.installed ? Theme.emerald-soft : (m.corrupt ? Theme.danger-soft : Theme.bg-surface);
+                                    }
+                                    ActionBtn {
+                                        label: m.installed ? "Verify" : "Download";
+                                        height: 26px;
+                                        primary: !m.installed && !m.downloading;
+                                        enabled: !m.downloading;
+                                        clicked => {
+                                            if (m.installed) {
+                                                root.verify-model(m.id);
+                                            } else {
+                                                root.download-model(m.id);
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            if m.downloading : ProgressIndicator {
+                                progress: m.progress;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

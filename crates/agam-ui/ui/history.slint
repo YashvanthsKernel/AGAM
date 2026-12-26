@@ -1,0 +1,157 @@
+import { LineEdit, ListView, Switch } from "std-widgets.slint";
+import { Theme } from "theme.slint";
+import { ActionBtn, Card, PillBadge, SectionTitle } from "components.slint";
+import { HistoryItem } from "types.slint";
+
+export component HistoryView inherits Rectangle {
+    in property <[HistoryItem]> items;
+    in-out property <string> search-query: "";
+    in-out property <bool> show-archived: false;
+    in property <string> status-note: "";
+
+    callback search-changed(string);
+    callback toggle-archived(bool);
+    callback refresh();
+    callback copy-item(string);
+    callback play-audio(string);
+    callback archive-item(string, bool);
+    callback delete-item(string);
+
+    background: transparent;
+
+    VerticalLayout {
+        padding: Theme.space-xl;
+        spacing: Theme.space-md;
+
+        HorizontalLayout {
+            alignment: space-between;
+            SectionTitle {
+                title: "History";
+                subtitle: "Search past dictations with full-text indexing, inspect latencies, and manage clips.";
+            }
+            ActionBtn {
+                label: "Refresh";
+                clicked => { root.refresh(); }
+            }
+        }
+
+        // Toolbar
+        HorizontalLayout {
+            spacing: Theme.space-md;
+            LineEdit {
+                horizontal-stretch: 1;
+                placeholder-text: "Search transcripts (FTS5)...";
+                text <=> root.search-query;
+                edited(val) => { root.search-changed(val); }
+                accepted(val) => { root.search-changed(val); }
+            }
+            HorizontalLayout {
+                spacing: 8px;
+                alignment: center;
+                Switch {
+                    checked <=> root.show-archived;
+                    text: "Archived";
+                    toggled => { root.toggle-archived(root.show-archived); }
+                }
+            }
+        }
+
+        if root.status-note != "" : Text {
+            text: root.status-note;
+            color: Theme.emerald;
+            font-size: Theme.text-xs;
+        }
+
+        if root.items.length == 0 : Card {
+            height: 120px;
+            VerticalLayout {
+                alignment: center;
+                Text {
+                    text: root.search-query == "" ? "No history entries yet." : "No dictations match your search.";
+                    color: Theme.text-muted;
+                    font-size: Theme.text-md;
+                    horizontal-alignment: center;
+                }
+            }
+        }
+
+        if root.items.length > 0 : ListView {
+            vertical-stretch: 1;
+
+            for item in root.items : Rectangle {
+                height: 108px;
+                background: transparent;
+
+                Card {
+                    y: 4px;
+                    height: parent.height - 8px;
+                    width: parent.width;
+
+                    VerticalLayout {
+                        padding: Theme.space-md;
+                        spacing: 8px;
+
+                        Text {
+                            text: item.text;
+                            color: Theme.text-primary;
+                            font-size: Theme.text-md;
+                            overflow: elide;
+                            wrap: word-wrap;
+                            vertical-stretch: 1;
+                        }
+
+                        HorizontalLayout {
+                            alignment: space-between;
+                            spacing: 8px;
+
+                            HorizontalLayout {
+                                spacing: 6px;
+                                alignment: start;
+                                PillBadge { label: item.asr-engine; tint: Theme.accent; bg: Theme.accent-soft; }
+                                PillBadge { label: item.llm-engine; tint: Theme.emerald; bg: Theme.emerald-soft; }
+                                PillBadge { label: item.latency-label; tint: Theme.amber; bg: Theme.amber-soft; }
+                                if item.app-name != "" : Text {
+                                    text: item.app-name;
+                                    color: Theme.text-secondary;
+                                    font-size: Theme.text-xs;
+                                    vertical-alignment: center;
+                                }
+                                Text {
+                                    text: item.timestamp;
+                                    color: Theme.text-muted;
+                                    font-size: Theme.text-xs;
+                                    vertical-alignment: center;
+                                }
+                            }
+
+                            HorizontalLayout {
+                                spacing: 6px;
+                                if item.has-audio : ActionBtn {
+                                    label: "Play";
+                                    height: 26px;
+                                    clicked => { root.play-audio(item.id); }
+                                }
+                                ActionBtn {
+                                    label: "Copy";
+                                    height: 26px;
+                                    clicked => { root.copy-item(item.text); }
+                                }
+                                ActionBtn {
+                                    label: item.archived ? "Restore" : "Archive";
+                                    height: 26px;
+                                    clicked => { root.archive-item(item.id, !item.archived); }
+                                }
+                                ActionBtn {
+                                    label: "Delete";
+                                    height: 26px;
+                                    danger: true;
+                                    clicked => { root.delete-item(item.id); }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

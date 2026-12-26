@@ -1,0 +1,56 @@
+# Cross-platform packaging configuration for cargo-packager
+# Usage: cargo packager --release
+# See: https://docs.rs/cargo-packager
+
+name = "agam"
+product-name = "Agam"
+version = "0.1.0"
+identifier = "app.agam.desktop"
+publisher = "Agam Contributors"
+category = "Productivity"
+description = "Local-first, open-source voice dictation and meeting assistant built in Rust."
+long-description = """
+Agam is a clean-room, local-first cross-platform dictation, text-polish,
+and meeting transcription desktop app with a pure-Rust Slint UI.
+"""
+homepage = "https://github.com/example/agam"
+license = "MIT OR Apache-2.0"
+out-dir = "target/packager"
+
+icons = [
+    "assets/icons/agam.svg",
+    "assets/icons/agam-tray-idle.png",
+]
+
+before-packaging-command = "cargo build --release -p agam -p agam-cli"
+
+[[binaries]]
+path = "target/release/agam"
+main = true
+
+[[binaries]]
+path = "target/release/agam-cli"
+main = false
+
+[nsis]
+display-language-selector = false
+install-mode = "currentUser"
+
+[wix]
+language = "en-US"
+
+[macos]
+minimum-system-version = "13.0"
+info-plist-path = "packaging/macos/Info.plist"
+frameworks = []
+
+[dmg]
+background = ""
+
+[deb]
+section = "utils"
+priority = "optional"
+depends = ["libasound2", "libxkbcommon0", "libwayland-client0"]
+
+[appimage]
+bundle-media-framework = false

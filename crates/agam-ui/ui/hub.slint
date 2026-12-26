@@ -1,0 +1,352 @@
+import { Theme } from "theme.slint";
+import { AcousticMark, NavItem, PillBadge } from "components.slint";
+import { HomeView } from "home.slint";
+import { HistoryView } from "history.slint";
+import { DictionaryView } from "dictionary.slint";
+import { NotesView } from "notes.slint";
+import { MeetingsView } from "meetings.slint";
+import { SettingsView } from "settings.slint";
+import { OnboardingView } from "onboarding.slint";
+import {
+    DictItem,
+    HistoryItem,
+    MeetingListItem,
+    MeetingSegmentItem,
+    ModelItem,
+    NoteItem,
+    SuggestionItem,
+} from "types.slint";
+
+export component HubWindow inherits Window {
+    title: "Agam";
+    min-width: 960px;
+    min-height: 640px;
+    preferred-width: 1120px;
+    preferred-height: 740px;
+    background: Theme.bg-canvas;
+
+    // Navigation: 0=Home 1=History 2=Dictionary 3=Snippets 4=Notes 5=Meetings 6=Settings 7=Onboarding
+    in-out property <int> current-tab: 0;
+
+    // Global engine status
+    in property <bool> is-active: false;
+    in property <string> state-label: "Idle";
+    in property <string> active-asr: "sherpa-parakeet";
+    in property <string> active-llm: "rules";
+    in property <string> active-mic: "System Default";
+    in property <float> mic-level: 0.0;
+
+    // Home stats
+    in property <string> words-today: "0";
+    in property <string> total-words: "0";
+    in property <string> avg-wpm: "0 WPM";
+    in property <string> time-saved: "0m";
+    in property <string> dictation-count: "0 dictations";
+    in property <HistoryItem> latest-item;
+    in property <bool> has-latest: false;
+
+    // History
+    in property <[HistoryItem]> history-items;
+    in-out property <string> history-query: "";
+    in-out property <bool> history-archived: false;
+    in property <string> history-status: "";
+
+    // Dictionary & Snippets
+    in property <[DictItem]> dictionary-entries;
+    in property <[DictItem]> snippet-entries;
+    in property <[SuggestionItem]> suggestions;
+    in property <string> dict-feedback: "";
+
+    // Notes
+    in property <[NoteItem]> notes;
+    in-out property <string> selected-note-id: "";
+    in-out property <string> note-title: "";
+    in-out property <string> note-content: "";
+    in property <string> note-feedback: "";
+
+    // Meetings
+    in property <[MeetingListItem]> meetings;
+    in property <[MeetingSegmentItem]> meeting-segments;
+    in-out property <string> selected-meeting-id: "";
+    in property <string> selected-meeting-title: "";
+    in property <string> selected-meeting-summary: "";
+    in property <string> meeting-feedback: "";
+
+    // Settings
+    in property <[string]> asr-backends: ["sherpa-parakeet", "sherpa-moonshine-base", "whisper-turbo", "whisper-small", "whisper-base", "cloud-openai", "cloud-deepgram"];
+    in-out property <int> selected-asr-index: 0;
+    in property <[string]> llm-backends: ["rules", "off", "ollama", "openai_compat", "gemini"];
+    in-out property <int> selected-llm-index: 0;
+    in property <[string]> mic-devices: ["System Default"];
+    in-out property <int> selected-mic-index: 0;
+    in-out property <int> selected-retention-index: 1;
+    in-out property <string> hk-ptt: "Ctrl+Super";
+    in-out property <string> hk-hands-free: "Ctrl+Super double-tap";
+    in-out property <string> hk-polish: "Ctrl+Shift+Super";
+    in-out property <string> hk-scratchpad: "Alt+Super+N";
+    in-out property <string> hk-cancel: "Escape";
+    in-out property <bool> sound-cues: true;
+    in-out property <bool> launch-at-login: false;
+    in property <[ModelItem]> models;
+    in property <string> settings-feedback: "";
+
+    // Onboarding
+    in property <string> perm-mic: "Unknown";
+    in property <string> perm-accessibility: "Unknown";
+    in property <string> perm-screen-audio: "Unknown";
+    in property <bool> step1-done: false;
+    in property <bool> step2-done: false;
+    in property <bool> step3-done: false;
+
+    // Callbacks
+    callback tab-changed(int);
+    callback toggle-dictation();
+    callback trigger-polish();
+    callback copy-text(string);
+    callback play-audio(string);
+
+    callback history-search(string);
+    callback history-toggle-archived(bool);
+    callback history-refresh();
+    callback history-archive(string, bool);
+    callback history-delete(string);
+
+    callback dict-save(string, string, bool);
+    callback dict-delete(string);
+    callback suggestion-accept(string, string);
+    callback suggestion-dismiss(string);
+
+    callback note-new();
+    callback note-select(string);
+    callback note-save(string, string, string);
+    callback note-delete(string);
+
+    callback meeting-select(string);
+    callback meeting-rename-speaker(string, string);
+    callback meeting-export(string);
+    callback meeting-refresh();
+
+    callback select-asr-backend(string);
+    callback select-llm-backend(string);
+    callback select-mic-device(string);
+    callback select-retention(int);
+    callback toggle-sound-cues(bool);
+    callback toggle-autostart(bool);
+    callback save-secret(string, string);
+    callback download-model(string);
+    callback verify-model(string);
+    callback save-settings();
+
+    callback check-permissions();
+    callback test-mic();
+
+    HorizontalLayout {
+        // Sidebar
+        Rectangle {
+            width: 224px;
+            background: Theme.bg-sidebar;
+            border-width: 1px;
+            border-color: Theme.border;
+
+            VerticalLayout {
+                padding: Theme.space-md;
+                spacing: Theme.space-xs;
+
+                // Brand header
+                HorizontalLayout {
+                    padding-bottom: Theme.space-md;
+                    spacing: 10px;
+                    alignment: start;
+                    AcousticMark {}
+                    VerticalLayout {
+                        spacing: 0px;
+                        Text {
+                            text: "Agam";
+                            color: Theme.text-primary;
+                            font-size: Theme.text-lg;
+                            font-weight: 700;
+                        }
+                        Text {
+                            text: "Local Voice Studio";
+                            color: Theme.text-muted;
+                            font-size: 10px;
+                        }
+                    }
+                }
+
+                NavItem { label: "Home";       icon-text: "⌂"; active: root.current-tab == 0; clicked => { root.current-tab = 0; root.tab-changed(0); } }
+                NavItem { label: "History";    icon-text: "≡"; active: root.current-tab == 1; clicked => { root.current-tab = 1; root.tab-changed(1); } }
+                NavItem { label: "Dictionary"; icon-text: "Aa"; active: root.current-tab == 2; clicked => { root.current-tab = 2; root.tab-changed(2); } }
+                NavItem { label: "Snippets";   icon-text: "⌘"; active: root.current-tab == 3; clicked => { root.current-tab = 3; root.tab-changed(3); } }
+                NavItem { label: "Notes";      icon-text: "✎"; active: root.current-tab == 4; clicked => { root.current-tab = 4; root.tab-changed(4); } }
+                NavItem { label: "Meetings";   icon-text: "◉"; active: root.current-tab == 5; clicked => { root.current-tab = 5; root.tab-changed(5); } }
+                NavItem { label: "Settings";   icon-text: "⚙"; active: root.current-tab == 6; clicked => { root.current-tab = 6; root.tab-changed(6); } }
+                NavItem { label: "Onboarding"; icon-text: "✓"; active: root.current-tab == 7; clicked => { root.current-tab = 7; root.tab-changed(7); } }
+
+                Rectangle { vertical-stretch: 1; }
+
+                // Status footer
+                Rectangle {
+                    border-radius: Theme.radius-md;
+                    background: Theme.bg-surface;
+                    border-width: 1px;
+                    border-color: Theme.border;
+
+                    VerticalLayout {
+                        padding: 10px;
+                        spacing: 6px;
+
+                        HorizontalLayout {
+                            spacing: 6px;
+                            alignment: start;
+                            Rectangle {
+                                width: 8px;
+                                height: 8px;
+                                y: (parent.height - self.height) / 2;
+                                border-radius: 4px;
+                                background: root.is-active ? Theme.emerald : Theme.text-muted;
+                            }
+                            Text {
+                                text: root.state-label;
+                                color: Theme.text-primary;
+                                font-size: Theme.text-xs;
+                                font-weight: 600;
+                            }
+                        }
+
+                        PillBadge { label: "ASR · " + root.active-asr; tint: Theme.accent; bg: Theme.accent-soft; }
+                        PillBadge { label: "LLM · " + root.active-llm; tint: Theme.emerald; bg: Theme.emerald-soft; }
+                    }
+                }
+            }
+        }
+
+        // Main content pane
+        Rectangle {
+            horizontal-stretch: 1;
+            background: Theme.bg-canvas;
+
+            if root.current-tab == 0 : HomeView {
+                words-today: root.words-today;
+                total-words: root.total-words;
+                avg-wpm: root.avg-wpm;
+                time-saved: root.time-saved;
+                dictation-count: root.dictation-count;
+                is-active: root.is-active;
+                state-label: root.state-label;
+                active-asr: root.active-asr;
+                active-llm: root.active-llm;
+                active-mic: root.active-mic;
+                latest-item: root.latest-item;
+                has-latest: root.has-latest;
+                toggle-dictation => { root.toggle-dictation(); }
+                trigger-polish => { root.trigger-polish(); }
+                open-settings => { root.current-tab = 6; root.tab-changed(6); }
+                open-history => { root.current-tab = 1; root.tab-changed(1); }
+                copy-latest(t) => { root.copy-text(t); }
+            }
+
+            if root.current-tab == 1 : HistoryView {
+                items: root.history-items;
+                search-query <=> root.history-query;
+                show-archived <=> root.history-archived;
+                status-note: root.history-status;
+                search-changed(q) => { root.history-search(q); }
+                toggle-archived(v) => { root.history-toggle-archived(v); }
+                refresh => { root.history-refresh(); }
+                copy-item(t) => { root.copy-text(t); }
+                play-audio(id) => { root.play-audio(id); }
+                archive-item(id, a) => { root.history-archive(id, a); }
+                delete-item(id) => { root.history-delete(id); }
+            }
+
+            if root.current-tab == 2 : DictionaryView {
+                snippets-mode: false;
+                entries: root.dictionary-entries;
+                suggestions: root.suggestions;
+                feedback: root.dict-feedback;
+                save-entry(p, r, s) => { root.dict-save(p, r, s); }
+                delete-entry(p) => { root.dict-delete(p); }
+                accept-suggestion(p, r) => { root.suggestion-accept(p, r); }
+                dismiss-suggestion(p) => { root.suggestion-dismiss(p); }
+            }
+
+            if root.current-tab == 3 : DictionaryView {
+                snippets-mode: true;
+                entries: root.snippet-entries;
+                feedback: root.dict-feedback;
+                save-entry(p, r, s) => { root.dict-save(p, r, s); }
+                delete-entry(p) => { root.dict-delete(p); }
+            }
+
+            if root.current-tab == 4 : NotesView {
+                notes: root.notes;
+                selected-id <=> root.selected-note-id;
+                editor-title <=> root.note-title;
+                editor-content <=> root.note-content;
+                feedback: root.note-feedback;
+                new-note => { root.note-new(); }
+                select-note(id) => { root.note-select(id); }
+                save-note(id, t, c) => { root.note-save(id, t, c); }
+                delete-note(id) => { root.note-delete(id); }
+            }
+
+            if root.current-tab == 5 : MeetingsView {
+                meetings: root.meetings;
+                segments: root.meeting-segments;
+                selected-id <=> root.selected-meeting-id;
+                selected-title: root.selected-meeting-title;
+                selected-summary: root.selected-meeting-summary;
+                feedback: root.meeting-feedback;
+                select-meeting(id) => { root.meeting-select(id); }
+                rename-speaker(id, name) => { root.meeting-rename-speaker(id, name); }
+                export-markdown(id) => { root.meeting-export(id); }
+                refresh => { root.meeting-refresh(); }
+            }
+
+            if root.current-tab == 6 : SettingsView {
+                asr-backends: root.asr-backends;
+                selected-asr-index <=> root.selected-asr-index;
+                llm-backends: root.llm-backends;
+                selected-llm-index <=> root.selected-llm-index;
+                mic-devices: root.mic-devices;
+                selected-mic-index <=> root.selected-mic-index;
+                mic-level: root.mic-level;
+                selected-retention-index <=> root.selected-retention-index;
+                hk-ptt <=> root.hk-ptt;
+                hk-hands-free <=> root.hk-hands-free;
+                hk-polish <=> root.hk-polish;
+                hk-scratchpad <=> root.hk-scratchpad;
+                hk-cancel <=> root.hk-cancel;
+                sound-cues <=> root.sound-cues;
+                launch-at-login <=> root.launch-at-login;
+                models: root.models;
+                feedback: root.settings-feedback;
+                select-asr-backend(id) => { root.select-asr-backend(id); }
+                select-llm-backend(id) => { root.select-llm-backend(id); }
+                select-mic-device(d) => { root.select-mic-device(d); }
+                select-retention(i) => { root.select-retention(i); }
+                toggle-sound-cues(v) => { root.toggle-sound-cues(v); }
+                toggle-autostart(v) => { root.toggle-autostart(v); }
+                save-secret(k, v) => { root.save-secret(k, v); }
+                download-model(id) => { root.download-model(id); }
+                verify-model(id) => { root.verify-model(id); }
+                save-settings => { root.save-settings(); }
+            }
+
+            if root.current-tab == 7 : OnboardingView {
+                perm-mic: root.perm-mic;
+                perm-accessibility: root.perm-accessibility;
+                perm-screen-audio: root.perm-screen-audio;
+                mic-level: root.mic-level;
+                step1-done: root.step1-done;
+                step2-done: root.step2-done;
+                step3-done: root.step3-done;
+                check-permissions => { root.check-permissions(); }
+                test-mic => { root.test-mic(); }
+                run-first-dictation => { root.toggle-dictation(); }
+                finish-onboarding => { root.current-tab = 0; root.tab-changed(0); }
+            }
+        }
+    }
+}

@@ -5,6 +5,22 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+agam-asr.workspace = true
+agam-audio.workspace = true
 agam-core.workspace = true
+agam-llm.workspace = true
+agam-meeting.workspace = true
+agam-platform.workspace = true
+agam-store.workspace = true
+agam-text.workspace = true
+async-trait.workspace = true
+chrono.workspace = true
 serde.workspace = true
 tokio.workspace = true
+tracing.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+agam-asr = { workspace = true, features = ["test-utils"] }
+agam-platform = { workspace = true, features = ["test-utils"] }
+tempfile.workspace = true
