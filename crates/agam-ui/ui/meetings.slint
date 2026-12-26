@@ -232,8 +232,8 @@ export component MeetingsView inherits Rectangle {
                             background: sp.id == root.editing-speaker-id
                                 ? (sp.color-index == 0 ? Theme.accent-soft
                                     : sp.color-index == 1 ? Theme.success-soft
-                                    : sp.color-index == 2 ? #F4ECF1
-                                    : Theme.amber-soft)
+                                    : sp.color-index == 2 ? Theme.amber-soft
+                                    : Theme.danger-soft)
                                 : Theme.bg-surface;
                             border-width: 1px;
                             border-color: sp.id == root.editing-speaker-id

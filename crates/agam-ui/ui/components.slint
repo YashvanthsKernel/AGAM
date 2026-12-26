@@ -1,35 +1,41 @@
 import { Theme } from "theme.slint";
 
+/// Approved Agam spiral app icon tile (yellow #FFEA58 with black inward spiral).
 export component AcousticMark inherits Rectangle {
-    in property <color> bar-color: Theme.pill-fg;
-    in property <color> live-bar-color: Theme.live;
+    width: 28px;
+    height: 28px;
+    background: transparent;
 
-    width: 24px;
-    height: 24px;
-    border-radius: 6px;
-    background: Theme.pill-bg;
+    Image {
+        width: parent.width;
+        height: parent.height;
+        source: @image-url("icons/agam.svg");
+        image-fit: contain;
+    }
+}
 
-    HorizontalLayout {
-        padding-left: 5px;
-        padding-right: 5px;
-        spacing: 2px;
+/// Brand lockup: spiral tile + lowercase `agam` wordmark with >= 1/4 tile clear space.
+export component BrandLockup inherits HorizontalLayout {
+    spacing: 8px;
+    alignment: start;
+
+    VerticalLayout {
         alignment: center;
+        AcousticMark {
+            width: 26px;
+            height: 26px;
+        }
+    }
 
-        VerticalLayout {
-            alignment: center;
-            Rectangle { width: 2px; height: 6px; border-radius: 1px; background: root.bar-color; }
-        }
-        VerticalLayout {
-            alignment: center;
-            Rectangle { width: 2px; height: 12px; border-radius: 1px; background: root.bar-color; }
-        }
-        VerticalLayout {
-            alignment: center;
-            Rectangle { width: 2px; height: 16px; border-radius: 1px; background: root.live-bar-color; }
-        }
-        VerticalLayout {
-            alignment: center;
-            Rectangle { width: 2px; height: 10px; border-radius: 1px; background: root.bar-color; }
+    VerticalLayout {
+        alignment: center;
+        Image {
+            height: 17px;
+            width: 58px;
+            source: Theme.dark-mode
+                ? @image-url("icons/wordmark-ivory.svg")
+                : @image-url("icons/wordmark-ink.svg");
+            image-fit: contain;
         }
     }
 }
@@ -40,16 +46,16 @@ export component NavRailItem inherits Rectangle {
     in property <bool> active: false;
     callback clicked();
 
-    height: 32px;
+    height: 34px;
     border-radius: Theme.radius-sm;
     background: root.active ? Theme.bg-nav-active
         : (touch.has-hover ? Theme.bg-hover : transparent);
 
-    animate background { duration: 120ms; }
+    animate background { duration: 110ms; }
 
     HorizontalLayout {
-        padding-left: 9px;
-        padding-right: 9px;
+        padding-left: 10px;
+        padding-right: 10px;
         spacing: 9px;
         alignment: start;
 
@@ -65,7 +71,7 @@ export component NavRailItem inherits Rectangle {
 
         Text {
             text: root.label;
-            font-family: Theme.font-sans;
+            font-family: Theme.font-body;
             font-size: Theme.text-base;
             font-weight: root.active ? 600 : 500;
             color: root.active ? Theme.ink-primary : Theme.ink-secondary;
@@ -93,7 +99,7 @@ export component Keycap inherits Rectangle {
 
         Rectangle {
             border-radius: Theme.radius-xs;
-            background: Theme.bg-canvas;
+            background: Theme.bg-surface;
             border-width: 1px;
             border-color: Theme.border-strong;
 
@@ -125,11 +131,11 @@ export component EngineChip inherits Rectangle {
     height: 26px;
     horizontal-stretch: 0;
     border-radius: Theme.radius-pill;
-    background: touch.has-hover ? Theme.bg-subtle : Theme.bg-surface;
+    background: touch.has-hover ? Theme.bg-hover : Theme.bg-nav-active;
     border-width: 1px;
-    border-color: touch.has-hover ? #BFB7A7 : #DDD6C8;
+    border-color: touch.has-hover ? Theme.border-strong : Theme.border;
 
-    animate background, border-color { duration: 120ms; }
+    animate background, border-color { duration: 110ms; }
 
     HorizontalLayout {
         padding-left: 10px;
@@ -143,7 +149,7 @@ export component EngineChip inherits Rectangle {
                 width: 6px;
                 height: 6px;
                 border-radius: 3px;
-                background: Theme.accent;
+                background: Theme.state-success;
             }
         }
 
@@ -152,7 +158,7 @@ export component EngineChip inherits Rectangle {
             font-family: Theme.font-mono;
             font-size: Theme.text-xs;
             font-weight: 500;
-            color: Theme.ink-secondary;
+            color: Theme.ink-primary;
             vertical-alignment: center;
         }
     }
@@ -165,8 +171,8 @@ export component EngineChip inherits Rectangle {
 
 export component TagChip inherits Rectangle {
     in property <string> label;
-    in property <color> fg: Theme.accent;
-    in property <color> bg: Theme.accent-soft;
+    in property <color> fg: Theme.ink-primary;
+    in property <color> bg: Theme.bg-subtle;
 
     height: 20px;
     horizontal-stretch: 0;
@@ -202,11 +208,11 @@ export component VellumInput inherits Rectangle {
     border-radius: Theme.radius-sm;
     background: root.enabled ? Theme.bg-input : Theme.bg-subtle;
     border-width: input.has-focus ? 1.5px : 1px;
-    border-color: input.has-focus ? Theme.accent
+    border-color: input.has-focus ? Theme.ink-primary
         : (bg-touch.has-hover && root.enabled ? Theme.border-strong : Theme.border);
     clip: true;
 
-    animate border-color { duration: 120ms; }
+    animate border-color { duration: 110ms; }
 
     bg-touch := TouchArea {
         enabled: root.enabled;
@@ -219,7 +225,7 @@ export component VellumInput inherits Rectangle {
         width: parent.width - 20px;
         height: parent.height;
         text: root.placeholder;
-        font-family: Theme.font-sans;
+        font-family: Theme.font-body;
         font-size: Theme.text-base;
         color: Theme.ink-muted;
         vertical-alignment: center;
@@ -234,10 +240,10 @@ export component VellumInput inherits Rectangle {
         read-only: !root.enabled;
         single-line: true;
         input-type: root.password ? InputType.password : InputType.text;
-        font-family: Theme.font-sans;
+        font-family: Theme.font-body;
         font-size: Theme.text-base;
         color: root.enabled ? Theme.ink-primary : Theme.ink-muted;
-        selection-background-color: Theme.accent-soft;
+        selection-background-color: Theme.selection;
         selection-foreground-color: Theme.ink-primary;
         vertical-alignment: center;
         edited => { root.edited(self.text); }
@@ -256,11 +262,11 @@ export component VellumSearch inherits Rectangle {
     border-radius: Theme.radius-sm;
     background: Theme.bg-input;
     border-width: input.has-focus ? 1.5px : 1px;
-    border-color: input.has-focus ? Theme.accent
+    border-color: input.has-focus ? Theme.ink-primary
         : (bg-touch.has-hover ? Theme.border-strong : Theme.border);
     clip: true;
 
-    animate border-color { duration: 120ms; }
+    animate border-color { duration: 110ms; }
 
     bg-touch := TouchArea {
         mouse-cursor: MouseCursor.text;
@@ -273,7 +279,7 @@ export component VellumSearch inherits Rectangle {
         width: 14px;
         height: 14px;
         source: @image-url("icons/search.svg");
-        colorize: input.has-focus ? Theme.accent : Theme.ink-muted;
+        colorize: input.has-focus ? Theme.ink-primary : Theme.ink-muted;
     }
 
     if root.text == "" && root.placeholder != "" : Text {
@@ -281,7 +287,7 @@ export component VellumSearch inherits Rectangle {
         width: parent.width - 39px;
         height: parent.height;
         text: root.placeholder;
-        font-family: Theme.font-sans;
+        font-family: Theme.font-body;
         font-size: Theme.text-sm;
         color: Theme.ink-muted;
         vertical-alignment: center;
@@ -294,10 +300,10 @@ export component VellumSearch inherits Rectangle {
         height: parent.height;
         text <=> root.text;
         single-line: true;
-        font-family: Theme.font-sans;
+        font-family: Theme.font-body;
         font-size: Theme.text-sm;
         color: Theme.ink-primary;
-        selection-background-color: Theme.accent-soft;
+        selection-background-color: Theme.selection;
         selection-foreground-color: Theme.ink-primary;
         vertical-alignment: center;
         edited => { root.edited(self.text); }
@@ -327,30 +333,29 @@ export component VellumToggle inherits Rectangle {
                 height: 19px;
                 border-radius: 9.5px;
                 background: !root.enabled ? Theme.border
-                    : root.checked ? (touch.has-hover ? Theme.accent-hover : Theme.accent)
-                    : (touch.has-hover ? #C7BFAF : Theme.border-strong);
+                    : root.checked ? (touch.has-hover ? Theme.brand-yellow-hover : Theme.brand-yellow)
+                    : (touch.has-hover ? Theme.border-strong : Theme.border);
+                border-width: 1px;
+                border-color: root.checked ? #C9B32A : Theme.border-strong;
 
-                animate background { duration: 140ms; }
+                animate background { duration: 120ms; }
 
                 Rectangle {
-                    width: 15px;
-                    height: 15px;
+                    width: 13px;
+                    height: 13px;
                     y: 2px;
                     x: root.checked ? 17px : 2px;
-                    border-radius: 7.5px;
-                    background: Theme.bg-surface;
-                    drop-shadow-blur: 2px;
-                    drop-shadow-offset-y: 1px;
-                    drop-shadow-color: #16161426;
+                    border-radius: 6.5px;
+                    background: root.checked ? Theme.brand-ink : Theme.bg-surface;
 
-                    animate x { duration: 140ms; easing: ease-out; }
+                    animate x { duration: 120ms; easing: ease-out; }
                 }
             }
         }
 
         if root.label != "" : Text {
             text: root.label;
-            font-family: Theme.font-sans;
+            font-family: Theme.font-body;
             font-size: Theme.text-base;
             font-weight: 500;
             color: root.enabled ? Theme.ink-primary : Theme.ink-muted;
@@ -378,11 +383,11 @@ export component VellumDropdown inherits Rectangle {
     min-width: 140px;
     border-radius: Theme.radius-sm;
     background: !root.enabled ? Theme.bg-subtle
-        : (touch.has-hover ? Theme.bg-canvas : Theme.bg-surface);
+        : (touch.has-hover ? Theme.bg-hover : Theme.bg-surface);
     border-width: 1px;
     border-color: touch.has-hover && root.enabled ? Theme.border-strong : Theme.border;
 
-    animate background, border-color { duration: 120ms; }
+    animate background, border-color { duration: 110ms; }
 
     HorizontalLayout {
         padding-left: 10px;
@@ -393,7 +398,7 @@ export component VellumDropdown inherits Rectangle {
             text: (root.current-index >= 0 && root.current-index < root.options.length)
                 ? root.options[root.current-index]
                 : "";
-            font-family: Theme.font-sans;
+            font-family: Theme.font-body;
             font-size: Theme.text-base;
             font-weight: 500;
             color: root.enabled ? Theme.ink-primary : Theme.ink-muted;
@@ -410,7 +415,7 @@ export component VellumDropdown inherits Rectangle {
                 viewbox-width: 10;
                 viewbox-height: 6;
                 commands: "M 1 1 L 5 5 L 9 1";
-                stroke: Theme.ink-muted;
+                stroke: Theme.ink-secondary;
                 stroke-width: 1.5px;
                 fill: transparent;
             }
@@ -440,7 +445,7 @@ export component VellumDropdown inherits Rectangle {
             border-color: Theme.border;
             drop-shadow-blur: 14px;
             drop-shadow-offset-y: 4px;
-            drop-shadow-color: #1616141F;
+            drop-shadow-color: #10101024;
 
             VerticalLayout {
                 padding: 4px;
@@ -449,7 +454,7 @@ export component VellumDropdown inherits Rectangle {
                 for opt[idx] in root.options : Rectangle {
                     height: 28px;
                     border-radius: 5px;
-                    background: idx == root.current-index ? Theme.accent-soft
+                    background: idx == root.current-index ? Theme.bg-nav-active
                         : (item-touch.has-hover ? Theme.bg-hover : transparent);
 
                     HorizontalLayout {
@@ -458,10 +463,10 @@ export component VellumDropdown inherits Rectangle {
 
                         Text {
                             text: opt;
-                            font-family: Theme.font-sans;
+                            font-family: Theme.font-body;
                             font-size: Theme.text-sm;
                             font-weight: idx == root.current-index ? 600 : 500;
-                            color: idx == root.current-index ? Theme.accent : Theme.ink-primary;
+                            color: Theme.ink-primary;
                             vertical-alignment: center;
                             overflow: elide;
                         }
@@ -493,28 +498,41 @@ export component ActionBtn inherits Rectangle {
     horizontal-stretch: 0;
     border-radius: Theme.radius-sm;
     background: !root.enabled ? Theme.bg-subtle
-        : root.live ? (touch.has-hover ? Theme.live-hover : Theme.live)
-        : root.primary ? (touch.has-hover ? Theme.accent-hover : Theme.accent)
-        : root.ghost ? (touch.has-hover ? #EFEAE0 : transparent)
-        : (touch.has-hover ? Theme.bg-subtle : Theme.bg-surface);
+        : root.live ? (touch.has-hover ? #2A2A27 : Theme.brand-ink)
+        : root.primary ? (touch.has-hover ? Theme.brand-yellow-hover : Theme.brand-yellow)
+        : root.ghost ? (touch.has-hover ? Theme.bg-hover : transparent)
+        : (touch.has-hover ? Theme.bg-hover : Theme.bg-surface);
     border-width: (root.primary || root.live || root.ghost) ? 0px : 1px;
     border-color: !root.enabled ? Theme.border-subtle
-        : (touch.has-hover ? #C7BFAF : #DDD6C8);
+        : (touch.has-hover ? Theme.border-strong : Theme.border);
 
-    animate background, border-color { duration: 120ms; }
+    animate background, border-color { duration: 110ms; }
 
     HorizontalLayout {
-        padding-left: root.ghost ? 8px : 12px;
-        padding-right: root.ghost ? 8px : 12px;
+        padding-left: root.ghost ? 8px : 14px;
+        padding-right: root.ghost ? 8px : 14px;
+        spacing: 7px;
         alignment: center;
+
+        if root.live : VerticalLayout {
+            alignment: center;
+            Rectangle {
+                width: 7px;
+                height: 7px;
+                border-radius: 2px;
+                background: Theme.brand-yellow;
+            }
+        }
 
         Text {
             text: root.label;
-            font-family: Theme.font-sans;
+            font-family: Theme.font-body;
             font-size: 12.5px;
             font-weight: root.ghost ? 500 : 600;
+            // Always high-contrast ink on Agam Yellow; ivory on dark live pill
             color: !root.enabled ? Theme.ink-muted
-                : (root.primary || root.live) ? Theme.pill-fg
+                : root.live ? Theme.brand-ivory
+                : root.primary ? Theme.brand-ink
                 : root.ghost ? Theme.ink-secondary
                 : Theme.ink-primary;
             vertical-alignment: center;
@@ -538,7 +556,7 @@ export component DestructiveBtn inherits Rectangle {
     border-radius: Theme.radius-sm;
     background: (root.enabled && touch.has-hover) ? Theme.danger-soft : transparent;
 
-    animate background { duration: 120ms; }
+    animate background { duration: 110ms; }
 
     HorizontalLayout {
         padding-left: 8px;
@@ -547,7 +565,7 @@ export component DestructiveBtn inherits Rectangle {
 
         Text {
             text: root.label;
-            font-family: Theme.font-sans;
+            font-family: Theme.font-body;
             font-size: Theme.text-sm;
             font-weight: 500;
             color: root.enabled ? Theme.danger : Theme.ink-muted;
@@ -570,7 +588,7 @@ export component SegmentedTabs inherits Rectangle {
     height: 34px;
     horizontal-stretch: 0;
     border-radius: Theme.radius-sm;
-    background: #EFEAE0;
+    background: Theme.bg-track;
 
     HorizontalLayout {
         padding: 3px;
@@ -579,14 +597,11 @@ export component SegmentedTabs inherits Rectangle {
         for lbl[idx] in root.labels : Rectangle {
             border-radius: Theme.radius-xs;
             background: idx == root.active-index ? Theme.bg-surface
-                : (seg-touch.has-hover ? #E7E1D488 : transparent);
+                : (seg-touch.has-hover ? Theme.bg-hover : transparent);
             border-width: idx == root.active-index ? 1px : 0px;
             border-color: Theme.border;
-            drop-shadow-blur: idx == root.active-index ? 3px : 0px;
-            drop-shadow-offset-y: idx == root.active-index ? 1px : 0px;
-            drop-shadow-color: idx == root.active-index ? #16161414 : transparent;
 
-            animate background { duration: 120ms; }
+            animate background { duration: 110ms; }
 
             HorizontalLayout {
                 padding-left: 12px;
@@ -595,7 +610,7 @@ export component SegmentedTabs inherits Rectangle {
 
                 Text {
                     text: lbl;
-                    font-family: Theme.font-sans;
+                    font-family: Theme.font-body;
                     font-size: Theme.text-sm;
                     font-weight: idx == root.active-index ? 600 : 500;
                     color: idx == root.active-index ? Theme.ink-primary : Theme.ink-secondary;
@@ -627,18 +642,18 @@ export component SectionHeader inherits VerticalLayout {
 
     Text {
         text: root.title;
-        font-family: Theme.font-serif;
+        font-family: Theme.font-heading;
         font-size: 24px;
-        font-weight: 600;
-        letter-spacing: -0.4px;
+        font-weight: 700;
+        letter-spacing: -0.5px;
         color: Theme.ink-primary;
     }
 
     if root.subtitle != "" : Text {
         text: root.subtitle;
-        font-family: Theme.font-sans;
+        font-family: Theme.font-body;
         font-size: 12.5px;
-        color: Theme.ink-muted;
+        color: Theme.ink-secondary;
     }
 }
 
@@ -655,19 +670,19 @@ export component EmptyState inherits VerticalLayout {
 
     Text {
         text: root.title;
-        font-family: Theme.font-sans;
-        font-size: Theme.text-base;
-        font-weight: 500;
-        color: Theme.ink-muted;
+        font-family: Theme.font-heading;
+        font-size: 14px;
+        font-weight: 600;
+        color: Theme.ink-primary;
         horizontal-alignment: center;
         wrap: word-wrap;
     }
 
     if root.subtitle != "" : Text {
         text: root.subtitle;
-        font-family: Theme.font-sans;
+        font-family: Theme.font-body;
         font-size: Theme.text-sm;
-        color: Theme.ink-muted;
+        color: Theme.ink-secondary;
         horizontal-alignment: center;
         wrap: word-wrap;
     }

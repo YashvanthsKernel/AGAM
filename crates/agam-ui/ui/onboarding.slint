@@ -8,6 +8,7 @@ import {
 } from "components.slint";
 
 export component OnboardingView inherits Rectangle {
+    in property <[string]> shortcut-keycaps: ["Ctrl", "Win"];
     in property <string> perm-mic: "Unknown";
     in property <string> perm-accessibility: "Unknown";
     in property <string> perm-screen-audio: "Unknown";
@@ -205,9 +206,12 @@ export component OnboardingView inherits Rectangle {
                     spacing: 6px;
                     alignment: start;
                     Text { text: "Hold"; font-size: Theme.text-sm; color: Theme.ink-secondary; vertical-alignment: center; }
-                    Keycap { label: "Ctrl"; }
-                    Text { text: "+"; font-family: Theme.font-mono; font-size: 11px; color: Theme.ink-muted; vertical-alignment: center; }
-                    Keycap { label: "Win"; }
+                    for key[idx] in root.shortcut-keycaps : HorizontalLayout {
+                        spacing: 6px;
+                        alignment: start;
+                        if idx > 0 : Text { text: "+"; font-family: Theme.font-mono; font-size: 11px; color: Theme.ink-secondary; vertical-alignment: center; }
+                        Keycap { label: key; }
+                    }
                     Text { text: "anywhere, or run a quick test from here."; font-size: Theme.text-sm; color: Theme.ink-secondary; vertical-alignment: center; }
                 }
             }

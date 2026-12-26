@@ -32,6 +32,18 @@ pub fn compute_bottom_center(
     )
 }
 
+/// Return `(immersive_dark_flag, caption_bgr, text_bgr)` for the Hub OS title bar.
+///
+/// Light mode matches `#FAF9F5` Warm Ivory + `#101010` Ink Black;
+/// Dark mode matches `#101010` Ink Black + `#F7F6F2` Ivory.
+pub fn hub_title_bar_colors(dark_mode: bool) -> (i32, u32, u32) {
+    if dark_mode {
+        (1, 0x0010_1010, 0x00F2_F6F7)
+    } else {
+        (0, 0x00F5_F9FA, 0x0010_1010)
+    }
+}
+
 #[cfg(target_os = "windows")]
 fn find_window_by_title(window_title: &str) -> Option<windows::Win32::Foundation::HWND> {
     use windows::Win32::Foundation::{HWND, LPARAM};
@@ -87,9 +99,6 @@ fn find_window_by_title(window_title: &str) -> Option<windows::Win32::Foundation
 /// Locate the current process's overlay window by `window_title`, make it non-activating
 /// and tool-window styled (`WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW`, clearing `WS_EX_APPWINDOW`),
 /// promote it to topmost, and position it bottom-center inside the primary work area.
-///
-/// Returns `true` if the window was found and configured; `false` on non-Windows platforms
-/// or if the window handle could not be resolved.
 #[cfg(target_os = "windows")]
 pub fn position_and_configure_overlay(
     window_title: &str,
@@ -157,13 +166,9 @@ pub fn position_and_configure_overlay(
     }
 }
 
-/// Apply light-mode Vellum Press title-bar styling to the Hub window via DWM on Windows.
-///
-/// Sets `DWMWA_USE_IMMERSIVE_DARK_MODE = 0`, `DWMWA_CAPTION_COLOR = #FAF8F3`, and
-/// `DWMWA_TEXT_COLOR = #161614` (caption/text attributes are best-effort for Windows 10).
-/// Returns `true` if the window was found and DWM light mode succeeded.
+/// Apply light or dark Agam Brand Kit title-bar styling to the Hub window via DWM on Windows.
 #[cfg(target_os = "windows")]
-pub fn style_hub_window(window_title: &str) -> bool {
+pub fn style_hub_window_themed(window_title: &str, dark_mode: bool) -> bool {
     use windows::Win32::Graphics::Dwm::{
         DWMWA_CAPTION_COLOR, DWMWA_TEXT_COLOR, DWMWA_USE_IMMERSIVE_DARK_MODE, DwmSetWindowAttribute,
     };
@@ -172,15 +177,13 @@ pub fn style_hub_window(window_title: &str) -> bool {
         return false;
     };
 
-    let dark_mode: i32 = 0;
-    let caption_bgr: u32 = 0x00F3_F8FA; // #FAF8F3 in Win32 COLORREF (BGR)
-    let text_bgr: u32 = 0x0014_1616; // #161614 in Win32 COLORREF (BGR)
+    let (immersive_dark, caption_bgr, text_bgr) = hub_title_bar_colors(dark_mode);
 
     unsafe {
-        let light_ok = DwmSetWindowAttribute(
+        let mode_ok = DwmSetWindowAttribute(
             hwnd,
             DWMWA_USE_IMMERSIVE_DARK_MODE,
-            (&dark_mode as *const i32).cast(),
+            (&immersive_dark as *const i32).cast(),
             core::mem::size_of::<i32>() as u32,
         )
         .is_ok();
@@ -197,11 +200,16 @@ pub fn style_hub_window(window_title: &str) -> bool {
             (&text_bgr as *const u32).cast(),
             core::mem::size_of::<u32>() as u32,
         );
-        light_ok
+        mode_ok
     }
 }
 
-/// Non-Windows stub returning `false` cleanly so cross-platform builds remain warning-free.
+/// Convenience helper applying the default light-mode Warm Ivory title bar.
+#[cfg(target_os = "windows")]
+pub fn style_hub_window(window_title: &str) -> bool {
+    style_hub_window_themed(window_title, false)
+}
+
 #[cfg(not(target_os = "windows"))]
 pub fn position_and_configure_overlay(
     _window_title: &str,
@@ -212,7 +220,11 @@ pub fn position_and_configure_overlay(
     false
 }
 
-/// Non-Windows stub returning `false` cleanly so cross-platform builds remain warning-free.
+#[cfg(not(target_os = "windows"))]
+pub fn style_hub_window_themed(_window_title: &str, _dark_mode: bool) -> bool {
+    false
+}
+
 #[cfg(not(target_os = "windows"))]
 pub fn style_hub_window(_window_title: &str) -> bool {
     false
@@ -264,5 +276,11 @@ mod tests {
             height: 30,
         };
         assert_eq!(compute_bottom_center(area, 260, 50, 20), (10, 20));
+    }
+
+    #[test]
+    fn hub_title_bar_colors_match_brand_kit() {
+        assert_eq!(hub_title_bar_colors(false), (0, 0x00F5_F9FA, 0x0010_1010));
+        assert_eq!(hub_title_bar_colors(true), (1, 0x0010_1010, 0x00F2_F6F7));
     }
 }

@@ -1,6 +1,8 @@
-//! System tray integration using `tray-icon`, built on the main thread and polled via timer.
+//! System tray integration using `tray-icon` with event-driven menu dispatch
+//! and dirty-checked setters (zero idle polling wakeups / zero redundant Win32 IPC).
 
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use agam_core::{AgamError, Result};
 use tray_icon::menu::{
@@ -21,6 +23,75 @@ pub enum TrayAction {
     Quit,
 }
 
+/// Tracks the last pushed tray presentation state so repeated identical updates
+/// never emit redundant Win32 shell/menu IPC calls.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TrayDirtyState {
+    pub visual: TrayVisualState,
+    pub tooltip: String,
+    pub dictating: bool,
+    pub paused: bool,
+    pub active_asr: String,
+    pub active_llm: String,
+}
+
+impl TrayDirtyState {
+    pub fn new(active_asr: &str, active_llm: &str) -> Self {
+        Self {
+            visual: TrayVisualState::Idle,
+            tooltip: "Agam — Idle".to_string(),
+            dictating: false,
+            paused: false,
+            active_asr: active_asr.to_string(),
+            active_llm: active_llm.to_string(),
+        }
+    }
+
+    pub fn update_visual(&mut self, visual: TrayVisualState, tooltip: &str) -> (bool, bool) {
+        let icon_changed = self.visual != visual;
+        let tip_changed = self.tooltip != tooltip;
+        if icon_changed {
+            self.visual = visual;
+        }
+        if tip_changed {
+            self.tooltip = tooltip.to_string();
+        }
+        (icon_changed, tip_changed)
+    }
+
+    pub fn update_dictating(&mut self, active: bool) -> bool {
+        if self.dictating == active {
+            return false;
+        }
+        self.dictating = active;
+        true
+    }
+
+    pub fn update_paused(&mut self, paused: bool) -> bool {
+        if self.paused == paused {
+            return false;
+        }
+        self.paused = paused;
+        true
+    }
+
+    pub fn update_asr(&mut self, id: &str) -> bool {
+        if self.active_asr == id {
+            return false;
+        }
+        self.active_asr = id.to_string();
+        true
+    }
+
+    pub fn update_llm(&mut self, id: &str) -> bool {
+        if self.active_llm == id {
+            return false;
+        }
+        self.active_llm = id.to_string();
+        true
+    }
+}
+
 /// System tray controller owning the OS tray icon and live engine-switch submenus.
 ///
 /// Must be constructed and dropped on the GUI main thread (important on Windows/macOS).
@@ -28,12 +99,10 @@ pub struct SystemTray {
     tray: TrayIcon,
     dictate_item: MenuItem,
     pause_item: MenuItem,
-    open_hub_id: MenuId,
-    quit_id: MenuId,
     asr_items: Vec<(String, CheckMenuItem)>,
     llm_items: Vec<(String, CheckMenuItem)>,
     id_map: HashMap<MenuId, TrayAction>,
-    current_visual: TrayVisualState,
+    dirty: TrayDirtyState,
 }
 
 impl SystemTray {
@@ -88,8 +157,7 @@ impl SystemTray {
             .map_err(|e| AgamError::Platform(format!("tray append failed: {e}")))?;
 
         let open_hub_item = MenuItem::new("Open Hub", true, None);
-        let open_hub_id = open_hub_item.id().clone();
-        id_map.insert(open_hub_id.clone(), TrayAction::OpenHub);
+        id_map.insert(open_hub_item.id().clone(), TrayAction::OpenHub);
         menu.append(&open_hub_item)
             .map_err(|e| AgamError::Platform(format!("tray append failed: {e}")))?;
 
@@ -102,8 +170,7 @@ impl SystemTray {
             .map_err(|e| AgamError::Platform(format!("tray append failed: {e}")))?;
 
         let quit_item = MenuItem::new("Quit Agam", true, None);
-        let quit_id = quit_item.id().clone();
-        id_map.insert(quit_id.clone(), TrayAction::Quit);
+        id_map.insert(quit_item.id().clone(), TrayAction::Quit);
         menu.append(&quit_item)
             .map_err(|e| AgamError::Platform(format!("tray append failed: {e}")))?;
 
@@ -119,38 +186,41 @@ impl SystemTray {
             tray,
             dictate_item,
             pause_item,
-            open_hub_id,
-            quit_id,
             asr_items,
             llm_items,
             id_map,
-            current_visual: TrayVisualState::Idle,
+            dirty: TrayDirtyState::new(active_asr, active_llm),
         })
     }
 
-    /// Non-blocking poll for menu actions (call from a 50 ms `slint::Timer`).
-    pub fn poll_action(&self) -> Option<TrayAction> {
-        let ev = MenuEvent::receiver().try_recv().ok()?;
-        if ev.id == self.open_hub_id {
-            return Some(TrayAction::OpenHub);
-        }
-        if ev.id == self.quit_id {
-            return Some(TrayAction::Quit);
-        }
-        self.id_map.get(&ev.id).cloned()
+    /// Install a push-based `MenuEvent` handler so tray clicks wake the UI event loop
+    /// on demand with zero idle polling.
+    pub fn install_event_handler<F>(&self, on_action: F)
+    where
+        F: Fn(TrayAction) + Send + Sync + 'static,
+    {
+        let map = self.id_map.clone();
+        MenuEvent::set_event_handler(Some(Arc::new(move |ev: MenuEvent| {
+            if let Some(action) = map.get(&ev.id).cloned() {
+                on_action(action);
+            }
+        })));
     }
 
     pub fn set_visual_state(&mut self, state: TrayVisualState, tooltip: &str) {
-        let _ = self.tray.set_tooltip(Some(tooltip));
-        if state != self.current_visual {
-            if let Ok(icon) = load_tray_icon(state) {
-                let _ = self.tray.set_icon(Some(icon));
-            }
-            self.current_visual = state;
+        let (icon_changed, tip_changed) = self.dirty.update_visual(state, tooltip);
+        if tip_changed {
+            let _ = self.tray.set_tooltip(Some(tooltip));
+        }
+        if icon_changed && let Ok(icon) = load_tray_icon(state) {
+            let _ = self.tray.set_icon(Some(icon));
         }
     }
 
-    pub fn set_dictating(&self, active: bool) {
+    pub fn set_dictating(&mut self, active: bool) {
+        if !self.dirty.update_dictating(active) {
+            return;
+        }
         let label = if active {
             "Stop Dictation"
         } else {
@@ -159,7 +229,10 @@ impl SystemTray {
         self.dictate_item.set_text(label);
     }
 
-    pub fn set_paused(&self, paused: bool) {
+    pub fn set_paused(&mut self, paused: bool) {
+        if !self.dirty.update_paused(paused) {
+            return;
+        }
         let label = if paused {
             "Resume Hotkeys"
         } else {
@@ -168,15 +241,63 @@ impl SystemTray {
         self.pause_item.set_text(label);
     }
 
-    pub fn set_active_asr(&self, active_id: &str) {
+    pub fn set_active_asr(&mut self, active_id: &str) {
+        if !self.dirty.update_asr(active_id) {
+            return;
+        }
         for (id, item) in &self.asr_items {
             item.set_checked(id == active_id);
         }
     }
 
-    pub fn set_active_llm(&self, active_id: &str) {
+    pub fn set_active_llm(&mut self, active_id: &str) {
+        if !self.dirty.update_llm(active_id) {
+            return;
+        }
         for (id, item) in &self.llm_items {
             item.set_checked(id == active_id);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dirty_state_skips_redundant_updates() {
+        let mut s = TrayDirtyState::new("sherpa-parakeet", "rules");
+
+        // Initial idle state produces no diffs
+        assert_eq!(
+            s.update_visual(TrayVisualState::Idle, "Agam — Idle"),
+            (false, false)
+        );
+        assert!(!s.update_dictating(false));
+        assert!(!s.update_paused(false));
+        assert!(!s.update_asr("sherpa-parakeet"));
+        assert!(!s.update_llm("rules"));
+
+        // Actual changes fire exactly once
+        assert_eq!(
+            s.update_visual(TrayVisualState::Listening, "Agam — Listening"),
+            (true, true)
+        );
+        assert_eq!(
+            s.update_visual(TrayVisualState::Listening, "Agam — Listening"),
+            (false, false)
+        );
+
+        assert!(s.update_dictating(true));
+        assert!(!s.update_dictating(true));
+
+        assert!(s.update_paused(true));
+        assert!(!s.update_paused(true));
+
+        assert!(s.update_asr("whisper-turbo"));
+        assert!(!s.update_asr("whisper-turbo"));
+
+        assert!(s.update_llm("ollama"));
+        assert!(!s.update_llm("ollama"));
     }
 }

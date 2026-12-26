@@ -6,7 +6,8 @@ pub mod overlay_pos;
 pub mod sounds;
 pub mod tray;
 
-use std::collections::HashMap;
+use std::cell::RefCell;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -26,9 +27,10 @@ use tracing::{debug, info, warn};
 use crate::icons::TrayVisualState;
 use crate::models_vm::{
     DEFAULT_ASR_BACKENDS, DEFAULT_LLM_BACKENDS, compute_wave_bars, current_greeting, format_bytes,
-    format_count, format_duration_ms, format_engine_tag, format_short_time_ms, format_time_saved,
-    format_timestamp_ms, index_to_retention, map_dictation_state, model_kind_label,
-    model_status_info, permission_label, retention_to_index,
+    format_count, format_duration_ms, format_engine_tag, format_short_time_ms,
+    format_shortcut_display, format_time_saved, format_timestamp_ms, index_to_retention,
+    map_dictation_state, model_kind_label, model_status_info, parse_shortcut_keycaps,
+    permission_label, retention_to_index,
 };
 use crate::sounds::{SoundCue, SoundPlayer};
 use crate::tray::{SystemTray, TrayAction};
@@ -44,6 +46,21 @@ slint::include_modules!();
 const OVERLAY_TITLE: &str = "Agam Overlay";
 const OVERLAY_LOGICAL_W: f32 = 248.0;
 const OVERLAY_LOGICAL_H: f32 = 48.0;
+
+thread_local! {
+    /// Main-thread hook invoked via `slint::invoke_from_event_loop` whenever engine
+    /// state changes or audio levels arrive, syncing dirty-checked tray state and
+    /// starting/stopping the recording-only waveform timer with zero idle wakeups.
+    static MAIN_THREAD_SYNC: RefCell<Option<Box<dyn Fn()>>> = RefCell::new(None);
+}
+
+fn trigger_main_thread_sync() {
+    MAIN_THREAD_SYNC.with(|slot| {
+        if let Some(cb) = slot.borrow().as_ref() {
+            cb();
+        }
+    });
+}
 
 /// Returns the crate version string for smoke checks and diagnostics.
 pub fn ui_version() -> &'static str {
@@ -85,6 +102,7 @@ pub struct UiState {
     pub active_asr: String,
     pub active_llm: String,
     pub is_active: bool,
+    pub is_recording: bool,
     pub paused: bool,
     pub audio_level: f32,
     pub wave_phase: f32,
@@ -92,17 +110,22 @@ pub struct UiState {
     pub model_progress: HashMap<String, ModelStatus>,
     pub mic_tested: bool,
     pub first_dictation_done: bool,
+    pub dark_mode: bool,
+    pub hydrated_tabs: HashSet<i32>,
 }
 
 impl UiState {
     pub fn from_config(config: Config) -> Self {
         let active_asr = config.asr.default.clone();
         let active_llm = config.llm.default.clone();
+        let mut hydrated_tabs = HashSet::new();
+        hydrated_tabs.insert(0);
         Self {
             config,
             active_asr,
             active_llm,
             is_active: false,
+            is_recording: false,
             paused: false,
             audio_level: 0.0,
             wave_phase: 0.0,
@@ -110,6 +133,8 @@ impl UiState {
             model_progress: HashMap::new(),
             mic_tested: false,
             first_dictation_done: false,
+            dark_mode: false,
+            hydrated_tabs,
         }
     }
 
@@ -221,6 +246,14 @@ impl UiApp {
             .set_greeting(SharedString::from(current_greeting()));
         self.hub
             .set_engine_summary(SharedString::from(st.engine_summary()));
+        let keycaps = parse_shortcut_keycaps(&cfg.hotkeys.push_to_talk);
+        let shortcut_label = format_shortcut_display(&cfg.hotkeys.push_to_talk);
+        self.hub.set_shortcut_keycaps(strings_model(&keycaps));
+        self.hub
+            .set_shortcut_label(SharedString::from(&shortcut_label));
+        self.overlay
+            .set_shortcut_label(SharedString::from(&shortcut_label));
+        self.hub.set_dark_mode(st.dark_mode);
         self.hub
             .set_active_asr(SharedString::from(&cfg.asr.default));
         self.hub
@@ -287,6 +320,24 @@ impl UiApp {
             self.overlay.on_pill_clicked(move || {
                 if let Some(hub) = hub_weak.upgrade() {
                     let _ = hub.show();
+                }
+            });
+        }
+
+        // Dark mode toggle (updates Theme + Win32 DWM title bar)
+        {
+            let state = Arc::clone(&self.state);
+            let hub_weak = self.hub.as_weak();
+            self.hub.on_toggle_dark_mode(move |dark| {
+                {
+                    let mut st = state.lock().expect("state");
+                    st.dark_mode = dark;
+                }
+                if let Some(hub) = hub_weak.upgrade() {
+                    hub.set_dark_mode(dark);
+                    hub.global::<Theme>().set_dark_mode(dark);
+                    let styled = overlay_pos::style_hub_window_themed("Agam", dark);
+                    debug!(dark, styled, "updated hub title-bar theme");
                 }
             });
         }
@@ -378,7 +429,7 @@ impl UiApp {
             });
         }
 
-        // Tab change refreshes relevant view:
+        // Tab change lazily hydrates data on first visit and refreshes active Home tab
         // 0=Home (stats + history feed), 1=Dictionary, 2=Snippets, 3=Notes, 4=Meetings, 5=Settings, 6=Onboarding
         {
             let store = self.store.clone();
@@ -388,6 +439,13 @@ impl UiApp {
             let hub_weak = self.hub.as_weak();
             let rt = self.runtime.clone();
             self.hub.on_tab_changed(move |tab| {
+                let first_visit = {
+                    let mut st = state.lock().expect("state");
+                    st.hydrated_tabs.insert(tab)
+                };
+                if !first_visit && tab != 0 {
+                    return;
+                }
                 let (query, archived) = hub_weak
                     .upgrade()
                     .map(|h| (h.get_history_query().to_string(), h.get_history_archived()))
@@ -995,6 +1053,7 @@ impl UiApp {
             let paths = self.paths.clone();
             let engine = self.engine.clone();
             let hub_weak = self.hub.as_weak();
+            let overlay_weak = self.overlay.as_weak();
             let rt = self.runtime.clone();
             self.hub.on_save_settings(move || {
                 let cfg = {
@@ -1009,6 +1068,13 @@ impl UiApp {
                         st.config.launch_at_login = hub.get_launch_at_login();
                         st.config.retention =
                             index_to_retention(hub.get_selected_retention_index());
+                        let keycaps = parse_shortcut_keycaps(&st.config.hotkeys.push_to_talk);
+                        let label = format_shortcut_display(&st.config.hotkeys.push_to_talk);
+                        hub.set_shortcut_keycaps(strings_model(&keycaps));
+                        hub.set_shortcut_label(SharedString::from(&label));
+                        if let Some(ov) = overlay_weak.upgrade() {
+                            ov.set_shortcut_label(SharedString::from(&label));
+                        }
                     }
                     st.config.clone()
                 };
@@ -1069,22 +1135,17 @@ impl UiApp {
         }
     }
 
-    /// Launch initial data hydration, engine event bridge, tray timer, and run Slint loop.
+    /// Launch lazy startup hydration, event-driven tray dispatch, recording-only
+    /// waveform animation timer, and run the Slint event loop (zero idle polling!).
     pub fn run(self) -> Result<()> {
-        // Hydrate views asynchronously on startup
-        {
+        // Hydrate ONLY Home stats + recent History on startup when Hub is opened.
+        // All secondary tabs hydrate lazily on first open.
+        if self.ui_config.open_hub_on_start {
             let store = self.store.clone();
-            let catalog = self.catalog.clone();
-            let mgr = self.model_manager.clone();
-            let state = Arc::clone(&self.state);
             let hub_w = self.hub.as_weak();
             self.runtime.spawn(async move {
                 refresh_home(&store, &hub_w).await;
                 refresh_history(&store, &hub_w, None, false).await;
-                refresh_dictionary(&store, &state, &hub_w).await;
-                refresh_notes(&store, &hub_w).await;
-                refresh_meetings(&store, &hub_w).await;
-                refresh_models(&catalog, mgr.as_deref(), &state, &hub_w).await;
             });
         }
 
@@ -1115,44 +1176,118 @@ impl UiApp {
             });
         }
 
-        // 50 ms main-thread timer polling tray menu events and animating waveform
-        let poll_timer = Timer::default();
+        // Event-driven tray menu handler (zero idle polling!)
         let tray_ref = self.tray.clone();
-        let state_ref = Arc::clone(&self.state);
-        let engine_ref = self.engine.clone();
-        let hub_w = self.hub.as_weak();
-        let overlay_w = self.overlay.as_weak();
-        let rt_ref = self.runtime.clone();
+        if let Some(t) = &tray_ref {
+            let state_ev = Arc::clone(&self.state);
+            let engine_ev = self.engine.clone();
+            let hub_ev = self.hub.as_weak();
+            let store_ev = self.store.clone();
+            let rt_ev = self.runtime.clone();
 
-        poll_timer.start(TimerMode::Repeated, Duration::from_millis(50), move || {
-            // Waveform animation & tray icon state sync
-            {
-                let (active, level, phase, active_asr, active_llm, paused) = {
-                    let mut st = state_ref.lock().expect("state");
-                    if st.is_active {
-                        st.wave_phase += 0.35;
+            t.borrow().install_event_handler(move |action| {
+                let state_ev = Arc::clone(&state_ev);
+                let engine_ev = engine_ev.clone();
+                let hub_ev = hub_ev.clone();
+                let store_ev = store_ev.clone();
+                let rt_ev = rt_ev.clone();
+                let _ = slint::invoke_from_event_loop(move || match action {
+                    TrayAction::ToggleDictation => {
+                        let is_active = state_ev.lock().expect("state").is_active;
+                        let eng = engine_ev.clone();
+                        rt_ev.spawn(async move {
+                            let cmd = if is_active {
+                                EngineCommand::StopCapture
+                            } else {
+                                EngineCommand::StartCapture {
+                                    mode: DictationMode::Dictation,
+                                }
+                            };
+                            let _ = eng.send(cmd).await;
+                        });
                     }
+                    TrayAction::SwitchAsr(id) => {
+                        let eng = engine_ev.clone();
+                        rt_ev.spawn(async move {
+                            let _ = eng.send(EngineCommand::SwitchAsrBackend { id }).await;
+                        });
+                    }
+                    TrayAction::SwitchLlm(id) => {
+                        let eng = engine_ev.clone();
+                        rt_ev.spawn(async move {
+                            let _ = eng.send(EngineCommand::SwitchLlmBackend { id }).await;
+                        });
+                    }
+                    TrayAction::OpenHub => {
+                        if let Some(hub) = hub_ev.upgrade() {
+                            let _ = hub.show();
+                            let dark = state_ev.lock().expect("state").dark_mode;
+                            let _ = overlay_pos::style_hub_window_themed("Agam", dark);
+                            let hb = hub_ev.clone();
+                            let st_clone = store_ev.clone();
+                            rt_ev.spawn(async move {
+                                refresh_home(&st_clone, &hb).await;
+                                refresh_history(&st_clone, &hb, None, false).await;
+                            });
+                        }
+                    }
+                    TrayAction::TogglePause => {
+                        let paused = {
+                            let mut st = state_ev.lock().expect("state");
+                            st.paused = !st.paused;
+                            st.paused
+                        };
+                        trigger_main_thread_sync();
+                        let eng = engine_ev.clone();
+                        rt_ev.spawn(async move {
+                            let _ = eng.send(EngineCommand::SetPaused(paused)).await;
+                        });
+                    }
+                    TrayAction::Quit => {
+                        info!("quit requested from tray");
+                        let eng = engine_ev.clone();
+                        rt_ev.spawn(async move {
+                            let _ = eng.send(EngineCommand::Shutdown).await;
+                        });
+                        let _ = slint::quit_event_loop();
+                    }
+                });
+            });
+        }
+
+        // Recording-only waveform timer + dirty-checked tray sync hook.
+        // Zero timer wakeups while idle!
+        let wave_timer = Rc::new(Timer::default());
+        let wave_timer_hook = Rc::clone(&wave_timer);
+        let state_sync = Arc::clone(&self.state);
+        let ov_sync = self.overlay.as_weak();
+        let tray_sync = tray_ref.clone();
+
+        MAIN_THREAD_SYNC.with(|slot| {
+            *slot.borrow_mut() = Some(Box::new(move || {
+                let (recording, active, paused, asr, llm, level, phase) = {
+                    let st = state_sync.lock().expect("state");
                     (
+                        st.is_recording,
                         st.is_active,
-                        st.audio_level,
-                        st.wave_phase,
+                        st.paused,
                         st.active_asr.clone(),
                         st.active_llm.clone(),
-                        st.paused,
+                        st.audio_level,
+                        st.wave_phase,
                     )
                 };
-                if active && let Some(ov) = overlay_w.upgrade() {
-                    let bars = VecModel::from(compute_wave_bars(level, phase, 9));
-                    ov.set_wave_bars(ModelRc::new(bars));
-                }
-                if let Some(t) = &tray_ref {
+
+                if let Some(t) = &tray_sync {
                     let mut tray = t.borrow_mut();
                     tray.set_dictating(active);
                     tray.set_paused(paused);
-                    tray.set_active_asr(&active_asr);
-                    tray.set_active_llm(&active_llm);
-                    let (vis, tip) = if active {
+                    tray.set_active_asr(&asr);
+                    tray.set_active_llm(&llm);
+                    let (vis, tip) = if recording {
                         (TrayVisualState::Listening, "Agam — Listening")
+                    } else if active {
+                        (TrayVisualState::Processing, "Agam — Processing")
                     } else if paused {
                         (TrayVisualState::Idle, "Agam — Paused")
                     } else {
@@ -1160,76 +1295,48 @@ impl UiApp {
                     };
                     tray.set_visual_state(vis, tip);
                 }
-            }
 
-            // Drain tray menu events
-            if let Some(t) = &tray_ref {
-                while let Some(action) = t.borrow().poll_action() {
-                    match action {
-                        TrayAction::ToggleDictation => {
-                            let is_active = state_ref.lock().expect("state").is_active;
-                            let eng = engine_ref.clone();
-                            rt_ref.spawn(async move {
-                                let cmd = if is_active {
-                                    EngineCommand::StopCapture
-                                } else {
-                                    EngineCommand::StartCapture {
-                                        mode: DictationMode::Dictation,
-                                    }
+                if recording {
+                    if !wave_timer_hook.running() {
+                        let st_t = Arc::clone(&state_sync);
+                        let ov_t = ov_sync.clone();
+                        wave_timer_hook.start(
+                            TimerMode::Repeated,
+                            Duration::from_millis(50),
+                            move || {
+                                let (lvl, ph) = {
+                                    let mut st = st_t.lock().expect("state");
+                                    st.wave_phase += 0.35;
+                                    (st.audio_level, st.wave_phase)
                                 };
-                                let _ = eng.send(cmd).await;
-                            });
-                        }
-                        TrayAction::SwitchAsr(id) => {
-                            let eng = engine_ref.clone();
-                            rt_ref.spawn(async move {
-                                let _ = eng.send(EngineCommand::SwitchAsrBackend { id }).await;
-                            });
-                        }
-                        TrayAction::SwitchLlm(id) => {
-                            let eng = engine_ref.clone();
-                            rt_ref.spawn(async move {
-                                let _ = eng.send(EngineCommand::SwitchLlmBackend { id }).await;
-                            });
-                        }
-                        TrayAction::OpenHub => {
-                            if let Some(hub) = hub_w.upgrade() {
-                                let _ = hub.show();
-                            }
-                        }
-                        TrayAction::TogglePause => {
-                            let paused = {
-                                let mut st = state_ref.lock().expect("state");
-                                st.paused = !st.paused;
-                                st.paused
-                            };
-                            let eng = engine_ref.clone();
-                            rt_ref.spawn(async move {
-                                let _ = eng.send(EngineCommand::SetPaused(paused)).await;
-                            });
-                        }
-                        TrayAction::Quit => {
-                            info!("quit requested from tray");
-                            let eng = engine_ref.clone();
-                            rt_ref.spawn(async move {
-                                let _ = eng.send(EngineCommand::Shutdown).await;
-                            });
-                            let _ = slint::quit_event_loop();
-                        }
+                                if let Some(ov) = ov_t.upgrade() {
+                                    ov.set_wave_bars(ModelRc::new(VecModel::from(
+                                        compute_wave_bars(lvl, ph, 9),
+                                    )));
+                                }
+                            },
+                        );
+                    } else if let Some(ov) = ov_sync.upgrade() {
+                        ov.set_wave_bars(ModelRc::new(VecModel::from(compute_wave_bars(
+                            level, phase, 9,
+                        ))));
                     }
+                } else if wave_timer_hook.running() {
+                    wave_timer_hook.stop();
                 }
-            }
+            }));
         });
 
         let open_hub = self.ui_config.open_hub_on_start;
         let enable_overlay = self.ui_config.enable_overlay;
+        let initial_dark = self.state.lock().expect("state").dark_mode;
 
         if open_hub {
             if let Err(e) = self.hub.show() {
                 warn!(error = %e, "failed to show Hub window");
             } else {
                 info!("Hub window show() requested");
-                let styled = overlay_pos::style_hub_window("Agam");
+                let styled = overlay_pos::style_hub_window_themed("Agam", initial_dark);
                 debug!(styled, "initial hub title-bar styling attempt");
             }
         }
@@ -1254,6 +1361,7 @@ impl UiApp {
         // and position/configure the overlay bottom-center with WS_EX_NOACTIVATE.
         let hub_show_w = self.hub.as_weak();
         let overlay_show_w = self.overlay.as_weak();
+        let state_show = Arc::clone(&self.state);
         Timer::single_shot(Duration::from_millis(150), move || {
             if open_hub && let Some(hub) = hub_show_w.upgrade() {
                 let vis = hub.window().is_visible();
@@ -1265,8 +1373,12 @@ impl UiApp {
                     }
                 }
                 hub.window().request_redraw();
-                let styled = overlay_pos::style_hub_window("Agam");
-                info!(styled, "Hub window post-start title-bar styling applied");
+                let dark = state_show.lock().expect("state").dark_mode;
+                let styled = overlay_pos::style_hub_window_themed("Agam", dark);
+                info!(
+                    styled,
+                    dark, "Hub window post-start title-bar styling applied"
+                );
             }
             if enable_overlay && let Some(ov) = overlay_show_w.upgrade() {
                 let vis = ov.window().is_visible();
@@ -1292,10 +1404,15 @@ impl UiApp {
             }
         });
 
-        slint::run_event_loop()
-            .map_err(|e| agam_core::AgamError::Other(format!("slint event loop error: {e}")))?;
+        let loop_res = slint::run_event_loop()
+            .map_err(|e| agam_core::AgamError::Other(format!("slint event loop error: {e}")));
 
-        Ok(())
+        MAIN_THREAD_SYNC.with(|slot| {
+            slot.borrow_mut().take();
+        });
+        tray_icon::menu::MenuEvent::set_event_handler(None);
+
+        loop_res
     }
 }
 
@@ -1312,9 +1429,11 @@ fn handle_engine_event(
         AgamEvent::StateChanged { state: dstate, .. } => {
             let (pill_state, label, _tray_vis) = map_dictation_state(&dstate);
             let active = dstate.is_active();
+            let recording = matches!(dstate, DictationState::Recording);
             {
                 let mut st = state.lock().expect("state");
                 st.is_active = active;
+                st.is_recording = recording;
                 if matches!(dstate, DictationState::Saved) {
                     st.first_dictation_done = true;
                 }
@@ -1332,6 +1451,7 @@ fn handle_engine_event(
             let hb_w = hub_w.clone();
             let first_done = matches!(dstate, DictationState::Saved);
             let _ = slint::invoke_from_event_loop(move || {
+                trigger_main_thread_sync();
                 if let Some(ov) = ov_w.upgrade() {
                     ov.set_pill_state(SharedString::from(pill_state));
                     ov.set_status_text(SharedString::from(&label));
@@ -1429,6 +1549,7 @@ fn handle_engine_event(
             };
             let hb_w = hub_w.clone();
             let _ = slint::invoke_from_event_loop(move || {
+                trigger_main_thread_sync();
                 if let Some(hub) = hb_w.upgrade() {
                     match kind {
                         BackendKind::Asr => hub.set_active_asr(SharedString::from(&id)),

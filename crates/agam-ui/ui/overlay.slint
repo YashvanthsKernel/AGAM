@@ -7,11 +7,12 @@ export component OverlayWindow inherits Window {
     background: transparent;
     width: 248px;
     height: 48px;
-    default-font-family: Theme.font-sans;
+    default-font-family: Theme.font-body;
 
     in property <string> pill-state: "idle"; // "idle" | "listening" | "processing" | "done" | "error"
     in property <string> status-text: "Ready";
     in property <string> partial-text: "";
+    in property <string> shortcut-label: "Ctrl + Win";
     in property <float> audio-level: 0.0;
     in property <[float]> wave-bars: [0.16, 0.28, 0.48, 0.72, 0.92, 0.72, 0.48, 0.28, 0.16];
     in property <bool> show-cancel: false;
@@ -24,14 +25,13 @@ export component OverlayWindow inherits Window {
     property <bool> is-processing: root.pill-state == "processing";
     property <bool> is-done: root.pill-state == "done";
     property <bool> is-error: root.pill-state == "error";
-    property <bool> show-expanded: !root.is-idle || pill-touch.has-hover;
 
     property <length> target-width: root.is-idle
-        ? (pill-touch.has-hover ? 124px : 76px)
-        : (root.partial-text != "" ? 240px : 192px);
+        ? (pill-touch.has-hover ? 124px : 72px)
+        : (root.partial-text != "" ? 240px : 196px);
     property <length> target-height: root.is-idle
-        ? (pill-touch.has-hover ? 24px : 14px)
-        : 34px;
+        ? (pill-touch.has-hover ? 24px : 12px)
+        : 36px;
 
     pill := Rectangle {
         width: root.target-width;
@@ -40,15 +40,15 @@ export component OverlayWindow inherits Window {
         y: root.height - self.height - 6px;
         border-radius: Theme.radius-pill;
         background: root.is-idle
-            ? (pill-touch.has-hover ? #161614F5 : #161614C7)
-            : #161614F5;
-        drop-shadow-blur: root.is-idle ? 6px : 16px;
+            ? (pill-touch.has-hover ? #101010F5 : #101010CC)
+            : #101010F5;
+        drop-shadow-blur: root.is-idle ? 4px : 16px;
         drop-shadow-offset-y: root.is-idle ? 2px : 4px;
-        drop-shadow-color: root.is-idle ? #16161420 : #16161433;
+        drop-shadow-color: root.is-idle ? #1010101E : #10101038;
         clip: true;
 
         animate width, height, x, y, background {
-            duration: 150ms;
+            duration: 140ms;
             easing: ease-out;
         }
 
@@ -57,7 +57,7 @@ export component OverlayWindow inherits Window {
             clicked => { root.pill-clicked(); }
         }
 
-        // Idle whisper bar hover cue
+        // Idle whisper bar hover cue (zero animation at rest!)
         if root.is-idle && pill-touch.has-hover : HorizontalLayout {
             padding-left: 10px;
             padding-right: 10px;
@@ -70,12 +70,12 @@ export component OverlayWindow inherits Window {
                     width: 5px;
                     height: 5px;
                     border-radius: 2.5px;
-                    background: Theme.pill-muted;
+                    background: Theme.brand-yellow;
                 }
             }
 
             Text {
-                text: "Ctrl + Win";
+                text: root.shortcut-label;
                 font-family: Theme.font-mono;
                 font-size: 10.5px;
                 font-weight: 500;
@@ -91,22 +91,22 @@ export component OverlayWindow inherits Window {
             spacing: 10px;
             alignment: center;
 
-            // Left pulse dot or crisp status glyph
+            // Left state indicator dot / crisp symbol
             VerticalLayout {
                 alignment: center;
 
-                if root.is-listening || root.is-processing : Rectangle {
+                if root.is-processing : Rectangle {
                     width: 8px;
                     height: 8px;
                     border-radius: 4px;
-                    background: root.is-listening ? Theme.live : #E0A44B;
+                    background: Theme.state-processing;
                 }
 
                 if root.is-done : Rectangle {
                     width: 14px;
                     height: 14px;
                     border-radius: 7px;
-                    background: #4ADE8030;
+                    background: #49C98B33;
 
                     Path {
                         x: 2.5px;
@@ -116,7 +116,7 @@ export component OverlayWindow inherits Window {
                         viewbox-width: 10;
                         viewbox-height: 8;
                         commands: "M 1 4.2 L 3.8 7 L 9 1";
-                        stroke: #4ADE80;
+                        stroke: Theme.state-success;
                         stroke-width: 1.7px;
                         fill: transparent;
                     }
@@ -126,21 +126,21 @@ export component OverlayWindow inherits Window {
                     width: 14px;
                     height: 14px;
                     border-radius: 7px;
-                    background: Theme.live;
+                    background: Theme.state-error;
 
                     Text {
                         text: "!";
                         font-family: Theme.font-mono;
                         font-size: 10px;
                         font-weight: 700;
-                        color: Theme.pill-fg;
+                        color: Theme.brand-ink;
                         horizontal-alignment: center;
                         vertical-alignment: center;
                     }
                 }
             }
 
-            // 9 sharp 2px acoustic bars while listening
+            // 9 sharp 2px Agam Yellow waveform bars driven strictly by real AudioLevel
             if root.is-listening : HorizontalLayout {
                 spacing: 2px;
                 height: 20px;
@@ -152,8 +152,7 @@ export component OverlayWindow inherits Window {
                         width: 2px;
                         height: max(3px, min(18px, bar * 18px));
                         border-radius: 1px;
-                        background: Theme.pill-fg;
-                        animate height { duration: 75ms; }
+                        background: Theme.state-listening;
                     }
                 }
             }
@@ -161,36 +160,48 @@ export component OverlayWindow inherits Window {
             // Caption / partial text
             if root.partial-text != "" || !root.is-listening : Text {
                 horizontal-stretch: 1;
-                text: root.partial-text != "" ? root.partial-text : root.status-text;
-                font-family: Theme.font-sans;
+                text: root.partial-text != "" ? root.partial-text
+                    : root.is-processing ? "Transcribing…"
+                    : root.is-done ? "Inserted"
+                    : root.status-text;
+                font-family: Theme.font-body;
                 font-size: 12px;
                 font-weight: 500;
-                color: root.is-error ? #F5B7A8 : #E5E0D5;
+                color: root.is-error ? Theme.state-error : Theme.pill-fg;
                 overflow: elide;
                 vertical-alignment: center;
             }
 
             if root.partial-text == "" && root.is-listening : Text {
                 horizontal-stretch: 1;
-                text: "Listening…";
-                font-family: Theme.font-sans;
+                text: "Listening";
+                font-family: Theme.font-body;
                 font-size: 12px;
                 font-weight: 500;
-                color: #E5E0D5;
+                color: Theme.pill-fg;
                 overflow: elide;
                 vertical-alignment: center;
             }
 
-            // Cancel button when active
+            // Stop/Cancel yellow square badge matching Brand Kit desktop concept
             if root.show-cancel : VerticalLayout {
                 alignment: center;
                 Rectangle {
                     width: 18px;
                     height: 18px;
-                    border-radius: 9px;
-                    background: cancel-touch.has-hover ? #FAF8F328 : transparent;
+                    border-radius: 5px;
+                    background: cancel-touch.has-hover ? #FFEA5833 : transparent;
 
-                    Path {
+                    if root.is-listening : Rectangle {
+                        width: 8px;
+                        height: 8px;
+                        x: (parent.width - self.width) / 2;
+                        y: (parent.height - self.height) / 2;
+                        border-radius: 2px;
+                        background: Theme.brand-yellow;
+                    }
+
+                    if !root.is-listening : Path {
                         x: 5px;
                         y: 5px;
                         width: 8px;

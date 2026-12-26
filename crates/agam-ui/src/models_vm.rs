@@ -117,7 +117,41 @@ pub fn format_short_time_ms(ts_ms: i64) -> String {
     dt.with_timezone(&Local).format("%H:%M").to_string()
 }
 
-/// Format a compact monospace engine + optional latency tag (e.g. `"parakeet · 410ms"`).
+/// Return the compact pill state color key and label for overlay pill rendering checks.
+pub fn parse_shortcut_keycaps(binding: &str) -> Vec<String> {
+    let trimmed = binding.trim();
+    if trimmed.is_empty() {
+        return Vec::new();
+    }
+    let cleaned = trimmed
+        .split_whitespace()
+        .take_while(|tok| {
+            !tok.eq_ignore_ascii_case("double-tap") && !tok.eq_ignore_ascii_case("hold")
+        })
+        .collect::<Vec<_>>()
+        .join(" ");
+    cleaned
+        .split('+')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|part| match part.to_ascii_lowercase().as_str() {
+            "super" | "meta" | "win" | "windows" => "Win".to_string(),
+            "ctrl" | "control" => "Ctrl".to_string(),
+            "alt" | "option" => "Alt".to_string(),
+            "shift" => "Shift".to_string(),
+            "escape" | "esc" => "Esc".to_string(),
+            "space" => "Space".to_string(),
+            _ => part.to_string(),
+        })
+        .collect()
+}
+
+/// Format a shortcut string into a human-friendly label (e.g. `"Ctrl + Win"`).
+pub fn format_shortcut_display(binding: &str) -> String {
+    parse_shortcut_keycaps(binding).join(" + ")
+}
+
+/// Return a compact monospace engine + optional latency tag (e.g. `"parakeet · 410ms"`).
 pub fn format_engine_tag(asr: &str, latency_ms: Option<i64>) -> String {
     let compact = match asr.trim() {
         "sherpa-parakeet" => "parakeet",
@@ -345,6 +379,22 @@ mod tests {
         assert_eq!(bytes[2], b':');
         assert!(bytes[3].is_ascii_digit());
         assert!(bytes[4].is_ascii_digit());
+    }
+
+    #[test]
+    fn shortcut_keycaps_parse_cleanly() {
+        assert_eq!(parse_shortcut_keycaps("Ctrl+Super"), vec!["Ctrl", "Win"]);
+        assert_eq!(
+            parse_shortcut_keycaps("Alt+Shift+Space"),
+            vec!["Alt", "Shift", "Space"]
+        );
+        assert_eq!(
+            parse_shortcut_keycaps("Ctrl+Super double-tap"),
+            vec!["Ctrl", "Win"]
+        );
+        assert_eq!(parse_shortcut_keycaps("Escape"), vec!["Esc"]);
+        assert!(parse_shortcut_keycaps("   ").is_empty());
+        assert_eq!(format_shortcut_display("Ctrl+Super"), "Ctrl + Win");
     }
 
     #[test]

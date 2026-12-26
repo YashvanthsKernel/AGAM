@@ -1,71 +1,100 @@
-// Bundled OFL-1.1 static TrueType fonts (verified family names & OS/2 weights)
-import "./fonts/SourceSerif4-Regular.ttf";
-import "./fonts/SourceSerif4-SemiBold.ttf";
+// Bundled OFL-1.1 static TrueType fonts (verified sfnt=00010000, non-variable, exact OS/2 weights)
 import "./fonts/Manrope-Regular.ttf";
 import "./fonts/Manrope-Medium.ttf";
 import "./fonts/Manrope-SemiBold.ttf";
+import "./fonts/Manrope-Bold.ttf";
+import "./fonts/Inter-Regular.ttf";
+import "./fonts/Inter-Medium.ttf";
+import "./fonts/Inter-SemiBold.ttf";
+import "./fonts/NotoSansTamil-Regular.ttf";
+import "./fonts/NotoSansTamil-Medium.ttf";
 import "./fonts/JetBrainsMono-Regular.ttf";
 import "./fonts/JetBrainsMono-Medium.ttf";
 
 export global Theme {
-    // Vellum Press — light-mode-only editorial daylight palette
-    out property <color> bg-canvas: #FAF8F3;
-    out property <color> bg-sidebar: #F2EEE5;
-    out property <color> bg-surface: #FFFFFF;
-    out property <color> bg-subtle: #F5F1E8;
-    out property <color> bg-hover: #F3EFE6;
-    out property <color> bg-nav-active: #E7E1D4;
-    out property <color> bg-input: #FFFFFF;
+    // Theme switch (default: Light Warm Ivory #FAF9F5)
+    in-out property <bool> dark-mode: false;
 
-    // Hairline seams & sculpted borders
-    out property <color> border: #E3DDD1;
-    out property <color> border-strong: #D5CEBF;
-    out property <color> border-subtle: #EDE8DE;
-    out property <color> keycap-rim: #D5CEBF;
+    // Agam Brand Kit core constants
+    out property <color> brand-yellow: #FFEA58;
+    out property <color> brand-yellow-hover: #F5DE3E;
+    out property <color> brand-ink: #101010;
+    out property <color> brand-ivory: #FAF9F5;
+    out property <color> brand-lemon: #FFF8CE;
+    // Decorative only — never use for small text on ivory!
+    out property <color> brand-stone: #888882;
 
-    // Ink hierarchy
-    out property <color> ink-primary: #161614;
-    out property <color> ink-secondary: #4A463E;
-    out property <color> ink-muted: #666156;
+    // Reactive Light / Dark surfaces
+    out property <color> bg-canvas: root.dark-mode ? #101010 : #FAF9F5;
+    out property <color> bg-surface: root.dark-mode ? #1A1A1A : #FFFFFF;
+    out property <color> bg-sidebar: root.dark-mode ? #151515 : #F3F2ED;
+    out property <color> bg-nav-active: root.dark-mode ? #2B2814 : #FFF8CE;
+    out property <color> bg-subtle: root.dark-mode ? #1A1A1A : #F3F2ED;
+    out property <color> bg-hover: root.dark-mode ? #242424 : #ECEBE5;
+    out property <color> bg-input: root.dark-mode ? #161616 : #FFFFFF;
+    out property <color> bg-track: root.dark-mode ? #222220 : #ECEBE5;
+    out property <color> selection: root.dark-mode ? #2B2814 : #FFF8CE;
+
+    // Borders & hairline seams
+    out property <color> border: root.dark-mode ? #2C2C2C : #E5E4DE;
+    out property <color> border-strong: root.dark-mode ? #3E3E3A : #D0CFC8;
+    out property <color> border-subtle: root.dark-mode ? #242424 : #ECEBE5;
+    out property <color> keycap-rim: root.dark-mode ? #3E3E3A : #D0CFC8;
+
+    // Accessible ink hierarchy (>= 4.5:1 on both canvases)
+    out property <color> ink-primary: root.dark-mode ? #F7F6F2 : #101010;
+    out property <color> ink-secondary: root.dark-mode ? #B5B5AD : #62625C;
+    out property <color> ink-muted: root.dark-mode ? #B5B5AD : #62625C;
 
     // Convenience ink aliases
-    out property <color> text-primary: #161614;
-    out property <color> text-secondary: #4A463E;
-    out property <color> text-muted: #666156;
+    out property <color> text-primary: root.ink-primary;
+    out property <color> text-secondary: root.ink-secondary;
+    out property <color> text-muted: root.ink-muted;
 
-    // Semantic accents
-    out property <color> accent: #1C4E80;
-    out property <color> accent-hover: #163E68;
-    out property <color> accent-soft: #EAF1F8;
+    // Semantic accents (never yellow text alone on ivory!)
+    out property <color> accent: root.dark-mode ? #FFEA58 : #101010;
+    out property <color> accent-hover: root.dark-mode ? #F5DE3E : #2A2A27;
+    out property <color> accent-soft: root.dark-mode ? #2B2814 : #FFF8CE;
+    out property <color> accent-ink: root.dark-mode ? #101010 : #FAF9F5;
 
-    out property <color> live: #C9422C;
-    out property <color> live-hover: #B03622;
-    out property <color> live-soft: #FCECE9;
+    // State indicators (always paired with readable text or symbol)
+    out property <color> state-listening: #FFEA58;
+    out property <color> state-processing: #B9A7FF;
+    out property <color> state-success: #49C98B;
+    out property <color> state-error: #F46B65;
 
-    out property <color> amber: #B7791F;
-    out property <color> amber-soft: #FBF3E4;
+    out property <color> live: #101010;
+    out property <color> live-hover: #2A2A27;
+    out property <color> live-soft: root.dark-mode ? #2B2814 : #FFF8CE;
 
-    out property <color> success: #2C6B4F;
-    out property <color> success-soft: #E8F3ED;
+    out property <color> amber: root.dark-mode ? #B9A7FF : #5B43B8;
+    out property <color> amber-soft: root.dark-mode ? #231D38 : #F1EDFF;
 
-    out property <color> danger: #B54231;
-    out property <color> danger-soft: #FBECE9;
+    out property <color> success: root.dark-mode ? #49C98B : #1E6B47;
+    out property <color> success-soft: root.dark-mode ? #142B20 : #E6F6EE;
 
-    // Floating overlay pill
-    out property <color> pill-bg: #161614;
-    out property <color> pill-fg: #FAF8F3;
-    out property <color> pill-muted: #C8C2B6;
+    out property <color> danger: root.dark-mode ? #F46B65 : #B4322D;
+    out property <color> danger-soft: root.dark-mode ? #331B1A : #FDECEB;
 
-    // High-contrast ink-on-vellum meeting speaker chips
-    out property <color> speaker-0: #1C4E80;
-    out property <color> speaker-1: #2C6B4F;
-    out property <color> speaker-2: #8B4C70;
-    out property <color> speaker-3: #B7791F;
+    // Floating matte carbon overlay pill
+    out property <color> pill-bg: #101010;
+    out property <color> pill-fg: #FAF9F5;
+    out property <color> pill-muted: #B5B5AD;
+
+    // High-contrast meeting speaker colors (readable in both modes)
+    out property <color> speaker-0: root.dark-mode ? #FFEA58 : #101010;
+    out property <color> speaker-1: root.dark-mode ? #49C98B : #1E6B47;
+    out property <color> speaker-2: root.dark-mode ? #B9A7FF : #5B43B8;
+    out property <color> speaker-3: root.dark-mode ? #F46B65 : #B4322D;
 
     // Verified bundled font families
-    out property <string> font-serif: "Source Serif 4";
-    out property <string> font-sans: "Manrope";
+    out property <string> font-heading: "Manrope";
+    out property <string> font-body: "Inter";
+    out property <string> font-tamil: "Noto Sans Tamil";
     out property <string> font-mono: "JetBrains Mono";
+    // Aliases retained for view compatibility
+    out property <string> font-serif: "Manrope";
+    out property <string> font-sans: "Inter";
 
     // 4px spacing scale
     out property <length> space-xs: 4px;

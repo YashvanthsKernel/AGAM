@@ -16,9 +16,11 @@ import { HistoryItem } from "types.slint";
 export component HomeView inherits Rectangle {
     in property <string> greeting: "Good afternoon";
     in property <string> engine-summary: "parakeet · rules";
+    in property <[string]> shortcut-keycaps: ["Ctrl", "Win"];
+    in property <string> shortcut-label: "Ctrl + Win";
     in property <string> words-today: "0";
     in property <string> avg-wpm: "0";
-    in property <string> time-saved: "0m";
+    in property <string> time-saved: "0s";
     in property <bool> is-active: false;
     in property <string> state-label: "Ready";
 
@@ -46,17 +48,17 @@ export component HomeView inherits Rectangle {
         padding-right: 32px;
         spacing: 0px;
 
-        // 1. Masthead (Source Serif 4 greeting + single-source engine chip)
+        // 1. Masthead (Manrope Bold greeting + single-source On-device/Engine pill)
         HorizontalLayout {
             padding-bottom: 14px;
             alignment: space-between;
 
             Text {
                 text: root.greeting;
-                font-family: Theme.font-serif;
+                font-family: Theme.font-heading;
                 font-size: Theme.text-xl;
-                font-weight: 600;
-                letter-spacing: -0.5px;
+                font-weight: 700;
+                letter-spacing: -0.6px;
                 color: Theme.ink-primary;
                 vertical-alignment: center;
             }
@@ -95,7 +97,7 @@ export component HomeView inherits Rectangle {
                     }
                     Text {
                         text: "words today";
-                        font-family: Theme.font-sans;
+                        font-family: Theme.font-body;
                         font-size: 12.5px;
                         color: Theme.ink-secondary;
                         vertical-alignment: center;
@@ -114,7 +116,7 @@ export component HomeView inherits Rectangle {
                     }
                     Text {
                         text: "avg WPM";
-                        font-family: Theme.font-sans;
+                        font-family: Theme.font-body;
                         font-size: 12.5px;
                         color: Theme.ink-secondary;
                         vertical-alignment: center;
@@ -133,7 +135,7 @@ export component HomeView inherits Rectangle {
                     }
                     Text {
                         text: "saved";
-                        font-family: Theme.font-sans;
+                        font-family: Theme.font-body;
                         font-size: 12.5px;
                         color: Theme.ink-secondary;
                         vertical-alignment: center;
@@ -142,7 +144,7 @@ export component HomeView inherits Rectangle {
 
                 Text {
                     text: "On-device";
-                    font-family: Theme.font-sans;
+                    font-family: Theme.font-body;
                     font-size: 12.5px;
                     font-weight: 600;
                     color: Theme.success;
@@ -160,7 +162,9 @@ export component HomeView inherits Rectangle {
                         width: 6px;
                         height: 6px;
                         border-radius: 3px;
-                        background: root.is-active ? Theme.live : Theme.success;
+                        background: root.is-active ? Theme.brand-yellow : Theme.state-success;
+                        border-width: root.is-active ? 1px : 0px;
+                        border-color: Theme.brand-ink;
                     }
                 }
 
@@ -168,7 +172,7 @@ export component HomeView inherits Rectangle {
                     text: root.is-active ? root.state-label : "Ready";
                     font-family: Theme.font-mono;
                     font-size: Theme.text-xs;
-                    color: root.is-active ? Theme.live : Theme.ink-muted;
+                    color: Theme.ink-secondary;
                     vertical-alignment: center;
                 }
             }
@@ -176,17 +180,17 @@ export component HomeView inherits Rectangle {
 
         HairlineDivider {}
 
-        // 3. Tactile shortcut bar
         Rectangle {
             height: 16px;
             background: transparent;
         }
 
+        // 3. Tactile shortcut bar (dynamic keycaps from config!)
         Rectangle {
             background: Theme.bg-surface;
             border-radius: Theme.radius-md;
             border-width: 1px;
-            border-color: root.is-active ? Theme.live.with-alpha(0.45) : Theme.border;
+            border-color: root.is-active ? Theme.brand-ink : Theme.border;
 
             HorizontalLayout {
                 padding-top: 10px;
@@ -201,26 +205,31 @@ export component HomeView inherits Rectangle {
                     alignment: start;
 
                     Text {
-                        text: root.is-active ? "Dictating live — press" : "Hold";
-                        font-family: Theme.font-sans;
+                        text: root.is-active ? "Dictating — press" : "Hold";
+                        font-family: Theme.font-body;
                         font-size: Theme.text-base;
                         color: Theme.ink-secondary;
                         vertical-alignment: center;
                     }
-                    Keycap { label: "Ctrl"; }
-                    Text {
-                        text: "+";
-                        font-family: Theme.font-mono;
-                        font-size: 11px;
-                        color: Theme.ink-muted;
-                        vertical-alignment: center;
+
+                    for key[idx] in root.shortcut-keycaps : HorizontalLayout {
+                        spacing: 6px;
+                        alignment: start;
+                        if idx > 0 : Text {
+                            text: "+";
+                            font-family: Theme.font-mono;
+                            font-size: 11px;
+                            color: Theme.ink-secondary;
+                            vertical-alignment: center;
+                        }
+                        Keycap { label: key; }
                     }
-                    Keycap { label: "Win"; }
+
                     Text {
                         text: root.is-active
                             ? "or Stop when finished."
-                            : "to dictate anywhere, or double-tap for hands-free";
-                        font-family: Theme.font-sans;
+                            : "to dictate anywhere";
+                        font-family: Theme.font-body;
                         font-size: Theme.text-base;
                         color: Theme.ink-secondary;
                         vertical-alignment: center;
@@ -263,17 +272,17 @@ export component HomeView inherits Rectangle {
 
                 Text {
                     text: root.show-archived ? "ARCHIVED" : (root.search-query == "" ? "TODAY" : "RESULTS");
-                    font-family: Theme.font-sans;
+                    font-family: Theme.font-body;
                     font-size: Theme.text-xs;
                     font-weight: 600;
                     letter-spacing: 0.7px;
-                    color: Theme.ink-muted;
+                    color: Theme.ink-secondary;
                     vertical-alignment: center;
                 }
 
                 if root.status-note != "" : Text {
                     text: root.status-note;
-                    font-family: Theme.font-sans;
+                    font-family: Theme.font-body;
                     font-size: Theme.text-xs;
                     color: Theme.success;
                     vertical-alignment: center;
@@ -306,10 +315,10 @@ export component HomeView inherits Rectangle {
         if root.items.length == 0 : EmptyState {
             vertical-stretch: 1;
             title: root.search-query == ""
-                ? (root.show-archived ? "No archived transcripts." : "No dictations yet today.")
+                ? (root.show-archived ? "No archived transcripts." : "No dictations yet")
                 : "No transcripts match your search.";
             subtitle: root.search-query == "" && !root.show-archived
-                ? "Hold Ctrl + Win or press Dictate above to capture your first note."
+                ? "Hold " + root.shortcut-label + " or click Dictate. Audio stays on this PC."
                 : "Try a different keyword or toggle Archived.";
         }
 
@@ -331,13 +340,13 @@ export component HomeView inherits Rectangle {
                     padding-right: 4px;
                     spacing: 14px;
 
-                    // Column 1: 62px tabular timestamp
+                    // Column 1: tabular timestamp
                     Text {
                         width: 54px;
                         text: item.short-time;
                         font-family: Theme.font-mono;
                         font-size: Theme.text-xs;
-                        color: Theme.ink-muted;
+                        color: Theme.ink-secondary;
                         vertical-alignment: top;
                     }
 
@@ -348,7 +357,7 @@ export component HomeView inherits Rectangle {
 
                         Text {
                             text: item.text;
-                            font-family: Theme.font-sans;
+                            font-family: Theme.font-body;
                             font-size: Theme.text-md;
                             color: Theme.ink-primary;
                             wrap: word-wrap;
@@ -358,9 +367,9 @@ export component HomeView inherits Rectangle {
 
                         Text {
                             text: item.app-name != "" ? item.app-name + " · " + item.timestamp : item.timestamp;
-                            font-family: Theme.font-sans;
+                            font-family: Theme.font-body;
                             font-size: Theme.text-xs;
-                            color: Theme.ink-muted;
+                            color: Theme.ink-secondary;
                             overflow: elide;
                         }
                     }
@@ -375,8 +384,8 @@ export component HomeView inherits Rectangle {
                             alignment: end;
                             TagChip {
                                 label: item.engine-tag;
-                                fg: Theme.accent;
-                                bg: Theme.accent-soft;
+                                fg: Theme.ink-primary;
+                                bg: Theme.bg-nav-active;
                             }
                         }
 
@@ -412,7 +421,6 @@ export component HomeView inherits Rectangle {
                     }
                 }
 
-                // Bottom hairline seam
                 Rectangle {
                     y: parent.height - 1px;
                     width: parent.width;

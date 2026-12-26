@@ -27,6 +27,10 @@ struct Cli {
     #[arg(long)]
     open_hub: bool,
 
+    /// Start minimized to the system tray without opening the Hub window.
+    #[arg(long)]
+    tray_only: bool,
+
     /// Override path to config.toml.
     #[arg(long)]
     config: Option<PathBuf>,
@@ -93,7 +97,7 @@ fn main() -> anyhow::Result<()> {
     );
 
     let ui_config = UiConfig {
-        open_hub_on_start: cli.open_hub || !cli.headless_smoke,
+        open_hub_on_start: !cli.tray_only && (cli.open_hub || !cli.headless_smoke),
         asr_backends: available_asr_engines().into_iter().map(|e| e.id).collect(),
         llm_backends: available_llm_engines().into_iter().map(|e| e.id).collect(),
         ..UiConfig::default()

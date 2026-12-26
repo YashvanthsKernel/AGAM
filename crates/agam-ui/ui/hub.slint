@@ -1,5 +1,5 @@
 import { Theme } from "theme.slint";
-import { AcousticMark, NavRailItem } from "components.slint";
+import { BrandLockup, NavRailItem } from "components.slint";
 import { HomeView } from "home.slint";
 import { DictionaryView } from "dictionary.slint";
 import { NotesView } from "notes.slint";
@@ -24,15 +24,18 @@ export component HubWindow inherits Window {
     preferred-width: 960px;
     preferred-height: 640px;
     background: Theme.bg-canvas;
-    default-font-family: Theme.font-sans;
+    default-font-family: Theme.font-body;
 
     // Navigation: 0=Home 1=Dictionary 2=Snippets 3=Notes 4=Meetings 5=Settings 6=Onboarding
     in-out property <int> current-tab: 0;
     in-out property <int> settings-sub-tab: 0;
+    in-out property <bool> dark-mode <=> Theme.dark-mode;
 
-    // Global engine & greeting state
+    // Global engine, greeting & dynamic shortcut state
     in property <string> greeting: "Good afternoon";
     in property <string> engine-summary: "parakeet · rules";
+    in property <[string]> shortcut-keycaps: ["Ctrl", "Win"];
+    in property <string> shortcut-label: "Ctrl + Win";
     in property <bool> is-active: false;
     in property <string> state-label: "Ready";
     in property <string> active-asr: "sherpa-parakeet";
@@ -43,7 +46,7 @@ export component HubWindow inherits Window {
     // Home stats + merged History feed
     in property <string> words-today: "0";
     in property <string> avg-wpm: "0";
-    in property <string> time-saved: "0m";
+    in property <string> time-saved: "0s";
     in property <[HistoryItem]> history-items;
     in-out property <string> history-query: "";
     in-out property <bool> history-archived: false;
@@ -102,6 +105,7 @@ export component HubWindow inherits Window {
     callback open-engines();
     callback toggle-dictation();
     callback trigger-polish();
+    callback toggle-dark-mode(bool);
     callback copy-text(string);
     callback play-audio(string);
 
@@ -143,7 +147,7 @@ export component HubWindow inherits Window {
     HorizontalLayout {
         spacing: 0px;
 
-        // Left butter-ivory navigation rail (196px)
+        // Left navigation rail (196px)
         Rectangle {
             width: 196px;
             background: Theme.bg-sidebar;
@@ -155,31 +159,15 @@ export component HubWindow inherits Window {
                 padding-right: 12px;
                 spacing: 2px;
 
-                // Brand lockup
+                // Approved Agam spiral tile + lowercase `agam` wordmark
                 HorizontalLayout {
                     padding-left: 8px;
                     padding-right: 8px;
                     padding-bottom: 16px;
-                    spacing: 9px;
                     alignment: start;
-
-                    VerticalLayout {
-                        alignment: center;
-                        AcousticMark {}
-                    }
-
-                    Text {
-                        text: "Agam";
-                        font-family: Theme.font-serif;
-                        font-size: Theme.text-lg;
-                        font-weight: 600;
-                        letter-spacing: -0.3px;
-                        color: Theme.ink-primary;
-                        vertical-alignment: center;
-                    }
+                    BrandLockup {}
                 }
 
-                // 5 primary navigation destinations
                 NavRailItem {
                     label: "Home";
                     icon: @image-url("icons/home.svg");
@@ -213,7 +201,6 @@ export component HubWindow inherits Window {
 
                 Rectangle { vertical-stretch: 1; }
 
-                // Bottom-anchored secondary items
                 Rectangle {
                     height: 1px;
                     background: Theme.border;
@@ -241,7 +228,7 @@ export component HubWindow inherits Window {
             background: Theme.border;
         }
 
-        // Main vellum workspace pane
+        // Main workspace pane
         Rectangle {
             horizontal-stretch: 1;
             background: Theme.bg-canvas;
@@ -249,6 +236,8 @@ export component HubWindow inherits Window {
             if root.current-tab == 0 : HomeView {
                 greeting: root.greeting;
                 engine-summary: root.engine-summary;
+                shortcut-keycaps: root.shortcut-keycaps;
+                shortcut-label: root.shortcut-label;
                 words-today: root.words-today;
                 avg-wpm: root.avg-wpm;
                 time-saved: root.time-saved;
@@ -316,6 +305,8 @@ export component HubWindow inherits Window {
 
             if root.current-tab == 5 : SettingsView {
                 active-sub-tab <=> root.settings-sub-tab;
+                dark-mode <=> root.dark-mode;
+                shortcut-keycaps: root.shortcut-keycaps;
                 asr-backends: root.asr-backends;
                 selected-asr-index <=> root.selected-asr-index;
                 llm-backends: root.llm-backends;
@@ -333,6 +324,7 @@ export component HubWindow inherits Window {
                 launch-at-login <=> root.launch-at-login;
                 models: root.models;
                 feedback: root.settings-feedback;
+                toggle-dark-mode(v) => { root.toggle-dark-mode(v); }
                 select-asr-backend(id) => { root.select-asr-backend(id); }
                 select-llm-backend(id) => { root.select-llm-backend(id); }
                 select-mic-device(d) => { root.select-mic-device(d); }
@@ -346,6 +338,7 @@ export component HubWindow inherits Window {
             }
 
             if root.current-tab == 6 : OnboardingView {
+                shortcut-keycaps: root.shortcut-keycaps;
                 perm-mic: root.perm-mic;
                 perm-accessibility: root.perm-accessibility;
                 perm-screen-audio: root.perm-screen-audio;

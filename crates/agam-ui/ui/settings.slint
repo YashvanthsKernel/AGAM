@@ -16,6 +16,8 @@ import { ModelItem } from "types.slint";
 export component SettingsView inherits Rectangle {
     // 0=General, 1=Engines & Models, 2=Audio & Hotkeys, 3=Privacy & Keys
     in-out property <int> active-sub-tab: 0;
+    in-out property <bool> dark-mode: false;
+    in property <[string]> shortcut-keycaps: ["Ctrl", "Win"];
 
     in property <[string]> asr-backends: ["sherpa-parakeet", "sherpa-moonshine-base", "whisper-turbo", "whisper-small", "whisper-base", "cloud-openai", "cloud-deepgram"];
     in-out property <int> selected-asr-index: 0;
@@ -47,6 +49,7 @@ export component SettingsView inherits Rectangle {
     in property <[ModelItem]> models;
 
     callback select-asr-backend(string);
+    callback toggle-dark-mode(bool);
     callback select-llm-backend(string);
     callback select-mic-device(string);
     callback select-retention(int);
@@ -115,6 +118,25 @@ export component SettingsView inherits Rectangle {
                 // Pane 0: General
                 if root.active-sub-tab == 0 : VerticalLayout {
                     spacing: 0px;
+
+                    HorizontalLayout {
+                        padding-top: 14px;
+                        padding-bottom: 14px;
+                        alignment: space-between;
+                        VerticalLayout {
+                            spacing: 2px;
+                            Text { text: "Dark mode"; font-size: Theme.text-base; font-weight: 600; color: Theme.ink-primary; }
+                            Text { text: "Switch between warm ivory (light) and matte carbon (dark)."; font-size: Theme.text-xs; color: Theme.ink-secondary; }
+                        }
+                        VerticalLayout {
+                            alignment: center;
+                            VellumToggle {
+                                checked <=> root.dark-mode;
+                                toggled(v) => { root.toggle-dark-mode(v); }
+                            }
+                        }
+                    }
+                    HairlineDivider {}
 
                     HorizontalLayout {
                         padding-top: 14px;
@@ -382,7 +404,12 @@ export component SettingsView inherits Rectangle {
                     HorizontalLayout {
                         spacing: 12px;
                         Text { width: 150px; text: "Push-to-Talk"; font-size: Theme.text-base; color: Theme.ink-primary; vertical-alignment: center; }
-                        HorizontalLayout { width: 140px; spacing: 4px; alignment: start; Keycap { label: "Ctrl"; } Keycap { label: "Win"; } }
+                        HorizontalLayout {
+                            width: 140px;
+                            spacing: 4px;
+                            alignment: start;
+                            for key in root.shortcut-keycaps : Keycap { label: key; }
+                        }
                         VellumInput { horizontal-stretch: 1; text <=> root.hk-ptt; }
                     }
                     HorizontalLayout {

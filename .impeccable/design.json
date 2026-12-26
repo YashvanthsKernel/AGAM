@@ -1,307 +1,48 @@
 {
   "schemaVersion": 2,
-  "generatedAt": "2026-12-26T17:30:00Z",
-  "title": "Design System: Agam — Vellum Press",
+  "generatedAt": "2026-12-26T18:15:00Z",
+  "title": "Design System: Agam — Spiral Brand System",
   "extensions": {
-    "seed": "seed:67ba7b88b2f67445",
-    "platform": "Slint 1.19 (Windows Win32 DWM light title bar + non-activating overlay)",
-    "colorMeta": {
-      "bg-canvas": {
-        "role": "neutral",
-        "displayName": "Warm Vellum",
-        "canonical": "#FAF8F3",
-        "tonalRamp": [
-          "#2C2A25",
-          "#4D4940",
-          "#706A5E",
-          "#948E81",
-          "#B7B1A4",
-          "#D6D1C6",
-          "#ECE7DD",
-          "#FAF8F3"
-        ]
+    "platform": "Slint 1.19 (Windows Win32 DWM light/dark title bar, embedded 9-size PE icon, non-activating overlay)",
+    "brandKit": "Agam-Brand-Kit/tokens.json",
+    "fonts": {
+      "heading": "Manrope (400, 500, 600, 700)",
+      "body": "Inter (400, 500, 600)",
+      "tamil": "Noto Sans Tamil (400, 500)",
+      "mono": "JetBrains Mono (400, 500)"
+    },
+    "colors": {
+      "brand": {
+        "yellow": "#FFEA58",
+        "ink": "#101010",
+        "ivory": "#FAF9F5",
+        "lemon": "#FFF8CE",
+        "stone": "#888882"
       },
-      "bg-sidebar": {
-        "role": "neutral",
-        "displayName": "Butter Ivory",
-        "canonical": "#F2EEE5",
-        "tonalRamp": [
-          "#2A2721",
-          "#4A453B",
-          "#6D6658",
-          "#91897A",
-          "#B4AC9C",
-          "#D2CBBF",
-          "#E6E1D6",
-          "#F2EEE5"
-        ]
+      "light": {
+        "background": "#FAF9F5",
+        "surface": "#FFFFFF",
+        "sidebar": "#F3F2ED",
+        "text": "#101010",
+        "secondary": "#62625C",
+        "divider": "#E5E4DE",
+        "selection": "#FFF8CE"
       },
-      "ink-primary": {
-        "role": "neutral",
-        "displayName": "Carbon Ink",
-        "canonical": "#161614",
-        "tonalRamp": [
-          "#161614",
-          "#2E2E2B",
-          "#494843",
-          "#65645D",
-          "#83827A",
-          "#A4A29A",
-          "#C7C5BE",
-          "#ECEAE5"
-        ]
+      "dark": {
+        "background": "#101010",
+        "surface": "#1A1A1A",
+        "sidebar": "#151515",
+        "text": "#F7F6F2",
+        "secondary": "#B5B5AD",
+        "divider": "#2C2C2C",
+        "selection": "#2B2814"
       },
-      "ink-muted": {
-        "role": "neutral",
-        "displayName": "Warm Stone",
-        "canonical": "#666156",
-        "tonalRamp": [
-          "#24221E",
-          "#3B3832",
-          "#514D44",
-          "#666156",
-          "#837D71",
-          "#A39D91",
-          "#C6C1B7",
-          "#E9E6DF"
-        ]
-      },
-      "accent": {
-        "role": "primary",
-        "displayName": "Prussian Blue",
-        "canonical": "#1C4E80",
-        "tonalRamp": [
-          "#0D243C",
-          "#163E68",
-          "#1C4E80",
-          "#2C69A4",
-          "#4A86C0",
-          "#78A8D6",
-          "#B4D0EA",
-          "#EAF1F8"
-        ]
-      },
-      "live": {
-        "role": "secondary",
-        "displayName": "Vermilion Live",
-        "canonical": "#C9422C",
-        "tonalRamp": [
-          "#4A150D",
-          "#7A2517",
-          "#B03622",
-          "#C9422C",
-          "#DA6552",
-          "#E68F81",
-          "#F2C0B8",
-          "#FCECE9"
-        ]
-      },
-      "success": {
-        "role": "tertiary",
-        "displayName": "Forest Sage",
-        "canonical": "#2C6B4F",
-        "tonalRamp": [
-          "#10291E",
-          "#1C4734",
-          "#2C6B4F",
-          "#3E8867",
-          "#5FA485",
-          "#8BC0A8",
-          "#BFE0D1",
-          "#E8F3ED"
-        ]
-      },
-      "danger": {
-        "role": "tertiary",
-        "displayName": "Crimson Danger",
-        "canonical": "#B54231",
-        "tonalRamp": [
-          "#441710",
-          "#6F271C",
-          "#943527",
-          "#B54231",
-          "#CA6556",
-          "#DC9186",
-          "#ECC1BA",
-          "#FBECE9"
-        ]
+      "state": {
+        "listening": "#FFEA58",
+        "processing": "#B9A7FF",
+        "success": "#49C98B",
+        "error": "#F46B65"
       }
-    },
-    "typographyMeta": {
-      "display": {
-        "displayName": "Display",
-        "purpose": "Greeting masthead and top-level section titles (Source Serif 4)."
-      },
-      "headline": {
-        "displayName": "Headline",
-        "purpose": "Wordmark and compact sub-section headers (Source Serif 4)."
-      },
-      "body": {
-        "displayName": "Body",
-        "purpose": "UI prose, notes editor, and empty states (Manrope)."
-      },
-      "body-emphasis": {
-        "displayName": "Body Emphasis",
-        "purpose": "Transcript lines and primary list item titles (Manrope Medium)."
-      },
-      "label": {
-        "displayName": "Label",
-        "purpose": "Navigation rail items, buttons, and toggle labels (Manrope Medium)."
-      },
-      "mono": {
-        "displayName": "Mono",
-        "purpose": "Tabular timestamps, metrics, keycaps, and engine badges (JetBrains Mono)."
-      }
-    },
-    "shadows": [
-      {
-        "name": "overlay-idle",
-        "value": "0 2px 6px rgba(22, 22, 20, 0.125)",
-        "purpose": "Subtle lift under the idle 76x14 floating whisper bar."
-      },
-      {
-        "name": "overlay-active",
-        "value": "0 4px 16px rgba(22, 22, 20, 0.20)",
-        "purpose": "Elevation for the expanded active/listening overlay pill."
-      }
-    ],
-    "motion": [
-      {
-        "name": "pill-morph",
-        "value": "150ms ease-out",
-        "purpose": "Overlay pill width, height, position, and background transitions."
-      },
-      {
-        "name": "toggle-slide",
-        "value": "140ms ease-out",
-        "purpose": "VellumToggle thumb translation."
-      }
-    ],
-    "breakpoints": [
-      {
-        "name": "hub-min",
-        "value": "820x560"
-      },
-      {
-        "name": "hub-default",
-        "value": "960x640"
-      },
-      {
-        "name": "overlay-host",
-        "value": "248x48"
-      }
-    ]
-  },
-  "components": [
-    {
-      "name": "Primary Action Button",
-      "kind": "button",
-      "refersTo": "action-btn-primary",
-      "description": "Primary Prussian-blue CTA used for Dictate and Save actions.",
-      "html": "<button class=\"ds-btn-primary\">Dictate</button>",
-      "css": ".ds-btn-primary { height: 32px; padding: 0 14px; border: none; border-radius: 7px; background: #1C4E80; color: #FAF8F3; font-family: 'Manrope', sans-serif; font-size: 12px; font-weight: 500; cursor: pointer; } .ds-btn-primary:hover { background: #163E68; } .ds-btn-primary:focus-visible { outline: 2px solid #1C4E80; outline-offset: 2px; }"
-    },
-    {
-      "name": "Live Stop Button",
-      "kind": "button",
-      "refersTo": "action-btn-live",
-      "description": "Vermilion active recording button.",
-      "html": "<button class=\"ds-btn-live\">Stop</button>",
-      "css": ".ds-btn-live { height: 32px; padding: 0 14px; border: none; border-radius: 7px; background: #C9422C; color: #FAF8F3; font-family: 'Manrope', sans-serif; font-size: 12px; font-weight: 500; cursor: pointer; } .ds-btn-live:hover { background: #B03622; }"
-    },
-    {
-      "name": "Quiet Destructive Button",
-      "kind": "button",
-      "refersTo": "destructive-btn",
-      "description": "Borderless crimson text button revealing a soft wash on hover.",
-      "html": "<button class=\"ds-btn-danger\">Delete</button>",
-      "css": ".ds-btn-danger { height: 28px; padding: 0 10px; border: none; border-radius: 7px; background: transparent; color: #B54231; font-family: 'Manrope', sans-serif; font-size: 12px; font-weight: 500; cursor: pointer; } .ds-btn-danger:hover { background: #FBECE9; }"
-    },
-    {
-      "name": "Engine Status Chip",
-      "kind": "chip",
-      "refersTo": "engine-chip",
-      "description": "Single-source masthead chip displaying active ASR and LLM pairing.",
-      "html": "<button class=\"ds-engine-chip\"><span class=\"ds-engine-dot\"></span>parakeet · rules</button>",
-      "css": ".ds-engine-chip { display: inline-flex; align-items: center; gap: 6px; height: 26px; padding: 0 10px; border: 1px solid #DDD6C8; border-radius: 999px; background: #FFFFFF; color: #161614; font-family: 'JetBrains Mono', monospace; font-size: 11px; cursor: pointer; } .ds-engine-dot { width: 6px; height: 6px; border-radius: 999px; background: #1C4E80; } .ds-engine-chip:hover { border-color: #B9B1A0; }"
-    },
-    {
-      "name": "Sculpted Keycap",
-      "kind": "custom",
-      "refersTo": "keycap",
-      "description": "Tactile 3D keyboard shortcut chip with 2px bottom rim.",
-      "html": "<kbd class=\"ds-keycap\">Ctrl</kbd>",
-      "css": ".ds-keycap { display: inline-flex; align-items: center; height: 22px; padding: 0 6px; border: 1px solid #D5CEBF; border-bottom-width: 2px; border-radius: 5px; background: #FAF8F3; color: #161614; font-family: 'JetBrains Mono', monospace; font-size: 11px; }"
-    },
-    {
-      "name": "Vellum Search Input",
-      "kind": "input",
-      "refersTo": "vellum-input",
-      "description": "Hairline FTS5 search field shifting border to Prussian blue on focus.",
-      "html": "<input class=\"ds-input\" placeholder=\"Search transcripts…\" />",
-      "css": ".ds-input { height: 32px; padding: 0 10px; border: 1px solid #E3DDD1; border-radius: 7px; background: #FFFFFF; color: #161614; font-family: 'Manrope', sans-serif; font-size: 13px; } .ds-input::placeholder { color: #666156; } .ds-input:focus-visible { outline: none; border-color: #1C4E80; }"
-    },
-    {
-      "name": "Navigation Rail Item",
-      "kind": "nav",
-      "refersTo": "nav-rail-item",
-      "description": "Sidebar row with clean-room monochrome SVG icon.",
-      "html": "<button class=\"ds-nav-item ds-nav-active\">Home</button>",
-      "css": ".ds-nav-item { display: flex; align-items: center; gap: 8px; height: 32px; width: 100%; padding: 0 10px; border: none; border-radius: 7px; background: transparent; color: #4A463E; font-family: 'Manrope', sans-serif; font-size: 12.5px; cursor: pointer; } .ds-nav-item:hover { background: #F3EFE6; } .ds-nav-active { background: #E7E1D4; color: #161614; font-weight: 500; }"
-    },
-    {
-      "name": "AcousticMark",
-      "kind": "custom",
-      "refersTo": "overlay-pill-idle",
-      "description": "Compact 24x24 carbon-ink logo mark with vermilion peak acoustic bar.",
-      "html": "<svg class=\"ds-mark\" width=\"24\" height=\"24\" viewBox=\"0 0 24 24\" fill=\"none\"><rect width=\"24\" height=\"24\" rx=\"6\" fill=\"#161614\"/><rect x=\"5\" y=\"10\" width=\"2.5\" height=\"4\" rx=\"1.25\" fill=\"#FAF8F3\"/><rect x=\"9\" y=\"7\" width=\"2.5\" height=\"10\" rx=\"1.25\" fill=\"#FAF8F3\"/><rect x=\"13\" y=\"5\" width=\"2.5\" height=\"14\" rx=\"1.25\" fill=\"#C9422C\"/><rect x=\"17\" y=\"9\" width=\"2.5\" height=\"6\" rx=\"1.25\" fill=\"#FAF8F3\"/></svg>",
-      "css": ".ds-mark { display: inline-block; flex-shrink: 0; }"
     }
-  ],
-  "narrative": {
-    "northStar": "Vellum Press",
-    "overview": "Agam is a calm, daylight editorial voice studio crafted for daytime desktop dictation (seed:67ba7b88b2f67445). Instead of dark-navy neon-cyan AI dashboards or boxed card clutter, the workspace sits on warm vellum paper with a butter-ivory navigation rail, razor-thin 1px hairline seams, and tabular acoustic precision.\n\nEvery view keeps chrome to a minimum so the user's own spoken words take center stage. The Hub window pairs a quiet, light-mode Windows DWM title bar (#FAF8F3) with a compact 960×640 shell whose Home screen merges daily telemetry, shortcut affordances, and the live FTS5 transcript feed into one calm sheet. When the user dictates into another app, a non-focus-stealing carbon-ink overlay pill sits bottom-center as a subtle whisper bar (76×14) and morphs smoothly into a live acoustic waveform strip (192×34 or 240×34 with partial captions).",
-    "keyCharacteristics": [
-      "Light-mode-only warm paper palette (#FAF8F3 canvas, #F2EEE5 sidebar, #FFFFFF inputs and hairline chips) with matching Win32 DWM light title bar.",
-      "Single-source engine status pill in the top-right masthead rather than duplicated telemetry badges.",
-      "Three bundled SIL OFL-1.1 static TrueType families: Source Serif 4, Manrope, and JetBrains Mono.",
-      "1px hairline dividers (#E3DDD1 / #EDE8DE) and zero heavy drop shadows inside the Hub window.",
-      "Non-activating, topmost, tool-window overlay pill (WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW, clearing WS_EX_APPWINDOW) floating 14px above the bottom work-area edge."
-    ],
-    "rules": [
-      {
-        "name": "The One-Source Engine Rule",
-        "body": "Show the active ASR and LLM pairing in a single masthead pill (parakeet · rules); do not scatter redundant engine badges across cards or footers.",
-        "section": "colors"
-      },
-      {
-        "name": "The Quiet Destructive Rule",
-        "body": "Render delete actions as plain #B54231 text at rest and reveal the #FBECE9 wash only on hover—never put loud red boxes on calm list rows.",
-        "section": "colors"
-      },
-      {
-        "name": "The Paper-Flat Hub Rule",
-        "body": "Never add drop shadows to Hub cards, rows, or toolbars; keep elevation strictly for the floating bottom-center overlay pill and the 2px bottom keycap rim.",
-        "section": "elevation"
-      }
-    ],
-    "dos": [
-      "Do keep HubWindow strictly light-mode vellum (#FAF8F3 canvas, #F2EEE5 sidebar) and call overlay_pos::style_hub_window(\"Agam\") so the Windows DWM caption matches #FAF8F3.",
-      "Do maintain #666156 (or darker) for muted labels on #FAF8F3 so 11px–12px copy meets WCAG AA contrast (~5.7:1).",
-      "Do use JetBrains Mono for all timestamps, numeric telemetry, keycaps, and compact engine identifiers so columns align cleanly.",
-      "Do keep the overlay pill non-activating (WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW, clearing WS_EX_APPWINDOW) and bottom-centered 14px above the OS work area.",
-      "Do pass bare rounded numbers into unit-labeled stat slots (e.g., 0 beside avg WPM, never 0 WPM avg WPM)."
-    ],
-    "donts": [
-      "Don't introduce dark-navy backgrounds, neon cyan glows, or heavy drop shadows inside HubWindow.",
-      "Don't wrap every transcript row or setting group in nested bordered cards; use 1px #EDE8DE hairlines instead.",
-      "Don't add eyebrow/kicker labels above SectionHeader titles or duplicate engine status chips outside the masthead.",
-      "Don't replace bundled .ttf fonts or clean-room SVGs with unbundled system/icon-font glyphs that could render as missing tofu boxes."
-    ]
-  },
-  "designMdFingerprint": {
-    "algorithm": "sha256",
-    "normalization": "lf-v1",
-    "digest": "3bd610a072a31d98ae9022d2a4c018c3fe2105a0ae577e5b78faa81dd72b0b52"
   }
 }
