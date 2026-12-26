@@ -5,7 +5,8 @@ pub mod pipeline;
 pub use actor::{AgamEngine, spawn_engine_actor};
 pub use builder::{
     EngineBuilder, EngineDescriptor, EngineOptions, UnavailableSpeechEngine, available_asr_engines,
-    available_llm_engines, default_asr_registry, default_llm_registry, spawn_engine,
+    available_llm_engines, default_asr_registry, default_asr_registry_with_models_dir,
+    default_llm_registry, spawn_engine,
 };
 
 use agam_core::{AgamEvent, Config, DictationMode, DictationState, Result};
@@ -36,6 +37,7 @@ pub enum EngineCommand {
     },
     StopMeeting,
     GetStatus(oneshot::Sender<EngineStatus>),
+    RefreshModels,
     RerunHistory {
         id: String,
         asr_id: Option<String>,
@@ -52,6 +54,7 @@ pub struct EngineStatus {
     pub active_asr: String,
     pub active_llm: String,
     pub recording_meeting: bool,
+    pub asr_available: bool,
 }
 
 /// Cloneable handle used by frontends to send commands and subscribe to engine events.

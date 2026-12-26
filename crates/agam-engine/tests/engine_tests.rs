@@ -1152,3 +1152,329 @@ async fn test_16_cancel_mid_transcribe_aborts_without_inserting() {
 
     shutdown(handle, task).await;
 }
+
+struct CountingMicCapture {
+    starts: Arc<AtomicUsize>,
+}
+
+impl AudioCapture for CountingMicCapture {
+    fn list_input_devices(&self) -> Result<Vec<AudioDeviceInfo>> {
+        Ok(Vec::new())
+    }
+
+    fn start(
+        &self,
+        _device_id: Option<&str>,
+        sr: u32,
+        _pre_roll_ms: u32,
+        _frame_tx: mpsc::Sender<AudioFrame>,
+    ) -> Result<Box<dyn AudioCaptureStream>> {
+        self.starts.fetch_add(1, Ordering::AcqRel);
+        Ok(Box::new(MockCaptureStream {
+            sample_rate: sr,
+            samples: vec![0.1; 320],
+        }))
+    }
+}
+
+#[tokio::test]
+async fn test_17_dictation_blocked_when_asr_unavailable() {
+    let plat = editable_platform("Editor", None);
+    let store = Store::open_in_memory().await.unwrap();
+    let unavailable = Arc::new(agam_engine::UnavailableSpeechEngine::new(
+        "whisper-base",
+        "not installed",
+    ));
+    let asr_reg = Arc::new(BackendRegistry::new(unavailable));
+    let mic_starts = Arc::new(AtomicUsize::new(0));
+    let audio = Arc::new(CountingMicCapture {
+        starts: Arc::clone(&mic_starts),
+    });
+
+    let cfg = Config::default();
+    let (handle, task) = EngineBuilder::new(cfg, plat.clone(), store.clone())
+        .asr_registry(asr_reg)
+        .audio_capture(audio)
+        .spawn();
+
+    let status = handle.status().await.unwrap();
+    assert!(!status.asr_available);
+
+    let mut rx = handle.subscribe();
+    handle
+        .send(EngineCommand::StartCapture {
+            mode: DictationMode::Dictation,
+        })
+        .await
+        .unwrap();
+    let events = collect_until(&mut rx, |e| {
+        matches!(
+            e,
+            AgamEvent::Error { stage, .. } if stage == "asr_unavailable"
+        )
+    })
+    .await;
+
+    assert!(events.iter().any(|e| matches!(
+        e,
+        AgamEvent::Error { stage, .. } if stage == "asr_unavailable"
+    )));
+    assert_eq!(
+        mic_starts.load(Ordering::Acquire),
+        0,
+        "mic must not open when ASR unavailable"
+    );
+    assert!(plat.inserter.take_inserted().is_empty());
+    assert_eq!(store.count_history(true).await.unwrap(), 0);
+
+    shutdown(handle, task).await;
+}
+
+#[tokio::test]
+async fn test_18_legacy_sherpa_parakeet_auto_falls_back_to_installed_engine() {
+    let plat = editable_platform("Editor", None);
+    let store = Store::open_in_memory().await.unwrap();
+    let legacy = Arc::new(agam_engine::UnavailableSpeechEngine::new(
+        "sherpa-parakeet",
+        "not compiled",
+    ));
+    let installed = Arc::new(MockSpeechEngine::new("whisper-base", "ready"));
+    let asr_reg = Arc::new(BackendRegistry::new(legacy));
+    asr_reg.register(installed);
+
+    let mut cfg = Config::default();
+    cfg.asr.default = "sherpa-parakeet".into();
+
+    let (handle, task) = EngineBuilder::new(cfg, plat, store)
+        .asr_registry(asr_reg)
+        .spawn();
+
+    let status = handle.status().await.unwrap();
+    assert!(status.asr_available);
+    assert_eq!(status.active_asr, "whisper-base");
+
+    shutdown(handle, task).await;
+}
+
+#[tokio::test]
+async fn test_19_cancel_during_refine_produces_zero_delayed_insertions() {
+    let plat = editable_platform("Editor", None);
+    let store = Store::open_in_memory().await.unwrap();
+    let asr_reg = Arc::new(BackendRegistry::new(Arc::new(MockSpeechEngine::new(
+        "mock-asr",
+        "should never paste",
+    ))));
+    let slow_llm = Arc::new(
+        FakeRefiner::new("slow-llm")
+            .with_delay_ms(3_000)
+            .with_refine("late refined output"),
+    );
+    let llm_reg = Arc::new(RefinerRegistry::new(slow_llm as Arc<dyn Refiner>));
+
+    let mut cfg = Config::default();
+    cfg.asr.default = "mock-asr".into();
+    cfg.llm.default = "slow-llm".into();
+    cfg.llm.timeout_ms = 5_000;
+
+    let (handle, task) = EngineBuilder::new(cfg, plat.clone(), store.clone())
+        .asr_registry(asr_reg)
+        .llm_registry(llm_reg)
+        .audio_capture(Arc::new(MockAudioCapture::with_samples(vec![0.1; 800])))
+        .spawn();
+
+    let mut rx = handle.subscribe();
+    handle
+        .send(EngineCommand::StartCapture {
+            mode: DictationMode::Dictation,
+        })
+        .await
+        .unwrap();
+    wait_for_state(&mut rx, DictationState::Recording).await;
+    handle.send(EngineCommand::StopCapture).await.unwrap();
+    wait_for_state(&mut rx, DictationState::Refining).await;
+
+    let started = std::time::Instant::now();
+    handle.send(EngineCommand::Cancel).await.unwrap();
+    let events = wait_for_state(&mut rx, DictationState::Idle).await;
+    assert!(started.elapsed() < Duration::from_secs(1));
+    assert!(events.iter().any(|e| matches!(
+        e,
+        AgamEvent::StateChanged {
+            state: DictationState::Cancelled,
+            ..
+        }
+    )));
+    assert!(plat.inserter.take_inserted().is_empty());
+    assert_eq!(store.count_history(true).await.unwrap(), 0);
+
+    shutdown(handle, task).await;
+}
+
+#[tokio::test]
+async fn test_20_focus_change_prevents_paste_across_polish_command_and_undo_polish() {
+    // Polish focus guard
+    {
+        let plat = editable_platform("Outlook", Some("rough draft"));
+        let store = Store::open_in_memory().await.unwrap();
+        let asr = Arc::new(SlowSpeechEngine {
+            id: BackendId::from("slow-asr"),
+            delay: Duration::from_millis(60),
+        });
+        let asr_reg = Arc::new(BackendRegistry::new(asr));
+        let llm = Arc::new(FakeRefiner::new("mock-llm").with_polish("Polished draft."));
+        let llm_reg = Arc::new(RefinerRegistry::new(llm as Arc<dyn Refiner>));
+
+        let mut cfg = Config::default();
+        cfg.asr.default = "slow-asr".into();
+        cfg.llm.default = "mock-llm".into();
+
+        let (handle, task) = EngineBuilder::new(cfg, plat.clone(), store)
+            .asr_registry(asr_reg)
+            .llm_registry(llm_reg)
+            .audio_capture(Arc::new(MockAudioCapture::with_samples(vec![0.1; 800])))
+            .spawn();
+
+        let mut rx = handle.subscribe();
+        handle
+            .send(EngineCommand::StartCapture {
+                mode: DictationMode::Polish,
+            })
+            .await
+            .unwrap();
+        wait_for_state(&mut rx, DictationState::Recording).await;
+        handle.send(EngineCommand::StopCapture).await.unwrap();
+        wait_for_state(&mut rx, DictationState::Transcribing).await;
+        plat.context.set_context(AppContext {
+            app_name: "Terminal".into(),
+            category: AppCategory::Terminal,
+            ..Default::default()
+        });
+
+        let events = wait_for_state(&mut rx, DictationState::Idle).await;
+        assert!(events.iter().any(|e| matches!(
+            e,
+            AgamEvent::Inserted {
+                outcome: PasteOutcome::ClipboardOnly { .. }
+            }
+        )));
+        assert_eq!(
+            plat.inserter.take_inserted(),
+            vec![("Polished draft.".into(), InsertStrategy::ClipboardOnly)]
+        );
+        shutdown(handle, task).await;
+    }
+
+    // Command focus guard
+    {
+        let plat = editable_platform("Mail", None);
+        let store = Store::open_in_memory().await.unwrap();
+        let asr = Arc::new(SlowSpeechEngine {
+            id: BackendId::from("slow-asr"),
+            delay: Duration::from_millis(60),
+        });
+        let asr_reg = Arc::new(BackendRegistry::new(asr));
+        let llm = Arc::new(FakeRefiner::new("cmd-llm").with_polish("Generated command text."));
+        let llm_reg = Arc::new(RefinerRegistry::new(llm as Arc<dyn Refiner>));
+
+        let mut cfg = Config::default();
+        cfg.asr.default = "slow-asr".into();
+        cfg.llm.default = "cmd-llm".into();
+
+        let (handle, task) = EngineBuilder::new(cfg, plat.clone(), store)
+            .asr_registry(asr_reg)
+            .llm_registry(llm_reg)
+            .audio_capture(Arc::new(MockAudioCapture::with_samples(vec![0.1; 800])))
+            .spawn();
+
+        let mut rx = handle.subscribe();
+        handle
+            .send(EngineCommand::StartCapture {
+                mode: DictationMode::Command,
+            })
+            .await
+            .unwrap();
+        wait_for_state(&mut rx, DictationState::Recording).await;
+        handle.send(EngineCommand::StopCapture).await.unwrap();
+        wait_for_state(&mut rx, DictationState::Transcribing).await;
+        plat.context.set_context(AppContext {
+            app_name: "Slack".into(),
+            category: AppCategory::Chat,
+            ..Default::default()
+        });
+
+        let events = wait_for_state(&mut rx, DictationState::Idle).await;
+        assert!(events.iter().any(|e| matches!(
+            e,
+            AgamEvent::Inserted {
+                outcome: PasteOutcome::ClipboardOnly { .. }
+            }
+        )));
+        assert_eq!(
+            plat.inserter.take_inserted(),
+            vec![(
+                "Generated command text.".into(),
+                InsertStrategy::ClipboardOnly
+            )]
+        );
+        shutdown(handle, task).await;
+    }
+
+    // UndoPolish focus guard
+    {
+        let plat = editable_platform("Outlook", Some("original text"));
+        let store = Store::open_in_memory().await.unwrap();
+        let asr_reg = Arc::new(BackendRegistry::new(Arc::new(MockSpeechEngine::new(
+            "mock-asr",
+            "tighten it",
+        ))));
+        let llm = Arc::new(FakeRefiner::new("mock-llm").with_polish("Tightened."));
+        let llm_reg = Arc::new(RefinerRegistry::new(llm as Arc<dyn Refiner>));
+
+        let mut cfg = Config::default();
+        cfg.asr.default = "mock-asr".into();
+        cfg.llm.default = "mock-llm".into();
+
+        let (handle, task) = EngineBuilder::new(cfg, plat.clone(), store.clone())
+            .asr_registry(asr_reg)
+            .llm_registry(llm_reg)
+            .audio_capture(Arc::new(MockAudioCapture::with_samples(vec![0.1; 800])))
+            .spawn();
+
+        let mut rx = handle.subscribe();
+        handle
+            .send(EngineCommand::StartCapture {
+                mode: DictationMode::Polish,
+            })
+            .await
+            .unwrap();
+        wait_for_state(&mut rx, DictationState::Recording).await;
+        handle.send(EngineCommand::StopCapture).await.unwrap();
+        wait_for_state(&mut rx, DictationState::Idle).await;
+        let _ = plat.inserter.take_inserted();
+
+        // Switch focus to a different app before invoking UndoPolish.
+        plat.context.set_context(AppContext {
+            app_name: "Browser".into(),
+            category: AppCategory::Browser,
+            ..Default::default()
+        });
+        handle.send(EngineCommand::UndoPolish).await.unwrap();
+        let events = collect_until(&mut rx, |e| matches!(e, AgamEvent::Inserted { .. })).await;
+        assert!(events.iter().any(|e| matches!(
+            e,
+            AgamEvent::Inserted {
+                outcome: PasteOutcome::ClipboardOnly { .. }
+            }
+        )));
+        assert_eq!(
+            plat.inserter.take_inserted(),
+            vec![("original text".into(), InsertStrategy::ClipboardOnly)]
+        );
+        let recent = store.list_recent_polish(1).await.unwrap();
+        assert!(
+            !recent[0].undone,
+            "should not mark undone when focus shifted to ClipboardOnly"
+        );
+        shutdown(handle, task).await;
+    }
+}

@@ -3,7 +3,7 @@
 ;   makensis /DVERSION=0.1.0 /DSTAGE_DIR=target\release-stage\0.1.0 /DOUT_FILE=target\release-dist\0.1.0\Agam-0.1.0-win64-setup.exe packaging\windows\agam.nsi
 
 !ifndef VERSION
-  !define VERSION "1.0.0"
+  !define VERSION "1.0.1"
 !endif
 !ifndef STAGE_DIR
   !error "STAGE_DIR must be defined"
@@ -50,7 +50,23 @@ BrandingText "${APP_NAME} ${VERSION} — Local-first voice dictation"
 Section "Agam Desktop & CLI" SecMain
   SectionIn RO
 
-  ; Gracefully close running instance on upgrade
+  ; Gracefully ask any running Agam instance to exit explicitly via its hidden
+  ; top-level lifecycle window (WM_CLOSE on AgamLifecycleWindow bypasses hide-to-tray).
+  FindWindow $0 "AgamLifecycleWindow" ""
+  StrCmp $0 0 agam_exited
+  SendMessage $0 0x0010 0 0 /TIMEOUT=1000
+  StrCpy $1 0
+  wait_agam_exit:
+    Sleep 250
+    IntOp $1 $1 + 1
+    FindWindow $0 "AgamLifecycleWindow" ""
+    StrCmp $0 0 agam_exited
+    IntCmp $1 20 agam_force_kill wait_agam_exit agam_force_kill
+  agam_force_kill:
+    ExecWait 'taskkill /IM "${APP_EXE}" /F'
+    Sleep 500
+  agam_exited:
+
   SetOutPath "$INSTDIR"
 
   ; Explicit allowlist of shipped artifacts (never glob arbitrary dirs)
@@ -62,7 +78,8 @@ Section "Agam Desktop & CLI" SecMain
   File "${STAGE_DIR}\THIRD_PARTY_NOTICES.md"
   File "${STAGE_DIR}\PRIVACY.md"
 
-  ; Start Menu & Desktop shortcuts
+  ; Start Menu & Desktop shortcuts (SetOutPath sets "Start in" working dir to $INSTDIR)
+  SetOutPath "$INSTDIR"
   CreateDirectory "$SMPROGRAMS\${APP_NAME}"
   CreateShortCut "$SMPROGRAMS\${APP_NAME}\${APP_NAME}.lnk" "$INSTDIR\${APP_EXE}" "" "$INSTDIR\agam.ico" 0
   CreateShortCut "$SMPROGRAMS\${APP_NAME}\Uninstall ${APP_NAME}.lnk" "$INSTDIR\uninstall.exe" "" "$INSTDIR\agam.ico" 0

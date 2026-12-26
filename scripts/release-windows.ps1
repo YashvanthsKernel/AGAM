@@ -29,15 +29,17 @@ try {
     # 2. Locate makensis.exe
     if (-not $MakensisPath) {
         $candidates = @(
-            (Get-Command makensis -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Source -ErrorAction SilentlyContinue),
-            (Join-Path $env:LOCALAPPDATA "Programs\NSIS\makensis.exe"),
-            "C:\Program Files (x86)\NSIS\makensis.exe",
-            "C:\Program Files\NSIS\makensis.exe"
-        ) | Where-Object { $_ -and (Test-Path $_) }
+            @(
+                (Get-Command makensis -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Source -ErrorAction SilentlyContinue),
+                (Join-Path $env:LOCALAPPDATA "Programs\NSIS\makensis.exe"),
+                "C:\Program Files (x86)\NSIS\makensis.exe",
+                "C:\Program Files\NSIS\makensis.exe"
+            ) | Where-Object { $_ -and (Test-Path $_) }
+        )
         if ($candidates.Count -eq 0) {
             throw "makensis.exe not found. Install NSIS or pass -MakensisPath."
         }
-        $MakensisPath = $candidates[0]
+        $MakensisPath = [string]$candidates[0]
     }
     $nsisVersion = (& $MakensisPath /VERSION).Trim()
 
@@ -47,8 +49,19 @@ try {
     $dirtyLines = git status --porcelain
     $isDirty = ($null -ne $dirtyLines -and @($dirtyLines).Count -gt 0)
 
-    # 4. Build release binaries with path redaction
+    # 4. Build release binaries with path redaction & optional native tool auto-discovery
     if (-not $SkipBuild) {
+        $prevPath = $env:PATH
+        $prevLibclang = $env:LIBCLANG_PATH
+        $prevCmake = $env:CMAKE
+        if (-not (Get-Command cmake -ErrorAction SilentlyContinue) -and (Test-Path "C:\Program Files\CMake\bin\cmake.exe")) {
+            $env:PATH = "C:\Program Files\CMake\bin;$env:PATH"
+            if (-not $env:CMAKE) { $env:CMAKE = "C:\Program Files\CMake\bin\cmake.exe" }
+        }
+        if (-not $env:LIBCLANG_PATH -and (Test-Path "C:\Program Files\LLVM\bin\libclang.dll")) {
+            $env:LIBCLANG_PATH = "C:\Program Files\LLVM\bin"
+        }
+
         $cargoHome = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $env:USERPROFILE ".cargo" }
         $rustupHome = if ($env:RUSTUP_HOME) { $env:RUSTUP_HOME } else { Join-Path $env:USERPROFILE ".rustup" }
         $remapFlags = @(
@@ -67,6 +80,9 @@ try {
             }
         } finally {
             $env:RUSTFLAGS = $prevRustFlags
+            $env:PATH = $prevPath
+            $env:LIBCLANG_PATH = $prevLibclang
+            $env:CMAKE = $prevCmake
         }
     }
 

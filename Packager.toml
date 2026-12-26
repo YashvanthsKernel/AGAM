@@ -4,7 +4,7 @@
 
 name = "agam"
 product-name = "Agam"
-version = "1.0.0"
+version = "1.0.1"
 identifier = "app.agam.desktop"
 publisher = "Agam Contributors"
 category = "Productivity"

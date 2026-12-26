@@ -13,6 +13,8 @@ export component OnboardingView inherits Rectangle {
     in property <string> perm-accessibility: "Unknown";
     in property <string> perm-screen-audio: "Unknown";
     in property <float> mic-level: 0.0;
+    in property <bool> mic-testing: false;
+    in property <string> mic-status: "Speak normally for a second to confirm your input meter responds.";
     in property <bool> step1-done: false;
     in property <bool> step2-done: false;
     in property <bool> step3-done: false;
@@ -149,16 +151,18 @@ export component OnboardingView inherits Rectangle {
                 }
 
                 Text {
-                    text: "Speak normally for a second to confirm your input meter responds.";
+                    text: root.mic-status;
                     font-size: Theme.text-xs;
-                    color: Theme.ink-muted;
+                    color: Theme.ink-secondary;
+                    wrap: word-wrap;
                 }
             }
 
             VerticalLayout {
                 alignment: center;
                 ActionBtn {
-                    label: "Test Mic";
+                    label: root.mic-testing ? "Listening…" : "Test Mic";
+                    enabled: !root.mic-testing;
                     clicked => { root.test-mic(); }
                 }
             }

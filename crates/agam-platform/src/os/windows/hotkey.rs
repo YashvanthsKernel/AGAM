@@ -131,6 +131,33 @@ impl WindowsHotkeyService {
         self.shared.wake_ticker();
     }
 
+    /// Clear transient stuck modifier/hold/cancel state and cleanly rehook `WH_KEYBOARD_LL`
+    /// if the hook thread is currently running (e.g., after sleep/resume or session unlock).
+    pub fn reset_and_rearm(&self) -> Result<()> {
+        let has_bindings = {
+            let mut sm = match self.shared.machine.lock() {
+                Ok(g) => g,
+                Err(p) => p.into_inner(),
+            };
+            sm.reset_transient_state();
+            // Always re-arm if a hook thread is already active.
+            true
+        };
+        self.shared.wake_ticker();
+
+        let was_running = self
+            .hook_thread
+            .lock()
+            .map(|g| g.is_some())
+            .unwrap_or(false);
+        if was_running && has_bindings {
+            self.stop_hook_thread();
+            self.ensure_hook_running()?;
+            tracing::info!("Windows WH_KEYBOARD_LL hook reset and re-armed");
+        }
+        Ok(())
+    }
+
     fn ensure_hook_running(&self) -> Result<()> {
         let mut guard = self
             .hook_thread

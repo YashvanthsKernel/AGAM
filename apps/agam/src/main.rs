@@ -1,3 +1,5 @@
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
@@ -5,11 +7,11 @@ use std::time::Duration;
 use agam_core::{AppPaths, Config};
 use agam_engine::{
     EngineBuilder, EngineOptions, available_asr_engines, available_llm_engines,
-    default_asr_registry, default_llm_registry,
+    default_asr_registry_with_models_dir, default_llm_registry,
 };
 use agam_models::{ModelCatalog, ModelManager};
-use agam_platform::SingleInstanceGuard;
 use agam_platform::os::shared::SharedSingleInstanceGuard;
+use agam_platform::{LifecycleEvent, SingleInstanceGuard};
 use agam_store::Store;
 use agam_ui::{UiApp, UiConfig, UiContext, icons, sounds};
 use clap::Parser;
@@ -31,14 +33,36 @@ struct Cli {
     #[arg(long)]
     tray_only: bool,
 
+    /// Override root directory for isolated config, data, models, logs, and cache.
+    #[arg(long)]
+    data_dir: Option<PathBuf>,
+
     /// Override path to config.toml.
     #[arg(long)]
     config: Option<PathBuf>,
 }
 
+fn wants_console_output() -> bool {
+    std::env::args_os().skip(1).any(|arg| {
+        matches!(
+            arg.to_str(),
+            Some("--headless-smoke" | "-h" | "--help" | "-V" | "--version")
+        )
+    })
+}
+
 fn main() -> anyhow::Result<()> {
+    // Attach to parent console only for explicit CLI invocations so GUI launches spawn zero terminal.
+    let cli_console = wants_console_output();
+    if cli_console {
+        let _ = agam_platform::attach_parent_console();
+    }
+
     let cli = Cli::parse();
-    let paths = AppPaths::discover()?;
+    let paths = match &cli.data_dir {
+        Some(root) => AppPaths::from_data_dir(root),
+        None => AppPaths::discover()?,
+    };
     let config_path = cli
         .config
         .clone()
@@ -50,14 +74,27 @@ fn main() -> anyhow::Result<()> {
     }
 
     paths.ensure_dirs()?;
-    let _log_guard = agam_core::init_tracing(Some(&paths.logs_dir), "info")?;
+    let _log_guard = agam_core::init_tracing_with_options(Some(&paths.logs_dir), "info", false)?;
 
     // Single-instance check (keep guard alive for process lifetime).
     let _single_instance = SharedSingleInstanceGuard::acquire("app.agam.desktop")?;
     if !_single_instance.is_primary() {
-        info!("another Agam instance is already running; exiting");
+        if !cli.tray_only {
+            let signaled = agam_platform::signal_existing_instance_show_hub();
+            info!(
+                signaled,
+                "another Agam instance is already running; exiting"
+            );
+        } else {
+            info!("another Agam instance is already running (tray-only); exiting");
+        }
         return Ok(());
     }
+
+    // Hidden top-level broadcast & IPC listener window (NOT HWND_MESSAGE).
+    let mut lifecycle = agam_platform::start_lifecycle_listener()?;
+    let lifecycle_rx = lifecycle.subscribe();
+    let mut lifecycle_hotkey_rx = lifecycle.subscribe();
 
     let rt = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
@@ -70,7 +107,33 @@ fn main() -> anyhow::Result<()> {
         .map(Arc::new);
     let platform: Arc<dyn agam_platform::Platform> = Arc::from(agam_platform::create_platform()?);
 
-    let asr_registry = default_asr_registry(&config, Some(Arc::clone(&platform)));
+    // Re-arm Windows keyboard hook and clear stuck modifiers across sleep/resume and lock/unlock.
+    {
+        let plat_for_lifecycle = Arc::clone(&platform);
+        rt.spawn(async move {
+            loop {
+                match lifecycle_hotkey_rx.recv().await {
+                    Ok(
+                        LifecycleEvent::PowerSuspend
+                        | LifecycleEvent::PowerResume
+                        | LifecycleEvent::SessionLock
+                        | LifecycleEvent::SessionUnlock,
+                    ) => {
+                        plat_for_lifecycle.reset_hotkeys_and_rearm();
+                    }
+                    Ok(LifecycleEvent::ExplicitQuit)
+                    | Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+                    Ok(_) | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {}
+                }
+            }
+        });
+    }
+
+    let asr_registry = default_asr_registry_with_models_dir(
+        &config,
+        &paths.models_dir,
+        Some(Arc::clone(&platform)),
+    );
     let llm_registry = default_llm_registry(&config, Some(Arc::clone(&platform)));
     let engine_options = EngineOptions {
         meetings_dir: paths.data_dir.join("meetings"),
@@ -113,6 +176,7 @@ fn main() -> anyhow::Result<()> {
         model_manager,
         platform: Some(platform),
         runtime: rt.handle().clone(),
+        lifecycle_rx: Some(lifecycle_rx),
     })?;
 
     let ui_result = app.run();
@@ -129,12 +193,13 @@ fn main() -> anyhow::Result<()> {
         }
     });
 
+    lifecycle.stop();
     ui_result?;
     Ok(())
 }
 
 fn run_headless_smoke(paths: AppPaths, config: Config) -> anyhow::Result<()> {
-    let _log_guard = agam_core::init_tracing(None, "warn")?;
+    let _log_guard = agam_core::init_tracing_with_options(None, "warn", true)?;
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?;
@@ -146,7 +211,11 @@ fn run_headless_smoke(paths: AppPaths, config: Config) -> anyhow::Result<()> {
 
         let platform: Arc<dyn agam_platform::Platform> =
             Arc::from(agam_platform::create_platform()?);
-        let asr_registry = default_asr_registry(&config, Some(Arc::clone(&platform)));
+        let asr_registry = default_asr_registry_with_models_dir(
+            &config,
+            &paths.models_dir,
+            Some(Arc::clone(&platform)),
+        );
         let llm_registry = default_llm_registry(&config, Some(Arc::clone(&platform)));
         let engine_options = EngineOptions {
             meetings_dir: paths.data_dir.join("meetings"),
@@ -174,6 +243,7 @@ fn run_headless_smoke(paths: AppPaths, config: Config) -> anyhow::Result<()> {
         "engine_wired": true,
         "engine_active_asr": engine_status.active_asr,
         "engine_active_llm": engine_status.active_llm,
+        "asr_available": engine_status.asr_available,
         "asr_backends_available": available_asr_engines().len(),
         "llm_backends_available": available_llm_engines().len(),
         "config_asr_default": config.asr.default,

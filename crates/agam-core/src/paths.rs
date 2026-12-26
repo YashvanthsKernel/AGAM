@@ -28,6 +28,11 @@ impl AppPaths {
         Ok(Self::from_roots(config_dir, data_dir, cache_dir))
     }
 
+    /// Construct isolated paths rooted under a single `--data-dir` directory.
+    pub fn from_data_dir(root: &Path) -> Self {
+        Self::from_roots(root.join("config"), root.join("data"), root.join("cache"))
+    }
+
     /// Construct paths from explicit root directories (useful for tests and portable mode).
     pub fn from_roots(config_dir: PathBuf, data_dir: PathBuf, cache_dir: PathBuf) -> Self {
         let models_dir = data_dir.join("models");

@@ -336,6 +336,13 @@ impl HotkeyStateMachine {
         self.super_used_in_chord = false;
     }
 
+    /// Reset all transient pressed/pending/tap/cancel state while preserving registered bindings
+    /// and thresholds. Safe to call on power resume, session lock/unlock, or hook re-arm.
+    pub fn reset_transient_state(&mut self) {
+        self.reset_state();
+        self.cancel_swallow = false;
+    }
+
     /// Next instant at which a pending hold timer will fire, if any.
     pub fn next_deadline(&self) -> Option<Instant> {
         self.pending_mod.as_ref().and_then(|p| {
@@ -751,5 +758,30 @@ mod tests {
         let d2 = sm.on_key_down(KeyCode::Escape, t0 + Duration::from_millis(100));
         assert_eq!(d2.events, vec![HotkeyEvent::Pressed(HotkeyKind::Cancel)]);
         assert!(d2.swallow);
+    }
+
+    #[test]
+    fn reset_transient_state_clears_stuck_mods_and_cancel_preserving_bindings() {
+        let mut sm =
+            HotkeyStateMachine::new(Duration::from_millis(150), Duration::from_millis(350));
+        sm.set_bindings(&default_bindings()).unwrap();
+
+        let t0 = Instant::now();
+        sm.on_modifier_down(Modifiers::CTRL, t0);
+        sm.on_modifier_down(Modifiers::SUPER, t0 + Duration::from_millis(10));
+        sm.set_cancel_swallow(true);
+        assert!(sm.next_deadline().is_some());
+
+        sm.reset_transient_state();
+        assert!(sm.next_deadline().is_none());
+        assert!(!sm.is_cancel_swallow());
+        assert!(sm.tick(t0 + Duration::from_millis(500)).is_empty());
+
+        // Bindings remain intact after reset.
+        let t1 = t0 + Duration::from_secs(1);
+        sm.on_modifier_down(Modifiers::CTRL, t1);
+        sm.on_modifier_down(Modifiers::SUPER, t1 + Duration::from_millis(5));
+        let fired = sm.tick(t1 + Duration::from_millis(200));
+        assert_eq!(fired, vec![HotkeyEvent::Pressed(HotkeyKind::PushToTalk)]);
     }
 }

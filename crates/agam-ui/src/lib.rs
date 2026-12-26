@@ -9,15 +9,17 @@ pub mod tray;
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
+use agam_audio::{AudioCapture, CpalCapture};
 use agam_core::{
     AgamEvent, AppPaths, BackendKind, Config, DictationMode, DictationState, PasteOutcome, Result,
 };
 use agam_engine::{EngineCommand, EngineHandle};
 use agam_models::{ModelCatalog, ModelManager, ModelStatus};
-use agam_platform::Platform;
+use agam_platform::{LifecycleEvent, Platform};
 use agam_store::{
     DictionaryEntry, HistoryFilter, HistoryRecord, NoteRecord, Store, day_string_from_ms, now_ms,
 };
@@ -154,6 +156,7 @@ pub struct UiContext {
     pub catalog: ModelCatalog,
     pub model_manager: Option<Arc<ModelManager>>,
     pub platform: Option<Arc<dyn Platform>>,
+    pub lifecycle_rx: Option<tokio::sync::broadcast::Receiver<LifecycleEvent>>,
     pub runtime: tokio::runtime::Handle,
 }
 
@@ -164,6 +167,7 @@ pub struct UiApp {
     sounds: SoundPlayer,
     tray: Option<Rc<std::cell::RefCell<SystemTray>>>,
     state: Arc<Mutex<UiState>>,
+    quit_requested: Arc<AtomicBool>,
     ui_config: UiConfig,
     paths: AppPaths,
     engine: EngineHandle,
@@ -171,6 +175,7 @@ pub struct UiApp {
     catalog: ModelCatalog,
     model_manager: Option<Arc<ModelManager>>,
     platform: Option<Arc<dyn Platform>>,
+    lifecycle_rx: Option<tokio::sync::broadcast::Receiver<LifecycleEvent>>,
     runtime: tokio::runtime::Handle,
 }
 
@@ -208,6 +213,7 @@ impl UiApp {
             sounds,
             tray,
             state,
+            quit_requested: Arc::new(AtomicBool::new(false)),
             ui_config: ctx.ui_config,
             paths: ctx.paths,
             engine: ctx.engine,
@@ -215,6 +221,7 @@ impl UiApp {
             catalog: ctx.catalog,
             model_manager: ctx.model_manager,
             platform: ctx.platform,
+            lifecycle_rx: ctx.lifecycle_rx,
             runtime: ctx.runtime,
         };
 
@@ -339,6 +346,109 @@ impl UiApp {
                     let styled = overlay_pos::style_hub_window_themed("Agam", dark);
                     debug!(dark, styled, "updated hub title-bar theme");
                 }
+            });
+        }
+
+        // Close-to-tray: clicking X hides Hub unless an explicit quit was requested.
+        {
+            let quit_flag = Arc::clone(&self.quit_requested);
+            let hub_close = self.hub.as_weak();
+            self.hub.window().on_close_requested(move || {
+                if quit_flag.load(Ordering::Acquire) {
+                    slint::CloseRequestResponse::HideWindow
+                } else {
+                    if let Some(hub) = hub_close.upgrade() {
+                        let _ = hub.hide();
+                    }
+                    slint::CloseRequestResponse::KeepWindowShown
+                }
+            });
+        }
+
+        // Ctrl+Q explicit quit path (same as Tray -> Quit and LifecycleEvent::ExplicitQuit)
+        {
+            let quit_flag = Arc::clone(&self.quit_requested);
+            let engine = self.engine.clone();
+            let rt = self.runtime.clone();
+            self.hub.on_quit_requested(move || {
+                trigger_explicit_quit(&quit_flag, &engine, &rt);
+            });
+        }
+
+        // 1-click recommended model download ("whisper-base") from Home recovery banner
+        {
+            let catalog = self.catalog.clone();
+            let mgr = self.model_manager.clone();
+            let state = Arc::clone(&self.state);
+            let engine = self.engine.clone();
+            let hub_weak = self.hub.as_weak();
+            let rt = self.runtime.clone();
+            self.hub.on_download_recommended_model(move || {
+                let model_id = "whisper-base".to_string();
+                let Some(manager) = mgr.clone() else {
+                    if let Some(hub) = hub_weak.upgrade() {
+                        hub.set_asr_setup_message(SharedString::from("Model manager unavailable."));
+                    }
+                    return;
+                };
+                if let Some(hub) = hub_weak.upgrade() {
+                    hub.set_model_downloading(true);
+                    hub.set_model_download_progress(0.0);
+                    hub.set_asr_setup_message(SharedString::from("Downloading Whisper Base…"));
+                }
+                let catalog = catalog.clone();
+                let state = Arc::clone(&state);
+                let engine = engine.clone();
+                let hub_w = hub_weak.clone();
+                rt.spawn(async move {
+                    let (tx, mut rx) =
+                        tokio::sync::mpsc::channel::<agam_models::DownloadProgress>(16);
+                    let prog_hub = hub_w.clone();
+                    let progress_task = tokio::spawn(async move {
+                        while let Some(p) = rx.recv().await {
+                            let frac = p
+                                .total
+                                .filter(|&t| t > 0)
+                                .map(|t| (p.downloaded as f64 / t as f64).clamp(0.0, 1.0) as f32)
+                                .unwrap_or(0.0);
+                            let hb = prog_hub.clone();
+                            let _ = slint::invoke_from_event_loop(move || {
+                                if let Some(hub) = hb.upgrade() {
+                                    hub.set_model_download_progress(frac);
+                                }
+                            });
+                        }
+                    });
+                    let res = manager.download(&model_id, Some(tx), None).await;
+                    let _ = progress_task.await;
+                    refresh_models(&catalog, Some(&manager), &state, &hub_w).await;
+                    match res {
+                        Ok(_) => {
+                            let _ = engine.send(EngineCommand::RefreshModels).await;
+                            refresh_engine_readiness(&engine, &state, &hub_w).await;
+                            let hb = hub_w.clone();
+                            let _ = slint::invoke_from_event_loop(move || {
+                                if let Some(hub) = hb.upgrade() {
+                                    hub.set_model_downloading(false);
+                                    hub.set_model_download_progress(1.0);
+                                    hub.set_settings_feedback(SharedString::from(
+                                        "Whisper Base installed and ready.",
+                                    ));
+                                }
+                            });
+                        }
+                        Err(e) => {
+                            let msg = format!("Download failed: {e}");
+                            let hb = hub_w.clone();
+                            let _ = slint::invoke_from_event_loop(move || {
+                                if let Some(hub) = hb.upgrade() {
+                                    hub.set_model_downloading(false);
+                                    hub.set_asr_setup_message(SharedString::from(msg));
+                                }
+                            });
+                        }
+                    }
+                });
             });
         }
 
@@ -954,6 +1064,7 @@ impl UiApp {
             let catalog = self.catalog.clone();
             let mgr = self.model_manager.clone();
             let state = Arc::clone(&self.state);
+            let engine = self.engine.clone();
             let hub_weak = self.hub.as_weak();
             let rt = self.runtime.clone();
             self.hub.on_download_model(move |id| {
@@ -966,6 +1077,7 @@ impl UiApp {
                 let model_id = id.to_string();
                 let catalog = catalog.clone();
                 let state = Arc::clone(&state);
+                let engine = engine.clone();
                 let hub_w = hub_weak.clone();
                 rt.spawn(async move {
                     let (tx, mut rx) =
@@ -997,6 +1109,10 @@ impl UiApp {
                         st.model_progress.remove(&model_id);
                     }
                     refresh_models(&catalog, Some(&manager), &state, &hub_w).await;
+                    if res.is_ok() {
+                        let _ = engine.send(EngineCommand::RefreshModels).await;
+                        refresh_engine_readiness(&engine, &state, &hub_w).await;
+                    }
                     let msg = match res {
                         Ok(_) => format!("Downloaded and verified '{model_id}'."),
                         Err(e) => format!("Download failed: {e}"),
@@ -1121,16 +1237,104 @@ impl UiApp {
                 }
             });
         }
+        // Real non-blocking microphone probe (up to 5 s on a dedicated worker thread)
         {
             let state = Arc::clone(&self.state);
             let hub_weak = self.hub.as_weak();
             self.hub.on_test_mic(move || {
-                let mut st = state.lock().expect("state");
-                st.mic_tested = true;
+                let device_id = state.lock().expect("state").config.audio.device.clone();
                 if let Some(hub) = hub_weak.upgrade() {
-                    hub.set_step2_done(true);
-                    hub.set_mic_level(0.62);
+                    hub.set_mic_testing(true);
+                    hub.set_step2_done(false);
+                    hub.set_mic_level(0.0);
+                    hub.set_mic_status(SharedString::from("Listening for microphone input (5s)…"));
                 }
+                let state_bg = Arc::clone(&state);
+                let hub_bg = hub_weak.clone();
+                let _ = std::thread::Builder::new()
+                    .name("agam-mic-probe".into())
+                    .spawn(move || {
+                        let capture = CpalCapture::new();
+                        let (tx, mut rx) = tokio::sync::mpsc::channel(64);
+                        let mut stream = match capture.start(device_id.as_deref(), 16_000, 0, tx) {
+                            Ok(s) => s,
+                            Err(e) => {
+                                let msg = format!(
+                                    "Could not open microphone: {e}. Check device selection and Windows Privacy settings."
+                                );
+                                let _ = slint::invoke_from_event_loop(move || {
+                                    if let Some(hub) = hub_bg.upgrade() {
+                                        hub.set_mic_testing(false);
+                                        hub.set_mic_level(0.0);
+                                        hub.set_mic_status(SharedString::from(msg));
+                                    }
+                                });
+                                return;
+                            }
+                        };
+
+                        let start = Instant::now();
+                        let max_dur = Duration::from_secs(5);
+                        let mut last_ui = Instant::now() - Duration::from_millis(100);
+                        let mut frames_seen = 0u64;
+                        let mut peak_rms = 0.0f32;
+
+                        while start.elapsed() < max_dur {
+                            match rx.try_recv() {
+                                Ok(frame) => {
+                                    frames_seen += 1;
+                                    if frame.rms > peak_rms {
+                                        peak_rms = frame.rms;
+                                    }
+                                    let scaled = (frame.rms * 5.0).clamp(0.0, 1.0);
+                                    if last_ui.elapsed() >= Duration::from_millis(50) {
+                                        last_ui = Instant::now();
+                                        let hb = hub_bg.clone();
+                                        let _ = slint::invoke_from_event_loop(move || {
+                                            if let Some(hub) = hb.upgrade() {
+                                                hub.set_mic_level(scaled);
+                                            }
+                                        });
+                                    }
+                                    if peak_rms >= 0.025 && frames_seen >= 6 {
+                                        break;
+                                    }
+                                }
+                                Err(tokio::sync::mpsc::error::TryRecvError::Empty) => {
+                                    std::thread::sleep(Duration::from_millis(20));
+                                }
+                                Err(tokio::sync::mpsc::error::TryRecvError::Disconnected) => break,
+                            }
+                        }
+
+                        let _ = stream.stop();
+                        let passed = frames_seen > 0 && peak_rms >= 0.01;
+                        if passed {
+                            state_bg.lock().expect("state").mic_tested = true;
+                        }
+                        let msg = if passed {
+                            format!(
+                                "Microphone verified (peak signal {:.0}%).",
+                                (peak_rms * 500.0).clamp(0.0, 100.0)
+                            )
+                        } else if frames_seen == 0 {
+                            "No audio frames received from microphone. Check permissions or select another input device."
+                                .to_string()
+                        } else {
+                            "Microphone opened, but no voice signal was detected. Check mute switch or input volume."
+                                .to_string()
+                        };
+                        let _ = slint::invoke_from_event_loop(move || {
+                            if let Some(hub) = hub_bg.upgrade() {
+                                hub.set_mic_testing(false);
+                                hub.set_step2_done(passed);
+                                if !passed {
+                                    hub.set_mic_level(0.0);
+                                }
+                                hub.set_mic_status(SharedString::from(msg));
+                            }
+                        });
+                    });
             });
         }
     }
@@ -1138,14 +1342,102 @@ impl UiApp {
     /// Launch lazy startup hydration, event-driven tray dispatch, recording-only
     /// waveform animation timer, and run the Slint event loop (zero idle polling!).
     pub fn run(self) -> Result<()> {
-        // Hydrate ONLY Home stats + recent History on startup when Hub is opened.
+        // Hydrate engine readiness + Home stats/history on startup.
         // All secondary tabs hydrate lazily on first open.
+        {
+            let engine = self.engine.clone();
+            let state = Arc::clone(&self.state);
+            let hub_w = self.hub.as_weak();
+            self.runtime.spawn(async move {
+                refresh_engine_readiness(&engine, &state, &hub_w).await;
+            });
+        }
         if self.ui_config.open_hub_on_start {
             let store = self.store.clone();
             let hub_w = self.hub.as_weak();
             self.runtime.spawn(async move {
                 refresh_home(&store, &hub_w).await;
                 refresh_history(&store, &hub_w, None, false).await;
+            });
+        }
+
+        // Subscribe to Windows lifecycle events (ShowHub, ExplicitQuit, DisplayChanged, Power/Session)
+        if let Some(mut life_rx) = self.lifecycle_rx {
+            let quit_flag = Arc::clone(&self.quit_requested);
+            let engine_l = self.engine.clone();
+            let hub_l = self.hub.as_weak();
+            let overlay_l = self.overlay.as_weak();
+            let state_l = Arc::clone(&self.state);
+            let store_l = self.store.clone();
+            let rt_l = self.runtime.clone();
+
+            self.runtime.spawn(async move {
+                loop {
+                    match life_rx.recv().await {
+                        Ok(LifecycleEvent::ShowHub) => {
+                            let dark = state_l.lock().expect("state").dark_mode;
+                            let hb = hub_l.clone();
+                            let st_clone = store_l.clone();
+                            let rt_ref = rt_l.clone();
+                            let _ = slint::invoke_from_event_loop(move || {
+                                if let Some(hub) = hb.upgrade() {
+                                    let _ = hub.show();
+                                    let _ = overlay_pos::restore_and_focus_hub("Agam", dark);
+                                    let hb_r = hb.clone();
+                                    rt_ref.spawn(async move {
+                                        refresh_home(&st_clone, &hb_r).await;
+                                        refresh_history(&st_clone, &hb_r, None, false).await;
+                                    });
+                                }
+                            });
+                        }
+                        Ok(LifecycleEvent::ExplicitQuit) => {
+                            info!("explicit quit requested via lifecycle window");
+                            trigger_explicit_quit(&quit_flag, &engine_l, &rt_l);
+                            break;
+                        }
+                        Ok(LifecycleEvent::DisplayChanged) => {
+                            let ov_w = overlay_l.clone();
+                            let _ = slint::invoke_from_event_loop(move || {
+                                if let Some(ov) = ov_w.upgrade() {
+                                    let scale = ov.window().scale_factor();
+                                    let _ = overlay_pos::position_and_configure_overlay(
+                                        OVERLAY_TITLE,
+                                        OVERLAY_LOGICAL_W,
+                                        OVERLAY_LOGICAL_H,
+                                        scale,
+                                    );
+                                    ov.window().request_redraw();
+                                }
+                            });
+                        }
+                        Ok(LifecycleEvent::PowerSuspend | LifecycleEvent::SessionLock) => {
+                            {
+                                let mut st = state_l.lock().expect("state");
+                                st.is_active = false;
+                                st.is_recording = false;
+                                st.audio_level = 0.0;
+                            }
+                            let _ = slint::invoke_from_event_loop(trigger_main_thread_sync);
+                        }
+                        Ok(LifecycleEvent::PowerResume | LifecycleEvent::SessionUnlock) => {
+                            let ov_w = overlay_l.clone();
+                            let _ = slint::invoke_from_event_loop(move || {
+                                if let Some(ov) = ov_w.upgrade() {
+                                    let scale = ov.window().scale_factor();
+                                    let _ = overlay_pos::position_and_configure_overlay(
+                                        OVERLAY_TITLE,
+                                        OVERLAY_LOGICAL_W,
+                                        OVERLAY_LOGICAL_H,
+                                        scale,
+                                    );
+                                }
+                            });
+                        }
+                        Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                        Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+                    }
+                }
             });
         }
 
@@ -1180,6 +1472,7 @@ impl UiApp {
         let tray_ref = self.tray.clone();
         if let Some(t) = &tray_ref {
             let state_ev = Arc::clone(&self.state);
+            let quit_ev = Arc::clone(&self.quit_requested);
             let engine_ev = self.engine.clone();
             let hub_ev = self.hub.as_weak();
             let store_ev = self.store.clone();
@@ -1187,6 +1480,7 @@ impl UiApp {
 
             t.borrow().install_event_handler(move |action| {
                 let state_ev = Arc::clone(&state_ev);
+                let quit_ev = Arc::clone(&quit_ev);
                 let engine_ev = engine_ev.clone();
                 let hub_ev = hub_ev.clone();
                 let store_ev = store_ev.clone();
@@ -1245,11 +1539,7 @@ impl UiApp {
                     }
                     TrayAction::Quit => {
                         info!("quit requested from tray");
-                        let eng = engine_ev.clone();
-                        rt_ev.spawn(async move {
-                            let _ = eng.send(EngineCommand::Shutdown).await;
-                        });
-                        let _ = slint::quit_event_loop();
+                        trigger_explicit_quit(&quit_ev, &engine_ev, &rt_ev);
                     }
                 });
             });
@@ -1519,7 +1809,12 @@ fn handle_engine_event(
             sounds.play(SoundCue::Error);
             let ov_w = overlay_w.clone();
             let hb_w = hub_w.clone();
-            let text = format!("{stage}: {message}");
+            let text = if stage == "asr_unavailable" {
+                message.clone()
+            } else {
+                format!("{stage}: {message}")
+            };
+            let is_asr_unavail = stage == "asr_unavailable";
             let _ = slint::invoke_from_event_loop(move || {
                 if let Some(ov) = ov_w.upgrade() {
                     ov.set_pill_state(SharedString::from("error"));
@@ -1528,6 +1823,10 @@ fn handle_engine_event(
                 }
                 if let Some(hub) = hb_w.upgrade() {
                     hub.set_state_label(SharedString::from(&text));
+                    if is_asr_unavail {
+                        hub.set_asr_ready(false);
+                        hub.set_asr_setup_message(SharedString::from(&text));
+                    }
                 }
             });
         }
@@ -1909,4 +2208,52 @@ fn set_dict_feedback(hub_w: &Weak<HubWindow>, msg: &str) {
 fn strings_model(items: &[String]) -> ModelRc<SharedString> {
     let mapped: Vec<SharedString> = items.iter().map(SharedString::from).collect();
     ModelRc::new(VecModel::from(mapped))
+}
+
+fn trigger_explicit_quit(
+    quit_flag: &Arc<AtomicBool>,
+    engine: &EngineHandle,
+    rt: &tokio::runtime::Handle,
+) {
+    quit_flag.store(true, Ordering::Release);
+    let eng = engine.clone();
+    rt.spawn(async move {
+        let _ = eng.send(EngineCommand::Shutdown).await;
+    });
+    let _ = slint::quit_event_loop();
+}
+
+async fn refresh_engine_readiness(
+    engine: &EngineHandle,
+    state: &Arc<Mutex<UiState>>,
+    hub_w: &Weak<HubWindow>,
+) {
+    let Ok(status) = engine.status().await else {
+        return;
+    };
+    let summary = {
+        let mut st = state.lock().expect("state");
+        st.active_asr = status.active_asr.clone();
+        st.active_llm = status.active_llm.clone();
+        st.engine_summary()
+    };
+    let ready = status.asr_available;
+    let asr = status.active_asr;
+    let llm = status.active_llm;
+    let msg = if ready {
+        String::new()
+    } else {
+        "No speech model installed".to_string()
+    };
+    let hb_w = hub_w.clone();
+    let _ = slint::invoke_from_event_loop(move || {
+        trigger_main_thread_sync();
+        if let Some(hub) = hb_w.upgrade() {
+            hub.set_active_asr(SharedString::from(asr));
+            hub.set_active_llm(SharedString::from(llm));
+            hub.set_engine_summary(SharedString::from(summary));
+            hub.set_asr_ready(ready);
+            hub.set_asr_setup_message(SharedString::from(msg));
+        }
+    });
 }

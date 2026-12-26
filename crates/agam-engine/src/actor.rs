@@ -64,6 +64,8 @@ struct ArmingState {
 struct UndoPolishEntry {
     polish_id: String,
     original_text: String,
+    target_app_name: String,
+    target_window_id: Option<u64>,
 }
 
 struct ActiveMeeting {
@@ -79,6 +81,84 @@ struct PendingEditCheck {
     original_before_caret: String,
     app_name: String,
     deadline: std::pin::Pin<Box<Sleep>>,
+}
+
+/// Check whether the active or fallback ASR backend is currently installed/available
+/// without borrowing `&AgamEngine` across `.await`.
+async fn check_any_asr_available(asr_registry: Arc<BackendRegistry>, fallback_id: String) -> bool {
+    if asr_registry.active().is_available().await {
+        return true;
+    }
+    if let Some(fb) = asr_registry.fallback()
+        && fb.is_available().await
+    {
+        return true;
+    }
+    let cfg_fb = BackendId::from(fallback_id.as_str());
+    if let Some(fb) = asr_registry.get(&cfg_fb)
+        && fb.is_available().await
+    {
+        return true;
+    }
+    false
+}
+
+/// Execute optional LLM refinement with ±40% length guardrail without borrowing `&AgamEngine`,
+/// keeping `tokio::select!` futures `Send` when raced against `wait_for_cancel()`.
+async fn run_refine_with_guardrail(
+    llm_registry: Arc<RefinerRegistry>,
+    timeout_ms: u64,
+    cleaned_text: String,
+    context: AppContext,
+    language: Option<String>,
+    dictionary_hints: Vec<String>,
+    text_before_caret: Option<String>,
+) -> (String, String, u64) {
+    let refiner = llm_registry.active();
+    let refiner_id = refiner.id().to_string();
+    if refiner_id == "off" || cleaned_text.trim().is_empty() {
+        return (cleaned_text, refiner_id, 0);
+    }
+
+    let category = context.category;
+    let req = RefineRequest {
+        raw_text: cleaned_text.clone(),
+        language,
+        tone: tone_for_category(category),
+        app_context: context,
+        category,
+        dictionary_hints,
+        text_before_caret,
+        timeout_ms,
+    };
+
+    let started = Instant::now();
+    let timeout = Duration::from_millis(timeout_ms.max(1));
+    let result = tokio::time::timeout(timeout, refiner.refine(&req)).await;
+    let lat_ms = started.elapsed().as_millis() as u64;
+
+    match result {
+        Ok(Ok(resp)) => {
+            let candidate = strip_thinking_tags(&resp.text);
+            if within_length_guardrail(&cleaned_text, &candidate, MAX_LENGTH_DEVIATION_RATIO) {
+                (candidate, resp.engine, lat_ms)
+            } else {
+                tracing::warn!(
+                    engine = %resp.engine,
+                    "LLM refine output failed ±40% length guardrail; falling back to cleaned text"
+                );
+                (cleaned_text, "rules".to_string(), lat_ms)
+            }
+        }
+        Ok(Err(e)) => {
+            tracing::warn!(engine = %refiner_id, error = %e, "LLM refine failed; falling back to cleaned text");
+            (cleaned_text, "rules".to_string(), lat_ms)
+        }
+        Err(_) => {
+            tracing::warn!(engine = %refiner_id, timeout_ms, "LLM refine timed out; falling back to cleaned text");
+            (cleaned_text, "rules".to_string(), lat_ms)
+        }
+    }
 }
 
 /// Run wrong-window focus check and Win32/OS text insertion off the Tokio worker thread.
@@ -150,7 +230,10 @@ pub struct AgamEngine {
     state: DictationState,
     mode: DictationMode,
     paused: bool,
+    asr_available: bool,
     last_dictated_text: Option<String>,
+    last_dictated_app_name: String,
+    last_dictated_window_id: Option<u64>,
     undo_polish: Option<UndoPolishEntry>,
     active_scratchpad_note_id: Option<String>,
 
@@ -206,7 +289,10 @@ impl AgamEngine {
             state: DictationState::Idle,
             mode: DictationMode::Dictation,
             paused: false,
+            asr_available: false,
             last_dictated_text: None,
+            last_dictated_app_name: String::new(),
+            last_dictated_window_id: None,
             undo_polish: None,
             active_scratchpad_note_id: None,
             arming: None,
@@ -228,6 +314,10 @@ impl AgamEngine {
 
     /// Run the engine actor loop until [`EngineCommand::Shutdown`] or all senders drop.
     pub async fn run(mut self) {
+        // Reconcile configured ASR backend against actually installed models on startup
+        // (e.g. legacy "sherpa-parakeet" config auto-falls back to installed local Whisper).
+        self.reconcile_asr_backend().await;
+
         let mut maintenance_tick = tokio::time::interval(
             self.options
                 .maintenance_interval
@@ -397,6 +487,52 @@ impl AgamEngine {
         self.set_state(DictationState::Idle);
     }
 
+    async fn reconcile_asr_backend(&mut self) {
+        let active = self.asr_registry.active();
+        if active.is_available().await {
+            self.asr_available = true;
+            return;
+        }
+
+        // Configured default is unavailable: look for an installed local backend to auto-switch.
+        let active_id = active.id();
+        let mut fallback_pick: Option<BackendId> = None;
+        for cand_id in self.asr_registry.list_ids() {
+            if cand_id == active_id {
+                continue;
+            }
+            if let Some(engine) = self.asr_registry.get(&cand_id)
+                && engine.is_available().await
+            {
+                fallback_pick = Some(cand_id);
+                break;
+            }
+        }
+
+        if let Some(next_id) = fallback_pick
+            && self.asr_registry.set_active(&next_id).is_ok()
+        {
+            tracing::warn!(
+                configured = %active_id,
+                selected = %next_id,
+                "configured ASR backend unavailable; auto-switched to installed backend"
+            );
+            self.config.asr.default = next_id.to_string();
+            self.asr_available = true;
+            self.emit(AgamEvent::BackendSwitched {
+                kind: BackendKind::Asr,
+                id: next_id.to_string(),
+            });
+            return;
+        }
+
+        self.asr_available = check_any_asr_available(
+            Arc::clone(&self.asr_registry),
+            self.config.asr.fallback.clone(),
+        )
+        .await;
+    }
+
     fn status_snapshot(&self) -> EngineStatus {
         let active_asr = self.asr_registry.active().id().to_string();
         let active_llm = self.llm_registry.active_id();
@@ -406,6 +542,7 @@ impl AgamEngine {
             active_asr,
             active_llm,
             recording_meeting: self.active_meeting.is_some(),
+            asr_available: self.asr_available,
         }
     }
 
@@ -472,6 +609,7 @@ impl AgamEngine {
                 let _ = self
                     .asr_registry
                     .set_fallback(&BackendId::from(self.config.asr.fallback.as_str()));
+                self.reconcile_asr_backend().await;
                 if self.llm_registry.switch(&self.config.llm.default).is_ok() {
                     self.emit(AgamEvent::BackendSwitched {
                         kind: BackendKind::Llm,
@@ -484,6 +622,11 @@ impl AgamEngine {
                 match self.asr_registry.set_active(&backend_id) {
                     Ok(()) => {
                         self.config.asr.default = id.clone();
+                        self.asr_available = check_any_asr_available(
+                            Arc::clone(&self.asr_registry),
+                            self.config.asr.fallback.clone(),
+                        )
+                        .await;
                         self.emit(AgamEvent::BackendSwitched {
                             kind: BackendKind::Asr,
                             id,
@@ -514,13 +657,15 @@ impl AgamEngine {
             },
             EngineCommand::PasteLast => {
                 if let Some(text) = self.last_dictated_text.clone() {
-                    match self.platform.inserter().insert(&text, InsertStrategy::Auto) {
-                        Ok(outcome) => self.emit(AgamEvent::Inserted { outcome }),
-                        Err(e) => self.emit(AgamEvent::Error {
-                            stage: "paste_last".into(),
-                            message: e.to_string(),
-                        }),
-                    }
+                    let outcome = insert_with_focus_guard(
+                        Arc::clone(&self.platform),
+                        text,
+                        InsertStrategy::Auto,
+                        self.last_dictated_app_name.clone(),
+                        self.last_dictated_window_id,
+                    )
+                    .await;
+                    self.emit(AgamEvent::Inserted { outcome });
                 } else {
                     self.emit(AgamEvent::Error {
                         stage: "paste_last".into(),
@@ -530,12 +675,16 @@ impl AgamEngine {
             }
             EngineCommand::UndoPolish => {
                 if let Some(entry) = self.undo_polish.take() {
-                    match self
-                        .platform
-                        .inserter()
-                        .insert(&entry.original_text, InsertStrategy::Auto)
-                    {
-                        Ok(outcome) => {
+                    let outcome = insert_with_focus_guard(
+                        Arc::clone(&self.platform),
+                        entry.original_text.clone(),
+                        InsertStrategy::Auto,
+                        entry.target_app_name.clone(),
+                        entry.target_window_id,
+                    )
+                    .await;
+                    match outcome {
+                        PasteOutcome::Pasted | PasteOutcome::Typed => {
                             if let Err(e) =
                                 self.store.mark_polish_undone(&entry.polish_id, true).await
                             {
@@ -543,12 +692,16 @@ impl AgamEngine {
                             }
                             self.emit(AgamEvent::Inserted { outcome });
                         }
-                        Err(e) => {
+                        PasteOutcome::ClipboardOnly { .. } => {
+                            self.emit(AgamEvent::Inserted { outcome });
+                        }
+                        PasteOutcome::Failed(ref err) => {
+                            let msg = err.clone();
                             // Restore undo entry so caller can retry.
                             self.undo_polish = Some(entry);
                             self.emit(AgamEvent::Error {
                                 stage: "undo_polish".into(),
-                                message: e.to_string(),
+                                message: msg,
                             });
                         }
                     }
@@ -574,7 +727,15 @@ impl AgamEngine {
                 self.stop_meeting().await;
             }
             EngineCommand::GetStatus(reply) => {
+                self.asr_available = check_any_asr_available(
+                    Arc::clone(&self.asr_registry),
+                    self.config.asr.fallback.clone(),
+                )
+                .await;
                 let _ = reply.send(self.status_snapshot());
+            }
+            EngineCommand::RefreshModels => {
+                self.reconcile_asr_backend().await;
             }
             EngineCommand::RerunHistory { id, asr_id, llm_id } => {
                 self.rerun_history(id, asr_id, llm_id).await;
@@ -668,6 +829,22 @@ impl AgamEngine {
 
     async fn begin_capture(&mut self, mode: DictationMode, hands_free: bool, arm_delay: Duration) {
         if self.capture.is_some() || self.arming.is_some() {
+            return;
+        }
+
+        // Refuse to open the mic or enter Listening when no ASR backend is installed/available.
+        let asr_ready = check_any_asr_available(
+            Arc::clone(&self.asr_registry),
+            self.config.asr.fallback.clone(),
+        )
+        .await;
+        self.asr_available = asr_ready;
+        if !asr_ready {
+            self.emit(AgamEvent::Error {
+                stage: "asr_unavailable".into(),
+                message: "No local speech model installed. Download a speech model in Settings -> Models to start dictating.".into(),
+            });
+            self.set_state(DictationState::Idle);
             return;
         }
 
@@ -929,16 +1106,24 @@ impl AgamEngine {
         let asr_registry = Arc::clone(&self.asr_registry);
         let asr_cfg = self.config.asr.clone();
         let asr_app = cap.context.app_name.clone();
-        let transcribe_fut = asr_registry.transcribe_with_routing(
+        let cancel_flag = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let cancel_for_asr = Arc::clone(&cancel_flag);
+        let transcribe_fut = asr_registry.transcribe_with_routing_cancellable(
             &asr_cfg,
             Some(&asr_app),
             &samples,
             sample_rate,
             &asr_opts,
+            cancel_for_asr,
         );
         let transcript = tokio::select! {
             res = transcribe_fut => match res {
                 Ok(t) => t,
+                Err(agam_core::AgamError::Cancelled) => {
+                    self.set_state(DictationState::Cancelled);
+                    self.settle_to_idle().await;
+                    return;
+                }
                 Err(e) => {
                     let msg = format!("transcription failed: {e}");
                     self.emit(AgamEvent::Error {
@@ -951,6 +1136,7 @@ impl AgamEngine {
                 }
             },
             cancelled = self.wait_for_cancel() => {
+                cancel_flag.store(true, std::sync::atomic::Ordering::Release);
                 if cancelled {
                     self.set_state(DictationState::Cancelled);
                     self.settle_to_idle().await;
@@ -1030,12 +1216,19 @@ impl AgamEngine {
                 .await;
             }
             DictationMode::Polish => {
-                self.complete_polish(cap.context, cap.textbox, cleaned_text, total_started)
-                    .await;
+                self.complete_polish(
+                    cap.context,
+                    cap.textbox,
+                    cap.target_window_id,
+                    cleaned_text,
+                    total_started,
+                )
+                .await;
             }
             DictationMode::Command => {
                 self.complete_command(
                     cap.context,
+                    cap.target_window_id,
                     samples,
                     sample_rate,
                     duration_ms,
@@ -1048,60 +1241,6 @@ impl AgamEngine {
                     total_started,
                 )
                 .await;
-            }
-        }
-    }
-
-    async fn run_refine_with_guardrail(
-        &mut self,
-        cleaned_text: &str,
-        context: &AppContext,
-        language: Option<String>,
-        dictionary_hints: Vec<String>,
-        text_before_caret: Option<String>,
-    ) -> (String, String, u64) {
-        let refiner = self.llm_registry.active();
-        let refiner_id = refiner.id().to_string();
-        if refiner_id == "off" || cleaned_text.trim().is_empty() {
-            return (cleaned_text.to_string(), refiner_id, 0);
-        }
-
-        let req = RefineRequest {
-            raw_text: cleaned_text.to_string(),
-            language,
-            tone: tone_for_category(context.category),
-            app_context: context.clone(),
-            category: context.category,
-            dictionary_hints,
-            text_before_caret,
-            timeout_ms: self.config.llm.timeout_ms,
-        };
-
-        let started = Instant::now();
-        let timeout = Duration::from_millis(self.config.llm.timeout_ms.max(1));
-        let result = tokio::time::timeout(timeout, refiner.refine(&req)).await;
-        let lat_ms = started.elapsed().as_millis() as u64;
-
-        match result {
-            Ok(Ok(resp)) => {
-                let candidate = strip_thinking_tags(&resp.text);
-                if within_length_guardrail(cleaned_text, &candidate, MAX_LENGTH_DEVIATION_RATIO) {
-                    (candidate, resp.engine, lat_ms)
-                } else {
-                    tracing::warn!(
-                        engine = %resp.engine,
-                        "LLM refine output failed ±40% length guardrail; falling back to cleaned text"
-                    );
-                    (cleaned_text.to_string(), "rules".to_string(), lat_ms)
-                }
-            }
-            Ok(Err(e)) => {
-                tracing::warn!(engine = %refiner_id, error = %e, "LLM refine failed; falling back to cleaned text");
-                (cleaned_text.to_string(), "rules".to_string(), lat_ms)
-            }
-            Err(_) => {
-                tracing::warn!(engine = %refiner_id, timeout_ms = self.config.llm.timeout_ms, "LLM refine timed out; falling back to cleaned text");
-                (cleaned_text.to_string(), "rules".to_string(), lat_ms)
             }
         }
     }
@@ -1141,21 +1280,33 @@ impl AgamEngine {
         lat_asr_ms: u64,
         total_started: Instant,
     ) {
-        // 3. Optional LLM refine
+        // 3. Optional LLM refine (cancellable via Escape / Cancel / Shutdown)
         self.set_state(DictationState::Refining);
-        let (final_text, llm_engine, lat_llm_ms) = self
-            .run_refine_with_guardrail(
-                &cleaned_text,
-                &context,
-                language.clone(),
-                hotwords,
-                textbox.text_before_caret.clone(),
-            )
-            .await;
+        let refine_fut = run_refine_with_guardrail(
+            Arc::clone(&self.llm_registry),
+            self.config.llm.timeout_ms,
+            cleaned_text.clone(),
+            context.clone(),
+            language.clone(),
+            hotwords,
+            textbox.text_before_caret.clone(),
+        );
+        let (final_text, llm_engine, lat_llm_ms) = tokio::select! {
+            res = refine_fut => res,
+            cancelled = self.wait_for_cancel() => {
+                if cancelled {
+                    self.set_state(DictationState::Cancelled);
+                    self.settle_to_idle().await;
+                }
+                return;
+            }
+        };
 
         // 4. Insert text (or ClipboardOnly fallback when target is not editable or focus shifted)
         self.set_state(DictationState::Inserting);
         self.last_dictated_text = Some(final_text.clone());
+        self.last_dictated_app_name = context.app_name.clone();
+        self.last_dictated_window_id = target_window_id;
 
         let outcome = if !textbox.is_editable {
             match insert_with_focus_guard(
@@ -1273,9 +1424,16 @@ impl AgamEngine {
         total_started: Instant,
     ) {
         self.set_state(DictationState::Refining);
-        let (final_text, llm_engine, lat_llm_ms) = self
-            .run_refine_with_guardrail(&cleaned_text, &context, language.clone(), hotwords, None)
-            .await;
+        let (final_text, llm_engine, lat_llm_ms) = run_refine_with_guardrail(
+            Arc::clone(&self.llm_registry),
+            self.config.llm.timeout_ms,
+            cleaned_text.clone(),
+            context.clone(),
+            language.clone(),
+            hotwords,
+            None,
+        )
+        .await;
 
         self.set_state(DictationState::Inserting);
         self.last_dictated_text = Some(final_text.clone());
@@ -1366,6 +1524,7 @@ impl AgamEngine {
         &mut self,
         context: AppContext,
         textbox: TextBoxInfo,
+        target_window_id: Option<u64>,
         instruction: String,
         total_started: Instant,
     ) {
@@ -1395,8 +1554,9 @@ impl AgamEngine {
 
         let proc_started = Instant::now();
         let timeout = Duration::from_millis(self.config.llm.timeout_ms.max(1));
-        let (status, polished_text, engine_used) =
-            match tokio::time::timeout(timeout, refiner.polish(&req)).await {
+        let polish_fut = tokio::time::timeout(timeout, refiner.polish(&req));
+        let (status, polished_text, engine_used) = tokio::select! {
+            res = polish_fut => match res {
                 Ok(Ok(resp)) => (resp.status, strip_thinking_tags(&resp.text), resp.engine),
                 Ok(Err(e)) => {
                     tracing::warn!(error = %e, "polish request failed");
@@ -1409,7 +1569,15 @@ impl AgamEngine {
                     );
                     (PolishStatus::Timeout, selected_text.clone(), refiner_id)
                 }
-            };
+            },
+            cancelled = self.wait_for_cancel() => {
+                if cancelled {
+                    self.set_state(DictationState::Cancelled);
+                    self.settle_to_idle().await;
+                }
+                return;
+            }
+        };
         let processing_ms = proc_started.elapsed().as_millis() as i64;
 
         let polish_record = PolishRecord::new(
@@ -1429,18 +1597,22 @@ impl AgamEngine {
         if status == PolishStatus::Succeeded {
             self.set_state(DictationState::Inserting);
             self.last_dictated_text = Some(polished_text.clone());
-            let outcome = match self
-                .platform
-                .inserter()
-                .insert(&polished_text, InsertStrategy::Auto)
-            {
-                Ok(o) => o,
-                Err(e) => PasteOutcome::Failed(e.to_string()),
-            };
+            self.last_dictated_app_name = context.app_name.clone();
+            self.last_dictated_window_id = target_window_id;
+            let outcome = insert_with_focus_guard(
+                Arc::clone(&self.platform),
+                polished_text.clone(),
+                InsertStrategy::Auto,
+                context.app_name.clone(),
+                target_window_id,
+            )
+            .await;
             if matches!(outcome, PasteOutcome::Pasted | PasteOutcome::Typed) {
                 self.undo_polish = Some(UndoPolishEntry {
                     polish_id: polish_id.clone(),
                     original_text: selected_text.clone(),
+                    target_app_name: context.app_name.clone(),
+                    target_window_id,
                 });
             }
             let lat_total_ms = total_started.elapsed().as_millis() as u64;
@@ -1469,6 +1641,7 @@ impl AgamEngine {
     async fn complete_command(
         &mut self,
         context: AppContext,
+        target_window_id: Option<u64>,
         samples: Vec<f32>,
         sample_rate: u32,
         duration_ms: u64,
@@ -1493,42 +1666,52 @@ impl AgamEngine {
             timeout_ms: self.config.llm.timeout_ms,
         };
         let timeout = Duration::from_millis(self.config.llm.timeout_ms.max(1));
-        let (final_text, llm_engine) = match tokio::time::timeout(timeout, refiner.polish(&req))
-            .await
-        {
-            Ok(Ok(resp)) if resp.status == PolishStatus::Succeeded => {
-                let text = strip_thinking_tags(&resp.text);
-                if text.is_empty() {
-                    (instruction.clone(), "rules".to_string())
-                } else {
-                    (text, resp.engine)
+        let cmd_fut = tokio::time::timeout(timeout, refiner.polish(&req));
+        let (final_text, llm_engine) = tokio::select! {
+            res = cmd_fut => match res {
+                Ok(Ok(resp)) if resp.status == PolishStatus::Succeeded => {
+                    let text = strip_thinking_tags(&resp.text);
+                    if text.is_empty() {
+                        (instruction.clone(), "rules".to_string())
+                    } else {
+                        (text, resp.engine)
+                    }
                 }
-            }
-            Ok(Ok(_)) => (instruction.clone(), refiner_id),
-            Ok(Err(e)) => {
-                tracing::warn!(error = %e, "command generation failed; using spoken instruction");
-                (instruction.clone(), "rules".to_string())
-            }
-            Err(_) => {
-                tracing::warn!(
-                    timeout_ms = self.config.llm.timeout_ms,
-                    "command generation timed out"
-                );
-                (instruction.clone(), "rules".to_string())
+                Ok(Ok(_)) => (instruction.clone(), refiner_id),
+                Ok(Err(e)) => {
+                    tracing::warn!(error = %e, "command generation failed; using spoken instruction");
+                    (instruction.clone(), "rules".to_string())
+                }
+                Err(_) => {
+                    tracing::warn!(
+                        timeout_ms = self.config.llm.timeout_ms,
+                        "command generation timed out"
+                    );
+                    (instruction.clone(), "rules".to_string())
+                }
+            },
+            cancelled = self.wait_for_cancel() => {
+                if cancelled {
+                    self.set_state(DictationState::Cancelled);
+                    self.settle_to_idle().await;
+                }
+                return;
             }
         };
         let lat_llm_ms = llm_started.elapsed().as_millis() as u64;
 
         self.set_state(DictationState::Inserting);
         self.last_dictated_text = Some(final_text.clone());
-        let outcome = match self
-            .platform
-            .inserter()
-            .insert(&final_text, InsertStrategy::Auto)
-        {
-            Ok(o) => o,
-            Err(e) => PasteOutcome::Failed(e.to_string()),
-        };
+        self.last_dictated_app_name = context.app_name.clone();
+        self.last_dictated_window_id = target_window_id;
+        let outcome = insert_with_focus_guard(
+            Arc::clone(&self.platform),
+            final_text.clone(),
+            InsertStrategy::Auto,
+            context.app_name.clone(),
+            target_window_id,
+        )
+        .await;
 
         let lat_total_ms = total_started.elapsed().as_millis() as u64;
         let id = Uuid::now_v7().to_string();

@@ -9,11 +9,12 @@ use crate::icons::TrayVisualState;
 
 /// Default selectable ASR backend IDs surfaced in Settings and the system tray submenu.
 pub const DEFAULT_ASR_BACKENDS: &[&str] = &[
-    "sherpa-parakeet",
-    "sherpa-moonshine-base",
-    "whisper-turbo",
-    "whisper-small",
     "whisper-base",
+    "whisper-tiny-en",
+    "whisper-tiny",
+    "whisper-base-en",
+    "whisper-small",
+    "whisper-turbo",
     "cloud-openai",
     "cloud-deepgram",
 ];
@@ -156,6 +157,9 @@ pub fn format_engine_tag(asr: &str, latency_ms: Option<i64>) -> String {
     let compact = match asr.trim() {
         "sherpa-parakeet" => "parakeet",
         "sherpa-moonshine-base" => "moonshine",
+        "whisper-tiny-en" => "whisper-tiny-en",
+        "whisper-tiny" => "whisper-tiny",
+        "whisper-base-en" => "whisper-base-en",
         "whisper-turbo" => "whisper",
         "whisper-small" => "whisper-sm",
         "whisper-base" => "whisper-base",

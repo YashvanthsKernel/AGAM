@@ -22,6 +22,10 @@ export component HomeView inherits Rectangle {
     in property <string> avg-wpm: "0";
     in property <string> time-saved: "0s";
     in property <bool> is-active: false;
+    in property <bool> asr-ready: true;
+    in property <string> asr-setup-message: "";
+    in property <bool> model-downloading: false;
+    in property <float> model-download-progress: 0.0;
     in property <string> state-label: "Ready";
 
     in property <[HistoryItem]> items;
@@ -32,6 +36,7 @@ export component HomeView inherits Rectangle {
     callback toggle-dictation();
     callback trigger-polish();
     callback open-engines();
+    callback download-recommended-model();
     callback search-changed(string);
     callback toggle-archived(bool);
     callback copy-item(string);
@@ -162,14 +167,16 @@ export component HomeView inherits Rectangle {
                         width: 6px;
                         height: 6px;
                         border-radius: 3px;
-                        background: root.is-active ? Theme.brand-yellow : Theme.state-success;
+                        background: root.is-active ? Theme.brand-yellow
+                            : (root.asr-ready ? Theme.state-success : Theme.amber);
                         border-width: root.is-active ? 1px : 0px;
                         border-color: Theme.brand-ink;
                     }
                 }
 
                 Text {
-                    text: root.is-active ? root.state-label : "Ready";
+                    text: root.is-active ? root.state-label
+                        : (root.asr-ready ? "Ready" : "Setup needed");
                     font-family: Theme.font-mono;
                     font-size: Theme.text-xs;
                     color: Theme.ink-secondary;
@@ -179,6 +186,78 @@ export component HomeView inherits Rectangle {
         }
 
         HairlineDivider {}
+
+        // 2b. Actionable model setup banner when no local ASR model is ready
+        if !root.asr-ready : Rectangle {
+            height: 12px;
+            background: transparent;
+        }
+        if !root.asr-ready : Rectangle {
+            background: Theme.bg-nav-active;
+            border-radius: Theme.radius-md;
+            border-width: 1px;
+            border-color: Theme.border-strong;
+
+            VerticalLayout {
+                padding-top: 10px;
+                padding-bottom: 10px;
+                padding-left: 16px;
+                padding-right: 14px;
+                spacing: 8px;
+
+                HorizontalLayout {
+                    spacing: 12px;
+                    alignment: space-between;
+
+                    VerticalLayout {
+                        horizontal-stretch: 1;
+                        spacing: 2px;
+                        Text {
+                            text: root.asr-setup-message != "" ? root.asr-setup-message : "No speech model installed";
+                            font-family: Theme.font-body;
+                            font-size: Theme.text-base;
+                            font-weight: 600;
+                            color: Theme.ink-primary;
+                        }
+                        Text {
+                            text: "Download Whisper Base (141 MB) for offline dictation on this PC.";
+                            font-family: Theme.font-body;
+                            font-size: Theme.text-xs;
+                            color: Theme.ink-secondary;
+                        }
+                    }
+
+                    HorizontalLayout {
+                        spacing: 6px;
+                        alignment: end;
+                        ActionBtn {
+                            label: "Open Models";
+                            ghost: true;
+                            clicked => { root.open-engines(); }
+                        }
+                        ActionBtn {
+                            label: root.model-downloading ? "Downloading…" : "Download Whisper Base";
+                            primary: true;
+                            enabled: !root.model-downloading;
+                            clicked => { root.download-recommended-model(); }
+                        }
+                    }
+                }
+
+                if root.model-downloading : Rectangle {
+                    height: 4px;
+                    border-radius: 2px;
+                    background: Theme.border;
+                    Rectangle {
+                        x: 0px;
+                        width: parent.width * max(0.0, min(1.0, root.model-download-progress));
+                        height: parent.height;
+                        border-radius: 2px;
+                        background: Theme.brand-ink;
+                    }
+                }
+            }
+        }
 
         Rectangle {
             height: 16px;
@@ -244,12 +323,14 @@ export component HomeView inherits Rectangle {
                     ActionBtn {
                         label: "Polish";
                         ghost: true;
+                        enabled: root.asr-ready || root.is-active;
                         clicked => { root.trigger-polish(); }
                     }
                     ActionBtn {
                         label: root.is-active ? "Stop" : "Dictate";
                         primary: !root.is-active;
                         live: root.is-active;
+                        enabled: root.asr-ready || root.is-active;
                         clicked => { root.toggle-dictation(); }
                     }
                 }

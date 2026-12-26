@@ -1,4 +1,5 @@
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
@@ -101,10 +102,24 @@ impl SpeechEngine for WhisperEngine {
         sample_rate: u32,
         opts: &AsrOptions,
     ) -> Result<Transcript> {
+        self.transcribe_cancellable(samples, sample_rate, opts, Arc::new(AtomicBool::new(false)))
+            .await
+    }
+
+    async fn transcribe_cancellable(
+        &self,
+        samples: &[f32],
+        sample_rate: u32,
+        opts: &AsrOptions,
+        cancel: Arc<AtomicBool>,
+    ) -> Result<Transcript> {
         if sample_rate != 16_000 {
             return Err(AgamError::Asr(format!(
                 "whisper expects 16000 Hz mono PCM, got {sample_rate} Hz"
             )));
+        }
+        if cancel.load(Ordering::Acquire) {
+            return Err(AgamError::Cancelled);
         }
         self.ensure_loaded()?;
 
@@ -140,6 +155,19 @@ impl SpeechEngine for WhisperEngine {
             params.set_print_realtime(false);
             params.set_print_timestamps(false);
             params.set_language(language.as_deref());
+            // Use raw abort trampoline over `Arc<AtomicBool>` (guaranteed alive for `state.full`)
+            // to avoid `whisper-rs 0.16.0`'s unsound `set_abort_callback_safe` pointer cast/leak.
+            unsafe extern "C" fn abort_trampoline(user_data: *mut std::ffi::c_void) -> bool {
+                if user_data.is_null() {
+                    return false;
+                }
+                let flag = unsafe { &*(user_data as *const AtomicBool) };
+                flag.load(Ordering::Relaxed)
+            }
+            unsafe {
+                params.set_abort_callback(Some(abort_trampoline));
+                params.set_abort_callback_user_data(Arc::as_ptr(&cancel) as *mut std::ffi::c_void);
+            }
             if let Some(prompt) = initial_prompt.as_deref() {
                 // Strip interior NUL bytes so whisper-rs CString conversion cannot panic.
                 let safe_prompt = prompt.replace('\0', "");
@@ -148,9 +176,15 @@ impl SpeechEngine for WhisperEngine {
                 }
             }
 
-            state
-                .full(params, &pcm)
-                .map_err(|e| AgamError::Asr(format!("whisper inference failed: {e}")))?;
+            if cancel.load(Ordering::Acquire) {
+                return Err(AgamError::Cancelled);
+            }
+
+            let res = state.full(params, &pcm);
+            if cancel.load(Ordering::Acquire) {
+                return Err(AgamError::Cancelled);
+            }
+            res.map_err(|e| AgamError::Asr(format!("whisper inference failed: {e}")))?;
 
             let num_segments = state.full_n_segments();
             let mut text = String::new();

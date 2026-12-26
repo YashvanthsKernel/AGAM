@@ -141,6 +141,55 @@ pub trait SingleInstanceGuard: Send {
     fn is_primary(&self) -> bool;
 }
 
+/// System/window lifecycle events emitted by the OS broadcast listener.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LifecycleEvent {
+    ShowHub,
+    ExplicitQuit,
+    PowerSuspend,
+    PowerResume,
+    SessionLock,
+    SessionUnlock,
+    DisplayChanged,
+}
+
+#[cfg(target_os = "windows")]
+pub use os::windows::lifecycle::{
+    LIFECYCLE_CLASS_NAME, LifecycleHandle, attach_parent_console,
+    signal_existing_instance_show_hub, start_lifecycle_listener,
+};
+
+#[cfg(not(target_os = "windows"))]
+pub struct LifecycleHandle {
+    tx: tokio::sync::broadcast::Sender<LifecycleEvent>,
+}
+
+#[cfg(not(target_os = "windows"))]
+impl LifecycleHandle {
+    pub fn subscribe(&self) -> tokio::sync::broadcast::Receiver<LifecycleEvent> {
+        self.tx.subscribe()
+    }
+
+    pub fn stop(&mut self) {}
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn start_lifecycle_listener() -> Result<LifecycleHandle> {
+    let (tx, _) = tokio::sync::broadcast::channel(16);
+    Ok(LifecycleHandle { tx })
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn signal_existing_instance_show_hub() -> bool {
+    false
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn attach_parent_console() -> bool {
+    false
+}
+
 /// Aggregate platform service bundle for the host OS.
 pub trait Platform: Send + Sync {
     fn permissions(&self) -> Result<Permissions>;
@@ -150,4 +199,7 @@ pub trait Platform: Send + Sync {
     fn mic_monitor(&self) -> &dyn MicActivityMonitor;
     fn keychain(&self) -> &dyn KeychainStore;
     fn autostart(&self) -> &dyn AutostartService;
+
+    /// Clear stuck modifier/hotkey state and re-arm hooks (called after sleep/resume or lock/unlock).
+    fn reset_hotkeys_and_rearm(&self) {}
 }

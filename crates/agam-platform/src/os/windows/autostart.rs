@@ -16,6 +16,7 @@ impl WindowsAutostartService {
         let inner = AutoLaunchBuilder::new()
             .set_app_name("Agam")
             .set_app_path(exe_str.as_ref())
+            .set_args(&["--tray-only"])
             .set_windows_enable_mode(WindowsEnableMode::CurrentUser)
             .build()
             .map_err(|e| AgamError::Platform(format!("auto-launch init failed: {e}")))?;

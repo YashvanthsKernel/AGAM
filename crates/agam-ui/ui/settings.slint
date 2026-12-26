@@ -19,7 +19,7 @@ export component SettingsView inherits Rectangle {
     in-out property <bool> dark-mode: false;
     in property <[string]> shortcut-keycaps: ["Ctrl", "Win"];
 
-    in property <[string]> asr-backends: ["sherpa-parakeet", "sherpa-moonshine-base", "whisper-turbo", "whisper-small", "whisper-base", "cloud-openai", "cloud-deepgram"];
+    in property <[string]> asr-backends: ["whisper-base", "whisper-tiny-en", "whisper-tiny", "whisper-base-en", "whisper-small", "whisper-turbo", "cloud-openai", "cloud-deepgram"];
     in-out property <int> selected-asr-index: 0;
 
     in property <[string]> llm-backends: ["rules", "off", "ollama", "openai_compat", "gemini"];

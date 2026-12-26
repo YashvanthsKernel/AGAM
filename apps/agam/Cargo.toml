@@ -4,7 +4,12 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 
+[features]
+default = []
+gpu-cuda = ["agam-asr/asr-whisper-cuda"]
+
 [dependencies]
+agam-asr = { workspace = true, features = ["asr-cloud", "asr-whisper"] }
 agam-core.workspace = true
 agam-engine.workspace = true
 agam-models.workspace = true

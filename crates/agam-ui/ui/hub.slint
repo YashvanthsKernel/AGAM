@@ -37,6 +37,10 @@ export component HubWindow inherits Window {
     in property <[string]> shortcut-keycaps: ["Ctrl", "Win"];
     in property <string> shortcut-label: "Ctrl + Win";
     in property <bool> is-active: false;
+    in property <bool> asr-ready: true;
+    in property <string> asr-setup-message: "";
+    in property <bool> model-downloading: false;
+    in property <float> model-download-progress: 0.0;
     in property <string> state-label: "Ready";
     in property <string> active-asr: "sherpa-parakeet";
     in property <string> active-llm: "rules";
@@ -75,7 +79,7 @@ export component HubWindow inherits Window {
     in property <string> meeting-feedback: "";
 
     // Settings
-    in property <[string]> asr-backends: ["sherpa-parakeet", "sherpa-moonshine-base", "whisper-turbo", "whisper-small", "whisper-base", "cloud-openai", "cloud-deepgram"];
+    in property <[string]> asr-backends: ["whisper-base", "whisper-tiny-en", "whisper-tiny", "whisper-base-en", "whisper-small", "whisper-turbo", "cloud-openai", "cloud-deepgram"];
     in-out property <int> selected-asr-index: 0;
     in property <[string]> llm-backends: ["rules", "off", "ollama", "openai_compat", "gemini"];
     in-out property <int> selected-llm-index: 0;
@@ -96,6 +100,8 @@ export component HubWindow inherits Window {
     in property <string> perm-mic: "Unknown";
     in property <string> perm-accessibility: "Unknown";
     in property <string> perm-screen-audio: "Unknown";
+    in property <bool> mic-testing: false;
+    in property <string> mic-status: "Speak normally for a second to confirm your input meter responds.";
     in property <bool> step1-done: false;
     in property <bool> step2-done: false;
     in property <bool> step3-done: false;
@@ -103,6 +109,7 @@ export component HubWindow inherits Window {
     // Callbacks
     callback tab-changed(int);
     callback open-engines();
+    callback download-recommended-model();
     callback toggle-dictation();
     callback trigger-polish();
     callback toggle-dark-mode(bool);
@@ -143,9 +150,21 @@ export component HubWindow inherits Window {
 
     callback check-permissions();
     callback test-mic();
+    callback quit-requested();
 
-    HorizontalLayout {
-        spacing: 0px;
+    FocusScope {
+        width: parent.width;
+        height: parent.height;
+        key-pressed(ev) => {
+            if (ev.modifiers.control && (ev.text == "q" || ev.text == "Q")) {
+                root.quit-requested();
+                return accept;
+            }
+            return reject;
+        }
+
+        HorizontalLayout {
+            spacing: 0px;
 
         // Left navigation rail (196px)
         Rectangle {
@@ -242,6 +261,10 @@ export component HubWindow inherits Window {
                 avg-wpm: root.avg-wpm;
                 time-saved: root.time-saved;
                 is-active: root.is-active;
+                asr-ready: root.asr-ready;
+                asr-setup-message: root.asr-setup-message;
+                model-downloading: root.model-downloading;
+                model-download-progress: root.model-download-progress;
                 state-label: root.state-label;
                 items: root.history-items;
                 search-query <=> root.history-query;
@@ -250,6 +273,7 @@ export component HubWindow inherits Window {
                 toggle-dictation => { root.toggle-dictation(); }
                 trigger-polish => { root.trigger-polish(); }
                 open-engines => { root.open-engines(); }
+                download-recommended-model => { root.download-recommended-model(); }
                 search-changed(q) => { root.history-search(q); }
                 toggle-archived(v) => { root.history-toggle-archived(v); }
                 copy-item(t) => { root.copy-text(t); }
@@ -343,6 +367,8 @@ export component HubWindow inherits Window {
                 perm-accessibility: root.perm-accessibility;
                 perm-screen-audio: root.perm-screen-audio;
                 mic-level: root.mic-level;
+                mic-testing: root.mic-testing;
+                mic-status: root.mic-status;
                 step1-done: root.step1-done;
                 step2-done: root.step2-done;
                 step3-done: root.step3-done;
@@ -351,6 +377,7 @@ export component HubWindow inherits Window {
                 run-first-dictation => { root.toggle-dictation(); }
                 finish-onboarding => { root.current-tab = 0; root.tab-changed(0); }
             }
+        }
         }
     }
 }

@@ -145,8 +145,9 @@ dependencies = [
 
 [[package]]
 name = "agam"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
+ "agam-asr",
  "agam-core",
  "agam-engine",
  "agam-models",
@@ -162,7 +163,7 @@ dependencies = [
 
 [[package]]
 name = "agam-asr"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "agam-core",
  "arc-swap",
@@ -183,7 +184,7 @@ dependencies = [
 
 [[package]]
 name = "agam-audio"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "agam-core",
  "cpal",
@@ -199,7 +200,7 @@ dependencies = [
 
 [[package]]
 name = "agam-cli"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "agam-asr",
  "agam-audio",
@@ -224,7 +225,7 @@ dependencies = [
 
 [[package]]
 name = "agam-core"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "directories",
  "serde",
@@ -239,7 +240,7 @@ dependencies = [
 
 [[package]]
 name = "agam-engine"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "agam-asr",
  "agam-audio",
@@ -260,7 +261,7 @@ dependencies = [
 
 [[package]]
 name = "agam-llm"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "agam-core",
  "arc-swap",
@@ -277,7 +278,7 @@ dependencies = [
 
 [[package]]
 name = "agam-meeting"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "agam-asr",
  "agam-core",
@@ -296,7 +297,7 @@ dependencies = [
 
 [[package]]
 name = "agam-models"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "agam-core",
  "futures",
@@ -313,7 +314,7 @@ dependencies = [
 
 [[package]]
 name = "agam-platform"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "agam-core",
  "arboard",
@@ -337,7 +338,7 @@ dependencies = [
 
 [[package]]
 name = "agam-store"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "agam-core",
  "chrono",
@@ -352,7 +353,7 @@ dependencies = [
 
 [[package]]
 name = "agam-text"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "agam-core",
  "aho-corasick",
@@ -363,8 +364,9 @@ dependencies = [
 
 [[package]]
 name = "agam-ui"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
+ "agam-audio",
  "agam-core",
  "agam-engine",
  "agam-models",

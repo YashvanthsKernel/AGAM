@@ -4,6 +4,7 @@ pub mod context;
 pub mod hotkey;
 pub mod inserter;
 pub mod keychain;
+pub mod lifecycle;
 pub mod mic_activity;
 pub mod permissions;
 pub mod single_instance;
@@ -77,6 +78,12 @@ impl Platform for WindowsPlatform {
 
     fn autostart(&self) -> &dyn AutostartService {
         &self.autostart
+    }
+
+    fn reset_hotkeys_and_rearm(&self) {
+        if let Err(e) = self.hotkeys.reset_and_rearm() {
+            tracing::warn!(error = %e, "failed to reset and re-arm Windows hotkey hook");
+        }
     }
 }
 

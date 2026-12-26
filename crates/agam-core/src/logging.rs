@@ -1,4 +1,5 @@
 use std::fs;
+use std::io::IsTerminal;
 use std::path::Path;
 
 use tracing_appender::non_blocking::WorkerGuard;
@@ -15,13 +16,28 @@ pub struct LoggingGuard {
 
 /// Initialize structured tracing with stderr output and optional daily rolling file logs.
 pub fn init_tracing(log_dir: Option<&Path>, default_filter: &str) -> Result<LoggingGuard> {
+    init_tracing_with_options(log_dir, default_filter, true)
+}
+
+/// Initialize structured tracing with explicit control over stderr output.
+///
+/// GUI subsystem builds should pass `enable_stderr = false` when no console is attached.
+/// ANSI color codes are automatically gated on `std::io::stderr().is_terminal()`.
+pub fn init_tracing_with_options(
+    log_dir: Option<&Path>,
+    default_filter: &str,
+    enable_stderr: bool,
+) -> Result<LoggingGuard> {
     let env_filter =
         EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new(default_filter));
+    let use_ansi = enable_stderr && std::io::stderr().is_terminal();
 
-    let stderr_layer = fmt::layer()
-        .with_writer(std::io::stderr)
-        .with_target(true)
-        .with_ansi(true);
+    let stderr_layer = enable_stderr.then(|| {
+        fmt::layer()
+            .with_writer(std::io::stderr)
+            .with_target(true)
+            .with_ansi(use_ansi)
+    });
 
     if let Some(dir) = log_dir {
         fs::create_dir_all(dir)?;

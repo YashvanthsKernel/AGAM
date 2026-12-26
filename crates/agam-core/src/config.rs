@@ -76,8 +76,8 @@ pub struct AsrConfig {
 impl Default for AsrConfig {
     fn default() -> Self {
         Self {
-            default: "sherpa-parakeet".to_string(),
-            fallback: "whisper-turbo".to_string(),
+            default: "whisper-base".to_string(),
+            fallback: "whisper-tiny-en".to_string(),
             language: None,
             per_app: BTreeMap::new(),
             idle_unload_secs: 300,
@@ -314,8 +314,8 @@ mod tests {
     fn default_config_is_valid_and_matches_spec() {
         let cfg = Config::default();
         cfg.validate().expect("default config should validate");
-        assert_eq!(cfg.asr.default, "sherpa-parakeet");
-        assert_eq!(cfg.asr.fallback, "whisper-turbo");
+        assert_eq!(cfg.asr.default, "whisper-base");
+        assert_eq!(cfg.asr.fallback, "whisper-tiny-en");
         assert_eq!(cfg.llm.default, "rules");
         assert_eq!(cfg.llm.timeout_ms, 2500);
         assert_eq!(cfg.llm.ollama.model, "qwen3:4b-instruct-q4_K_M");
@@ -349,7 +349,7 @@ mod tests {
         let loaded = Config::load(&path).expect("load config");
         assert_eq!(cfg, loaded);
         assert_eq!(loaded.asr.backend_for_app("code"), "whisper-turbo");
-        assert_eq!(loaded.asr.backend_for_app("Slack"), "sherpa-parakeet");
+        assert_eq!(loaded.asr.backend_for_app("Slack"), "whisper-base");
     }
 
     #[test]

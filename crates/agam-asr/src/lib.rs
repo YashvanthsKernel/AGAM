@@ -18,6 +18,27 @@ pub use sherpa::{MoonshinePaths, ParakeetPaths, SherpaMoonshineEngine, SherpaPar
 #[cfg(feature = "asr-whisper")]
 pub use whisper::WhisperEngine;
 
+/// Construct a local [`WhisperEngine`] when `agam-asr` is built with the `asr-whisper` feature.
+/// Returns `None` on builds without `asr-whisper` so downstream crates like `agam-engine`
+/// can register local Whisper models automatically via Cargo feature unification.
+pub fn try_whisper_engine(
+    id: impl Into<BackendId>,
+    model_path: impl Into<std::path::PathBuf>,
+    use_gpu: bool,
+) -> Option<std::sync::Arc<dyn SpeechEngine>> {
+    #[cfg(feature = "asr-whisper")]
+    {
+        Some(std::sync::Arc::new(WhisperEngine::new(
+            id, model_path, use_gpu,
+        )))
+    }
+    #[cfg(not(feature = "asr-whisper"))]
+    {
+        let _ = (id, model_path, use_gpu);
+        None
+    }
+}
+
 use agam_core::Result;
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
@@ -111,6 +132,18 @@ pub trait SpeechEngine: Send + Sync {
         sample_rate: u32,
         opts: &AsrOptions,
     ) -> Result<Transcript>;
+
+    /// Transcribe with a cooperative cancellation flag. Engines supporting native mid-inference
+    /// abort (such as `WhisperEngine` via `set_abort_callback_safe`) override this method.
+    async fn transcribe_cancellable(
+        &self,
+        samples: &[f32],
+        sample_rate: u32,
+        opts: &AsrOptions,
+        _cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    ) -> Result<Transcript> {
+        self.transcribe(samples, sample_rate, opts).await
+    }
 
     async fn start_stream(
         &self,

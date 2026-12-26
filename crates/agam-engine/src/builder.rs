@@ -1,4 +1,4 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -55,6 +55,24 @@ pub fn available_asr_engines() -> Vec<EngineDescriptor> {
             display_name: "Whisper Small".into(),
             local: true,
             description: "Balanced local multilingual Whisper model".into(),
+        },
+        EngineDescriptor {
+            id: "whisper-tiny-en".into(),
+            display_name: "Whisper Tiny EN (FP16)".into(),
+            local: true,
+            description: "Fastest compact English-only local Whisper model".into(),
+        },
+        EngineDescriptor {
+            id: "whisper-tiny".into(),
+            display_name: "Whisper Tiny (FP16)".into(),
+            local: true,
+            description: "Compact multilingual local Whisper model".into(),
+        },
+        EngineDescriptor {
+            id: "whisper-base-en".into(),
+            display_name: "Whisper Base EN (FP16)".into(),
+            local: true,
+            description: "Balanced fast English-only local Whisper model".into(),
         },
         EngineDescriptor {
             id: "whisper-base".into(),
@@ -215,14 +233,37 @@ impl SpeechEngine for UnavailableSpeechEngine {
     }
 }
 
-/// Build a default [`BackendRegistry`] populated with placeholders or cloud engines from `config`.
+/// Whisper model IDs and filenames matching `crates/agam-models/src/catalog.toml`.
+const WHISPER_MODEL_FILES: &[(&str, &str)] = &[
+    ("whisper-tiny-en", "ggml-tiny.en.bin"),
+    ("whisper-tiny", "ggml-tiny.bin"),
+    ("whisper-base-en", "ggml-base.en.bin"),
+    ("whisper-base", "ggml-base.bin"),
+    ("whisper-small", "ggml-small.bin"),
+    ("whisper-turbo", "ggml-large-v3-turbo-q5_0.bin"),
+];
+
+/// Build a default [`BackendRegistry`] populated with local Whisper engines (when compiled with
+/// `asr-whisper`), cloud engines (when enabled), and honest placeholders for unavailable IDs.
 pub fn default_asr_registry(
     config: &Config,
     platform: Option<Arc<dyn Platform>>,
 ) -> Arc<BackendRegistry> {
+    let models_dir = AppPaths::discover()
+        .map(|p| p.models_dir)
+        .unwrap_or_else(|_| PathBuf::from("models"));
+    default_asr_registry_with_models_dir(config, &models_dir, platform)
+}
+
+/// Build a default [`BackendRegistry`] resolving local Whisper models relative to `models_dir`.
+pub fn default_asr_registry_with_models_dir(
+    config: &Config,
+    models_dir: &Path,
+    platform: Option<Arc<dyn Platform>>,
+) -> Arc<BackendRegistry> {
     let primary = Arc::new(UnavailableSpeechEngine::new(
         config.asr.default.clone(),
-        "no speech model installed — open Settings -> Engines & Models to download a model or configure Cloud ASR",
+        "no speech model installed — download a speech model in Settings -> Models to start dictating",
     )) as Arc<dyn SpeechEngine>;
 
     let reg = BackendRegistry::new(primary);
@@ -230,9 +271,16 @@ pub fn default_asr_registry(
     if config.asr.fallback != config.asr.default {
         reg.register(Arc::new(UnavailableSpeechEngine::new(
             config.asr.fallback.clone(),
-            "no fallback speech model installed — open Settings -> Engines & Models or configure Cloud ASR",
+            "no fallback speech model installed — download a speech model in Settings -> Models to start dictating",
         )));
         let _ = reg.set_fallback(&BackendId::from(config.asr.fallback.as_str()));
+    }
+
+    for &(id, filename) in WHISPER_MODEL_FILES {
+        let model_path = models_dir.join(id).join(filename);
+        if let Some(engine) = agam_asr::try_whisper_engine(id, model_path, false) {
+            reg.register(engine);
+        }
     }
 
     if config.asr.cloud.enabled

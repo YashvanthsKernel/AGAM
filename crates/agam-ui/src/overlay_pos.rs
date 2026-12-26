@@ -166,7 +166,60 @@ pub fn position_and_configure_overlay(
     }
 }
 
-/// Apply light or dark Agam Brand Kit title-bar styling to the Hub window via DWM on Windows.
+/// Load embedded PE icon resource `1` (`agam.ico`) and apply both `ICON_SMALL` and `ICON_BIG`
+/// via `WM_SETICON` so the live Hub title bar and Alt-Tab icon match Explorer.
+#[cfg(target_os = "windows")]
+pub fn apply_hub_window_icon(hwnd: windows::Win32::Foundation::HWND) -> bool {
+    use windows::Win32::Foundation::{HINSTANCE, LPARAM, WPARAM};
+    use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GetSystemMetrics, ICON_BIG, ICON_SMALL, IMAGE_ICON, LR_DEFAULTCOLOR, LoadImageW, SM_CXICON,
+        SM_CXSMICON, SM_CYICON, SM_CYSMICON, SendMessageW, WM_SETICON,
+    };
+    use windows::core::PCWSTR;
+
+    unsafe {
+        let Ok(hmod) = GetModuleHandleW(None) else {
+            return false;
+        };
+        let hinst = Some(HINSTANCE(hmod.0));
+        // Equivalent to Win32 MAKEINTRESOURCEW(1); must be exact address 1 (not align_of::<u16>() == 2).
+        let res_id = PCWSTR(core::ptr::without_provenance::<u16>(1));
+
+        let sm_w = GetSystemMetrics(SM_CXSMICON).max(16);
+        let sm_h = GetSystemMetrics(SM_CYSMICON).max(16);
+        let bg_w = GetSystemMetrics(SM_CXICON).max(32);
+        let bg_h = GetSystemMetrics(SM_CYICON).max(32);
+
+        let sm_ok = match LoadImageW(hinst, res_id, IMAGE_ICON, sm_w, sm_h, LR_DEFAULTCOLOR) {
+            Ok(handle) if !handle.0.is_null() => {
+                SendMessageW(
+                    hwnd,
+                    WM_SETICON,
+                    Some(WPARAM(ICON_SMALL as usize)),
+                    Some(LPARAM(handle.0 as isize)),
+                );
+                true
+            }
+            _ => false,
+        };
+        let bg_ok = match LoadImageW(hinst, res_id, IMAGE_ICON, bg_w, bg_h, LR_DEFAULTCOLOR) {
+            Ok(handle) if !handle.0.is_null() => {
+                SendMessageW(
+                    hwnd,
+                    WM_SETICON,
+                    Some(WPARAM(ICON_BIG as usize)),
+                    Some(LPARAM(handle.0 as isize)),
+                );
+                true
+            }
+            _ => false,
+        };
+        sm_ok || bg_ok
+    }
+}
+
+/// Apply light or dark Agam Brand Kit title-bar styling + embedded PE icon to the Hub window.
 #[cfg(target_os = "windows")]
 pub fn style_hub_window_themed(window_title: &str, dark_mode: bool) -> bool {
     use windows::Win32::Graphics::Dwm::{
@@ -177,6 +230,7 @@ pub fn style_hub_window_themed(window_title: &str, dark_mode: bool) -> bool {
         return false;
     };
 
+    let _ = apply_hub_window_icon(hwnd);
     let (immersive_dark, caption_bgr, text_bgr) = hub_title_bar_colors(dark_mode);
 
     unsafe {
@@ -204,6 +258,21 @@ pub fn style_hub_window_themed(window_title: &str, dark_mode: bool) -> bool {
     }
 }
 
+/// Restore (if minimized/hidden), focus, and refresh the icon & DWM caption of the Hub window.
+#[cfg(target_os = "windows")]
+pub fn restore_and_focus_hub(window_title: &str, dark_mode: bool) -> bool {
+    use windows::Win32::UI::WindowsAndMessaging::{SW_RESTORE, SetForegroundWindow, ShowWindow};
+
+    let Some(hwnd) = find_window_by_title(window_title) else {
+        return false;
+    };
+    unsafe {
+        let _ = ShowWindow(hwnd, SW_RESTORE);
+        let _ = SetForegroundWindow(hwnd);
+    }
+    style_hub_window_themed(window_title, dark_mode)
+}
+
 /// Convenience helper applying the default light-mode Warm Ivory title bar.
 #[cfg(target_os = "windows")]
 pub fn style_hub_window(window_title: &str) -> bool {
@@ -222,6 +291,11 @@ pub fn position_and_configure_overlay(
 
 #[cfg(not(target_os = "windows"))]
 pub fn style_hub_window_themed(_window_title: &str, _dark_mode: bool) -> bool {
+    false
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn restore_and_focus_hub(_window_title: &str, _dark_mode: bool) -> bool {
     false
 }
 

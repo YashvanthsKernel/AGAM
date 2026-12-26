@@ -168,6 +168,28 @@ impl BackendRegistry {
         sample_rate: u32,
         opts: &AsrOptions,
     ) -> Result<Transcript> {
+        self.transcribe_with_routing_cancellable(
+            cfg,
+            app_name,
+            samples,
+            sample_rate,
+            opts,
+            Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        )
+        .await
+    }
+
+    /// Same as [`transcribe_with_routing`](Self::transcribe_with_routing) with a cooperative
+    /// cancellation flag passed down into engines supporting mid-inference abort.
+    pub async fn transcribe_with_routing_cancellable(
+        &self,
+        cfg: &AsrConfig,
+        app_name: Option<&str>,
+        samples: &[f32],
+        sample_rate: u32,
+        opts: &AsrOptions,
+        cancel: Arc<std::sync::atomic::AtomicBool>,
+    ) -> Result<Transcript> {
         let mut effective_opts = opts.clone();
         if effective_opts.language.is_none() {
             effective_opts.language.clone_from(&cfg.language);
@@ -197,15 +219,21 @@ impl BackendRegistry {
         let primary_id = primary.id();
         self.touch(&primary_id);
 
-        let primary_result = if primary.is_available().await {
+        let primary_result = if cancel.load(std::sync::atomic::Ordering::Acquire) {
+            return Err(AgamError::Cancelled);
+        } else if primary.is_available().await {
             primary
-                .transcribe(samples, sample_rate, &effective_opts)
+                .transcribe_cancellable(samples, sample_rate, &effective_opts, Arc::clone(&cancel))
                 .await
         } else {
             Err(AgamError::Asr(format!(
                 "backend '{primary_id}' is unavailable"
             )))
         };
+
+        if cancel.load(std::sync::atomic::Ordering::Acquire) {
+            return Err(AgamError::Cancelled);
+        }
 
         match primary_result {
             Ok(mut transcript) => {
@@ -226,12 +254,21 @@ impl BackendRegistry {
                         "re-routing ASR request to fallback after language detection"
                     );
                     self.touch(&fb.id());
-                    if let Ok(fb_tx) = fb.transcribe(samples, sample_rate, &effective_opts).await {
+                    if let Ok(fb_tx) = fb
+                        .transcribe_cancellable(
+                            samples,
+                            sample_rate,
+                            &effective_opts,
+                            Arc::clone(&cancel),
+                        )
+                        .await
+                    {
                         return Ok(fb_tx);
                     }
                 }
                 Ok(transcript)
             }
+            Err(AgamError::Cancelled) => Err(AgamError::Cancelled),
             Err(err) => {
                 tracing::warn!(
                     primary = %primary_id,
@@ -245,7 +282,8 @@ impl BackendRegistry {
                     return Err(err);
                 }
                 self.touch(&fb.id());
-                fb.transcribe(samples, sample_rate, &effective_opts).await
+                fb.transcribe_cancellable(samples, sample_rate, &effective_opts, cancel)
+                    .await
             }
         }
     }
