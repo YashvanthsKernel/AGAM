@@ -1,0 +1,10 @@
+[package]
+name = "agam-store"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+agam-core.workspace = true
+chrono.workspace = true
+serde.workspace = true

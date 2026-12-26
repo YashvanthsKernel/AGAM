@@ -1,0 +1,20 @@
+[package]
+name = "agam-asr"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[features]
+default = ["asr-cloud"]
+asr-cloud = []
+asr-sherpa = ["dep:sherpa-rs"]
+asr-whisper = ["dep:whisper-rs"]
+asr-whisper-cuda = ["asr-whisper", "whisper-rs/cuda"]
+
+[dependencies]
+agam-core.workspace = true
+async-trait.workspace = true
+serde.workspace = true
+tokio.workspace = true
+sherpa-rs = { workspace = true, optional = true }
+whisper-rs = { workspace = true, optional = true }

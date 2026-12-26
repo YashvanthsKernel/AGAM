@@ -1,0 +1,11 @@
+[package]
+name = "agam-ui"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+agam-core.workspace = true
+agam-engine.workspace = true
+agam-models.workspace = true
+agam-store.workspace = true

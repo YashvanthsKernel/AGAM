@@ -1,0 +1,120 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/agam-core",
+    "crates/agam-audio",
+    "crates/agam-asr",
+    "crates/agam-llm",
+    "crates/agam-text",
+    "crates/agam-platform",
+    "crates/agam-store",
+    "crates/agam-models",
+    "crates/agam-meeting",
+    "crates/agam-engine",
+    "crates/agam-ui",
+    "apps/agam",
+    "apps/agam-cli",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.88"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/example/agam"
+
+[workspace.dependencies]
+# Internal workspace crates
+agam-core = { path = "crates/agam-core" }
+agam-audio = { path = "crates/agam-audio" }
+agam-asr = { path = "crates/agam-asr" }
+agam-llm = { path = "crates/agam-llm" }
+agam-text = { path = "crates/agam-text" }
+agam-platform = { path = "crates/agam-platform" }
+agam-store = { path = "crates/agam-store" }
+agam-models = { path = "crates/agam-models" }
+agam-meeting = { path = "crates/agam-meeting" }
+agam-engine = { path = "crates/agam-engine" }
+agam-ui = { path = "crates/agam-ui" }
+
+# Async & concurrency
+tokio = { version = "1.55", features = ["full"] }
+async-trait = "0.1"
+futures = "0.3"
+arc-swap = "1.9"
+
+# Serialization & config
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+toml = "1.2"
+
+# Error handling & logging
+thiserror = "2.0"
+anyhow = "1.0"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
+tracing-appender = "0.2"
+
+# Filesystem & OS paths
+directories = "6.0"
+dirs = "7.0"
+notify = "9.0"
+
+# Audio & local inference
+cpal = "0.18"
+rubato = "5.1"
+ringbuf = "0.6"
+ort = { version = "2.0.0-rc.15", default-features = false, features = ["std", "ndarray"] }
+hound = "3.5"
+rodio = "0.23"
+# Optional heavy C/C++/CUDA crates — keep feature-gated in leaf crates!
+whisper-rs = "0.16"
+sherpa-rs = "0.6"
+opus = "0.4"
+
+# Networking & HTTP / WebSocket
+reqwest = { version = "0.13", default-features = false, features = ["json", "stream", "multipart", "rustls"] }
+tokio-tungstenite = { version = "0.30", features = ["rustls-tls-webpki-roots"] }
+url = "2.5"
+
+# Templating & text processing
+minijinja = "3.1"
+aho-corasick = "1.1"
+similar = "3.3"
+whatlang = "0.18"
+
+# Storage & IDs & time
+rusqlite = { version = "0.44", features = ["bundled", "blob"] }
+rusqlite_migration = "2.9"
+uuid = { version = "1.30", features = ["v7", "serde"] }
+chrono = { version = "0.4", features = ["serde"] }
+
+# Security & encoding
+keyring = "4.2"
+sha2 = "0.11"
+hex = "0.4"
+base64 = "0.23"
+
+# UI & desktop integration
+# Platform-specific deps (macOS core-foundation/objc2, Linux x11rb/zbus/wayland-client/libpulse)
+# should be added under [target.'cfg(target_os = "...")'.dependencies] in agam-platform / agam-audio.
+slint = "1.19"
+slint-build = "1.19"
+tray-icon = "0.29"
+arboard = "3.7"
+enigo = "0.6"
+auto-launch = "0.6"
+single-instance = "0.3"
+
+# CLI
+clap = { version = "4.6", features = ["derive"] }
+
+# Testing
+proptest = "1.12"
+wiremock = "0.6"
+tempfile = "3.27"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = "symbols"

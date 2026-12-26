@@ -1,0 +1,15 @@
+[package]
+name = "agam-audio"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[features]
+default = []
+opus = ["dep:opus"]
+
+[dependencies]
+agam-core.workspace = true
+serde.workspace = true
+tokio.workspace = true
+opus = { workspace = true, optional = true }
