@@ -14,6 +14,11 @@ on:
 permissions:
   contents: read
 
+env:
+  CMAKE_C_FLAGS_RELEASE: "/O2 /Ob2 /DNDEBUG"
+  CMAKE_CXX_FLAGS_RELEASE: "/O2 /Ob2 /DNDEBUG"
+  GGML_NATIVE: "OFF"
+
 jobs:
   build-draft:
     name: Build Unsigned Windows Installer (Draft)

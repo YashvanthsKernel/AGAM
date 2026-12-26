@@ -63,6 +63,36 @@ enum Commands {
         /// Optional path to a GGML Whisper model (requires `--features asr-whisper`).
         #[arg(long)]
         whisper_model: Option<PathBuf>,
+        /// Optional Whisper CPU thread count override.
+        #[arg(long)]
+        threads: Option<i32>,
+        /// Optional Whisper encoder `audio_ctx` override (e.g. 256, 384, 512, 768, 1500).
+        #[arg(long)]
+        audio_ctx: Option<i32>,
+        /// Set Whisper `single_segment = true`.
+        #[arg(long)]
+        single_segment: bool,
+        /// Set Whisper `no_context = true`.
+        #[arg(long)]
+        no_context: bool,
+        /// Set Whisper `no_timestamps = true`.
+        #[arg(long)]
+        no_timestamps: bool,
+        /// Set Whisper `suppress_nst = true`.
+        #[arg(long)]
+        suppress_nst: bool,
+        /// Trim leading/trailing silence (150ms head / 200ms tail) and short-circuit pure silence via VAD.
+        #[arg(long)]
+        vad_trim: bool,
+        /// Number of warm inference repetitions per fixture after cold model load.
+        #[arg(long, default_value_t = 1)]
+        reps: usize,
+        /// Optional comma-separated subset of fixture IDs to run.
+        #[arg(long)]
+        only: Option<String>,
+        /// Use GPU acceleration when Whisper backend is built with CUDA.
+        #[arg(long)]
+        use_gpu: bool,
     },
 
     /// Clean up and refine text using rules or an LLM backend.
@@ -233,6 +263,16 @@ async fn main() -> anyhow::Result<()> {
             cycles,
             history_bench,
             whisper_model,
+            threads,
+            audio_ctx,
+            single_segment,
+            no_context,
+            no_timestamps,
+            suppress_nst,
+            vad_trim,
+            reps,
+            only,
+            use_gpu,
         } => {
             cmd_bench(
                 &config,
@@ -242,6 +282,18 @@ async fn main() -> anyhow::Result<()> {
                 cycles,
                 history_bench,
                 whisper_model.as_deref(),
+                BenchWhisperOpts {
+                    threads,
+                    audio_ctx,
+                    single_segment,
+                    no_context,
+                    no_timestamps,
+                    suppress_nst,
+                    vad_trim,
+                    reps: reps.max(1),
+                    only,
+                    use_gpu,
+                },
             )
             .await?;
         }
@@ -324,6 +376,20 @@ async fn cmd_transcribe(
     Ok(())
 }
 
+#[derive(Debug, Clone)]
+struct BenchWhisperOpts {
+    threads: Option<i32>,
+    audio_ctx: Option<i32>,
+    single_segment: bool,
+    no_context: bool,
+    no_timestamps: bool,
+    suppress_nst: bool,
+    vad_trim: bool,
+    reps: usize,
+    only: Option<String>,
+    use_gpu: bool,
+}
+
 #[derive(Debug, serde::Serialize)]
 struct FixtureBenchRow {
     fixture: String,
@@ -334,6 +400,18 @@ struct FixtureBenchRow {
     wer: Option<f64>,
     speech_frames: Option<usize>,
     vad_match: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    vad_short_circuited: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    warm_latencies_ms: Option<Vec<f64>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    p50_ms: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    p95_ms: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    min_ms: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    max_ms: Option<f64>,
     status: String,
     preview: Option<String>,
 }
@@ -372,6 +450,8 @@ struct HistoryBenchReport {
 #[derive(Debug, serde::Serialize)]
 struct BenchJsonReport {
     fixtures_dir: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    cold_load_ms: Option<u64>,
     fixtures: Vec<FixtureBenchRow>,
     cycle_bench: Option<CycleBenchReport>,
     history_bench: Option<HistoryBenchReport>,
@@ -767,6 +847,33 @@ async fn run_history_bench(rows: usize) -> anyhow::Result<HistoryBenchReport> {
     })
 }
 
+/// Trim leading/trailing silence using Energy/ZCR VAD bounds (150ms head / 200ms tail).
+/// Returns `None` when the buffer contains zero speech frames (safe short-circuit).
+fn vad_trim_samples(samples: &[f32], sr: u32) -> Option<Vec<f32>> {
+    let frame_len = (sr as usize * 20) / 1000;
+    if frame_len == 0 || samples.is_empty() {
+        return None;
+    }
+    let mut vad = EnergyZcrVad::default();
+    let mut first: Option<usize> = None;
+    let mut last: usize = 0;
+    for (idx, chunk) in samples.chunks(frame_len).enumerate() {
+        if vad.process(chunk, sr).map(|d| d.is_speech).unwrap_or(false) {
+            if first.is_none() {
+                first = Some(idx);
+            }
+            last = idx;
+        }
+    }
+    let first_idx = first?;
+    let head_pad = (sr as usize * 150) / 1000;
+    let tail_pad = (sr as usize * 200) / 1000;
+    let start = (first_idx * frame_len).saturating_sub(head_pad);
+    let end = (((last + 1) * frame_len) + tail_pad).min(samples.len());
+    Some(samples[start..end].to_vec())
+}
+
+#[allow(clippy::too_many_arguments)]
 async fn cmd_bench(
     config: &Config,
     fixtures_dir: &Path,
@@ -775,6 +882,7 @@ async fn cmd_bench(
     cycles: usize,
     history_rows: usize,
     whisper_model: Option<&Path>,
+    whisper_opts: BenchWhisperOpts,
 ) -> anyhow::Result<()> {
     let manifest_path = fixtures_dir.join("fixtures.toml");
     let raw = std::fs::read_to_string(&manifest_path)
@@ -782,19 +890,36 @@ async fn cmd_bench(
     let manifest: FixtureManifest = toml::from_str(&raw)
         .with_context(|| format!("failed to parse {}", manifest_path.display()))?;
 
+    let only_filter: Option<std::collections::HashSet<String>> =
+        whisper_opts.only.as_ref().map(|s| {
+            s.split(',')
+                .map(|p| p.trim().to_string())
+                .filter(|p| !p.is_empty())
+                .collect()
+        });
+
     let registry: Arc<BackendRegistry> = default_asr_registry(config, None);
+    let mut cold_load_ms: Option<u64> = None;
     #[cfg(feature = "asr-whisper")]
     if let Some(model_path) = whisper_model {
-        let eng = Arc::new(agam_asr::WhisperEngine::new(
-            "whisper-local",
-            model_path,
-            false,
-        ));
-        registry.register(eng);
+        let mut eng =
+            agam_asr::WhisperEngine::new("whisper-local", model_path, whisper_opts.use_gpu)
+                .with_params_config(agam_asr::WhisperParamsConfig {
+                    audio_ctx: whisper_opts.audio_ctx,
+                    single_segment: whisper_opts.single_segment,
+                    no_context: whisper_opts.no_context,
+                    no_timestamps: whisper_opts.no_timestamps,
+                    suppress_nst: whisper_opts.suppress_nst,
+                });
+        if let Some(t) = whisper_opts.threads {
+            eng = eng.with_threads(t);
+        }
+        cold_load_ms = Some(eng.preload()?);
+        registry.register(Arc::new(eng));
         let _ = registry.set_active(&BackendId::from("whisper-local"));
     }
     #[cfg(not(feature = "asr-whisper"))]
-    let _ = whisper_model;
+    let _ = (whisper_model, &whisper_opts);
 
     let mut engine_ids: Vec<BackendId> = if let Some(eng) = engine_override {
         vec![BackendId::from(eng)]
@@ -817,6 +942,11 @@ async fn cmd_bench(
     }
 
     for fx in &manifest.fixtures {
+        if let Some(ref allow) = only_filter
+            && !allow.contains(&fx.id)
+        {
+            continue;
+        }
         let wav_path = fixtures_dir.join(&fx.file);
         let bytes = match std::fs::read(&wav_path) {
             Ok(b) => b,
@@ -836,6 +966,12 @@ async fn cmd_bench(
                     wer: None,
                     speech_frames: None,
                     vad_match: None,
+                    vad_short_circuited: None,
+                    warm_latencies_ms: None,
+                    p50_ms: None,
+                    p95_ms: None,
+                    min_ms: None,
+                    max_ms: None,
                     status: format!("missing file: {e}"),
                     preview: None,
                 });
@@ -886,6 +1022,12 @@ async fn cmd_bench(
             wer: None,
             speech_frames: Some(speech_frames),
             vad_match: Some(vad_match),
+            vad_short_circuited: None,
+            warm_latencies_ms: None,
+            p50_ms: None,
+            p95_ms: None,
+            min_ms: None,
+            max_ms: None,
             status: if vad_match {
                 "ok".into()
             } else {
@@ -911,6 +1053,12 @@ async fn cmd_bench(
                     wer: None,
                     speech_frames: None,
                     vad_match: None,
+                    vad_short_circuited: None,
+                    warm_latencies_ms: None,
+                    p50_ms: None,
+                    p95_ms: None,
+                    min_ms: None,
+                    max_ms: None,
                     status: "not loaded".into(),
                     preview: None,
                 });
@@ -932,67 +1080,133 @@ async fn cmd_bench(
                     wer: None,
                     speech_frames: None,
                     vad_match: None,
+                    vad_short_circuited: None,
+                    warm_latencies_ms: None,
+                    p50_ms: None,
+                    p95_ms: None,
+                    min_ms: None,
+                    max_ms: None,
                     status: "unavailable".into(),
                     preview: None,
                 });
                 continue;
             }
-            let started = Instant::now();
-            match engine
-                .transcribe(&samples, sr, &AsrOptions::default())
-                .await
-            {
-                Ok(tx) => {
-                    let lat_ms = started.elapsed().as_millis() as u64;
-                    let rtf = compute_rtf(lat_ms, duration_ms);
-                    let wer_opt = fx
-                        .reference
-                        .as_deref()
-                        .map(|r| word_error_rate(r, &tx.text));
-                    let wer_str = wer_opt
-                        .map(|w| format!("{w:.2}"))
-                        .unwrap_or_else(|| "-".into());
-                    let preview: String = tx.text.chars().take(36).collect();
-                    if !as_json {
-                        println!(
-                            "{:<22} {:<20} {:>8} {:>9} {:>7.3} {:>7}  \"{}\"",
-                            fx.id, eng_id, duration_ms, lat_ms, rtf, wer_str, preview
-                        );
-                    }
-                    rows.push(FixtureBenchRow {
-                        fixture: fx.id.clone(),
-                        engine: eng_id.to_string(),
-                        duration_ms,
-                        latency_ms: Some(lat_ms),
-                        rtf: Some((rtf * 1000.0).round() / 1000.0),
-                        wer: wer_opt.map(|w| (w * 1000.0).round() / 1000.0),
-                        speech_frames: None,
-                        vad_match: None,
-                        status: "ok".into(),
-                        preview: Some(preview),
-                    });
+            let (input_samples, short_circuited) = if whisper_opts.vad_trim {
+                match vad_trim_samples(&samples, sr) {
+                    Some(trimmed) => (trimmed, false),
+                    None => (Vec::new(), true),
                 }
-                Err(e) => {
-                    let lat_ms = started.elapsed().as_millis() as u64;
-                    if !as_json {
-                        println!(
-                            "{:<22} {:<20} {:>8} {:>9} {:>7} {:>7}  error: {e}",
-                            fx.id, eng_id, duration_ms, lat_ms, "-", "-"
-                        );
+            } else {
+                (samples.clone(), false)
+            };
+
+            if short_circuited {
+                rows.push(FixtureBenchRow {
+                    fixture: fx.id.clone(),
+                    engine: eng_id.to_string(),
+                    duration_ms,
+                    latency_ms: Some(0),
+                    rtf: Some(0.0),
+                    wer: fx.reference.as_deref().map(|r| word_error_rate(r, "")),
+                    speech_frames: Some(0),
+                    vad_match: Some(true),
+                    vad_short_circuited: Some(true),
+                    warm_latencies_ms: Some(vec![0.0; whisper_opts.reps]),
+                    p50_ms: Some(0.0),
+                    p95_ms: Some(0.0),
+                    min_ms: Some(0.0),
+                    max_ms: Some(0.0),
+                    status: "ok".into(),
+                    preview: Some(String::new()),
+                });
+                continue;
+            }
+
+            let mut lats = Vec::with_capacity(whisper_opts.reps);
+            let mut last_text = String::new();
+            let mut err_msg: Option<String> = None;
+            for _ in 0..whisper_opts.reps {
+                let started = Instant::now();
+                match engine
+                    .transcribe(&input_samples, sr, &AsrOptions::default())
+                    .await
+                {
+                    Ok(tx) => {
+                        lats.push(started.elapsed().as_secs_f64() * 1000.0);
+                        last_text = tx.text;
                     }
-                    rows.push(FixtureBenchRow {
-                        fixture: fx.id.clone(),
-                        engine: eng_id.to_string(),
-                        duration_ms,
-                        latency_ms: Some(lat_ms),
-                        rtf: None,
-                        wer: None,
-                        speech_frames: None,
-                        vad_match: None,
-                        status: format!("error: {e}"),
-                        preview: None,
-                    });
+                    Err(e) => {
+                        lats.push(started.elapsed().as_secs_f64() * 1000.0);
+                        err_msg = Some(e.to_string());
+                        break;
+                    }
                 }
+            }
+            if let Some(e) = err_msg {
+                let lat_ms = lats.last().copied().unwrap_or(0.0).round() as u64;
+                if !as_json {
+                    println!(
+                        "{:<22} {:<20} {:>8} {:>9} {:>7} {:>7}  error: {e}",
+                        fx.id, eng_id, duration_ms, lat_ms, "-", "-"
+                    );
+                }
+                rows.push(FixtureBenchRow {
+                    fixture: fx.id.clone(),
+                    engine: eng_id.to_string(),
+                    duration_ms,
+                    latency_ms: Some(lat_ms),
+                    rtf: None,
+                    wer: None,
+                    speech_frames: None,
+                    vad_match: None,
+                    vad_short_circuited: Some(false),
+                    warm_latencies_ms: Some(lats),
+                    p50_ms: None,
+                    p95_ms: None,
+                    min_ms: None,
+                    max_ms: None,
+                    status: format!("error: {e}"),
+                    preview: None,
+                });
+            } else {
+                let mut sorted = lats.clone();
+                sorted.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+                let summary = summarize_ms(&mut sorted.clone());
+                let min_v = sorted.first().copied().unwrap_or(0.0);
+                let lat_ms = summary.median_ms.round() as u64;
+                let rtf = compute_rtf(lat_ms, duration_ms);
+                let wer_opt = fx
+                    .reference
+                    .as_deref()
+                    .map(|r| word_error_rate(r, &last_text));
+                let wer_str = wer_opt
+                    .map(|w| format!("{w:.2}"))
+                    .unwrap_or_else(|| "-".into());
+                let preview: String = last_text.chars().take(60).collect();
+                if !as_json {
+                    println!(
+                        "{:<22} {:<20} {:>8} {:>9} {:>7.3} {:>7}  \"{}\"",
+                        fx.id, eng_id, duration_ms, lat_ms, rtf, wer_str, preview
+                    );
+                }
+                rows.push(FixtureBenchRow {
+                    fixture: fx.id.clone(),
+                    engine: eng_id.to_string(),
+                    duration_ms,
+                    latency_ms: Some(lat_ms),
+                    rtf: Some((rtf * 1000.0).round() / 1000.0),
+                    wer: wer_opt.map(|w| (w * 1000.0).round() / 1000.0),
+                    speech_frames: None,
+                    vad_match: None,
+                    vad_short_circuited: Some(false),
+                    warm_latencies_ms: Some(lats),
+                    p50_ms: Some(summary.median_ms),
+                    p95_ms: Some(summary.p95_ms),
+                    min_ms: Some((min_v * 1000.0).round() / 1000.0),
+                    max_ms: Some(summary.max_ms),
+                    status: "ok".into(),
+                    preview: Some(preview),
+                });
             }
         }
         let _ = fx.sample_rate;
@@ -1013,6 +1227,7 @@ async fn cmd_bench(
     if as_json {
         let report = BenchJsonReport {
             fixtures_dir: fixtures_dir.display().to_string(),
+            cold_load_ms,
             fixtures: rows,
             cycle_bench,
             history_bench,

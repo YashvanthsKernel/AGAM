@@ -128,9 +128,9 @@ Optional downloadable models (`crates/agam-models/src/catalog.toml`, **not** bun
 
 ---
 
-## 6. Local CPU Whisper `ggml-base.bin` Replay Benchmark (Non-Private SAPI Fixtures)
+## 6. Local CPU Whisper `ggml-base.bin` Replay Benchmark — Pre-Phase-2 Unoptimized (`/Od` Baseline)
 
-Measured with temporary feature-enabled `agam-cli-whisper.exe` (`--features asr-whisper`, `n_threads = (logical/2).clamp(2, 6) = 6`, CPU-only, `models/whisper-base/ggml-base.bin` `147,951,465 B`, SHA-256 verified). Clean default `target/release/agam-cli.exe` was restored immediately after.
+Measured prior to the Phase 2 MSVC `/O2` build fix (`v1.0.1` baseline, `n_threads = (logical/2).clamp(2, 6) = 6`, CPU-only, `models/whisper-base/ggml-base.bin` `147,951,465 B`, SHA-256 verified). Retained for exact before/after reference.
 
 | Fixture | Duration | Latency (ms) | RTF | Raw WER | Output Preview |
 |---|---:|---:|---:|---:|---|
@@ -145,9 +145,93 @@ Measured with temporary feature-enabled `agam-cli-whisper.exe` (`--features asr-
 | `rapid_release.wav` *(`100 ms`)* | `100 ms` | `8,274 ms` | `82.740` | `1.000` | `""` *(empty)* |
 | `final_syllable.wav` *(0 ms tail silence)* | `2,402 ms` | `16,889 ms` | `7.031` | `0.167` | `"Keep every single final syllable int..."` |
 
-**Key findings from real Whisper CPU replay:**
-- On sustained speech (`note_30s`, `passage_5m`), CPU Whisper Base runs **1.46×–2.34× faster than real time** (`RTF 0.686` / `0.428`) with **9.2% / 4.8% raw WER**.
-- On short 1–3 s utterances, Whisper pads audio to a fixed 30 s mel window, producing a **`~16 s` CPU latency floor** per dictation. This confirms why **ONNX Parakeet (`sherpa-parakeet`) or CUDA Whisper (`asr-whisper-cuda`)** is strongly preferred over CPU Whisper for short push-to-talk dictation.
+---
+
+## 7. Phase 2 (`v1.1.0`) Controlled Whisper Experiment Matrix
+
+Raw machine-readable results: [`docs/perf/phase2_matrix.json`](perf/phase2_matrix.json) (`494,953 B`, privacy-scanned, `<USERPROFILE>` redacted).
+
+### A. Root-Cause Build Fix: Missing MSVC `/O2 /Ob2 /DNDEBUG` (`7.5–8.2×` CPU Speedup)
+
+Inspection of `whisper-rs-sys 0.15.0`'s generated `ggml-cpu.vcxproj` and `CL.command.1.tlog` revealed empty `<Optimization></Optimization>` and **no `/O2`, `/Ob2`, or `/DNDEBUG` flags** on Windows Release builds (MSVC defaults to `/Od` — unoptimized!). Setting:
+- `CMAKE_C_FLAGS_RELEASE="/O2 /Ob2 /DNDEBUG -nologo -MD -Brepro -W0"`
+- `CMAKE_CXX_FLAGS_RELEASE="/O2 /Ob2 /DNDEBUG /utf-8 -nologo -MD -Brepro -W0"`
+
+produced an immediate, zero-accuracy-loss **7.5–8.2× speedup** (verified `/O2 /Ob2 /D NDEBUG` in `CL.command.1.tlog`):
+
+| Build (`t=6`, `audio_ctx=1500`, `n=3`, `short_command.wav`) | Model | Cold Load | p50 | p95 | WER | Speedup |
+|---|---|---:|---:|---:|---:|---:|
+| Unoptimized (`v1.0.1` `/Od`) | `whisper-tiny-en` | `111 ms` | `5,901 ms` | `5,904 ms` | `0.429` | `1.00×` |
+| **`/O2 /Ob2 /DNDEBUG`** | `whisper-tiny-en` | `81 ms` | **`785 ms`** | `788 ms` | `0.429` | **`7.52×`** |
+| Unoptimized (`v1.0.1` `/Od`) | `whisper-base` | `162 ms` | `13,243 ms` | `13,609 ms` | `0.429` | `1.00×` |
+| **`/O2 /Ob2 /DNDEBUG`** | `whisper-base` | `122 ms` | **`1,616 ms`** | `1,618 ms` | `0.429` | **`8.19×`** |
+
+> **Portability warning (`GGML_NATIVE=ON`):** `whisper.cpp` defaults to `GGML_NATIVE=ON`, hardcoding `/arch:AVX2`, `GGML_AVX2`, `GGML_FMA`, and `GGML_F16C` for the build host. Release artifacts targeting older non-AVX2 CPUs should set `GGML_NATIVE=OFF` or enable runtime CPU dispatch.
+
+### B. `/O2` CPU Thread Sweep (`short_command.wav`, `audio_ctx=1500`, `n=5`)
+
+| Threads | `whisper-tiny-en` p50 / p95 | `whisper-base` p50 / p95 | WER (both) |
+|---:|---:|---:|---:|
+| `2` | `1,591 / 1,643 ms` | `3,517 / 3,584 ms` | `0.429` |
+| `4` | `955 / 978 ms` | `2,051 / 2,176 ms` | `0.429` |
+| `6` | `854 / 876 ms` | `1,639 / 1,748 ms` | `0.429` |
+| `8` | `705 / 728 ms` | `1,452 / 1,466 ms` | `0.429` |
+| `10` | `686 / 709 ms` | `1,396 / 1,426 ms` | `0.429` |
+
+*(Phase 2 updates `default_whisper_threads()` from `(logical / 2).clamp(2, 6)` to `(logical / 2).clamp(2, 8)`, saving `~157 ms` on `whisper-base` on 10C/16T laptops while staying bounded.)*
+
+### C. `audio_ctx` + Flags + VAD Trim Sweep Findings (`t=6`, `n=5`)
+
+- **VAD silence short-circuit (`150 ms` head / `200 ms` tail):** drops `silence_2s.wav` from `765–1,655 ms` (and eliminates `"you"` hallucinations on `tiny-en`/`base-en`) to **`0.0 ms`** across all 4 models.
+- **`whisper-tiny-en` at `audio_ctx=256` (avoid):** triggers an autoregressive repetition loop (`short_command`: `4,523–4,845 ms`, `wer=6.0`; `final_syllable`: `3,755–4,637 ms`, `wer=1.0`). At `ctx=384_fvad`, latency drops cleanly to `441–467 ms` p50 with zero clipping.
+- **`whisper-tiny` multilingual at `audio_ctx=384/256_fvad` (avoid):** slows **3×** (`2,173–3,471 ms` vs `681–743 ms` baseline `1500`) and degrades `"Ship"` → `"Shep"` without language lock.
+- **`whisper-base` at `audio_ctx=768/512/384`:** degrades `"SQLite"` → `"SQ light"` (`wer 0.429 → 0.571`). `ctx=256_fvad` preserved `"SQLite"` exact (`wer=0.429`).
+- **`rapid_release.wav` (`0.100 s`):** returns `""` (`wer=1.0`) across all 4 models on both CPU and CUDA (below Whisper's speech threshold).
+- **Phase 2 default decision:** Keep `audio_ctx = None` (`1500` safe default) and **`no_timestamps = false`** globally (`no_timestamps = true` breaks `whisper.cpp` multi-window `>30 s` seek advancement — caught on `note_30s.wav`, `WER 0.092 → 0.776`!); enable `vad_trim = true`, `no_context = true`, `suppress_blank = true`, and `suppress_nst = true`.
+
+### D. `/O2` CPU 4-Model Long-Form Comparison (`t=6`, default `audio_ctx=1500`)
+
+| Model | `note_30s` p50 / RTF / WER | `passage_5m` latency / RTF / WER | Peak WS (`5m`) |
+|---|---|---|---:|
+| `whisper-tiny-en` | `1,374 ms` / `0.035` / `0.053` | `8.00 s` / **`0.027`** / `0.085` | `397 MiB` |
+| `whisper-tiny` | `1,690 ms` / `0.043` / `0.132` | `8.60 s` / `0.029` / `0.123` | `398 MiB` |
+| `whisper-base-en` | `3,111 ms` / `0.080` / `0.105` | `16.98 s` / `0.057` / `0.067` | `509 MiB` |
+| **`whisper-base`** *(default)* | `3,206 ms` / `0.082` / `0.092` | `16.80 s` / **`0.056`** / **`0.048`** | `510 MiB` |
+
+*(Compared to unoptimized `v1.0.1` `whisper-base`, `/O2` is **`8.3×` faster on `note_30s`** and **`7.6×` faster on `passage_5m`** — running `17.8×` faster than real-time on CPU.)*
+
+### E. `/O2` CPU `n=20` Stability (`short_command.wav`)
+
+| Candidate | Cold Load | p50 | p95 | min–max | Peak WS / Priv | WER | Output |
+|---|---:|---:|---:|---:|---:|---:|---|
+| `base\|t=6\|ctx=1500` | `167 ms` | `1,645 ms` | `1,811 ms` | `1,520–1,886` | `348 / 835 MiB` | `0.429` | `ship the single-writer SQLite patch period.` |
+| `base\|t=8\|ctx=1500` | `155 ms` | `1,487 ms` | `1,606 ms` | `1,379–1,628` | `348 / 835 MiB` | `0.429` | `ship the single-writer SQLite patch period.` |
+| `base\|t=8\|ctx=384_fvad` | `142 ms` | `898 ms` | `987 ms` | `834–1,031` | `348 / 835 MiB` | `0.571` | `Ship the single-writer SQ light patch period.` |
+| **`base\|t=8\|ctx=256_fvad`** | `202 ms` | **`858 ms`** | **`919 ms`** | `802–929` | `348 / 835 MiB` | **`0.429`** | `Ship the single-writer SQLite patch period.` |
+| `tiny-en\|t=8\|ctx=1500` | `102 ms` | `689 ms` | `726 ms` | `643–761` | `235 / 722 MiB` | `0.429` | `Ship the single writer-esque U-light patch period.` |
+| `tiny-en\|t=8\|ctx=384_fvad` | `94 ms` | **`428 ms`** | **`489 ms`** | `398–505` | `235 / 722 MiB` | `0.429` | `ship the single writer-esque U-light patch period.` |
+
+*(Peak Private Bytes is `~835 MiB` on `whisper-base` vs `~348 MiB` Working Set because `whisper.cpp` reserves static buffers inside `WhisperContext`.)*
+
+### F. Separate Optional RTX 4050 CUDA GPU Results (`--features gpu-cuda`, CUDA `v13.5`)
+
+Built cleanly on Windows MSVC with `EXIT=0` (binary delta: `+25.86 MiB` — `41.57 MiB` vs `14.45 MiB` CPU `/O2`). Dynamically links `cudart64`/`cublas64`/`cublasLt64` from CUDA `v13.5` (not bundled). Measured separately from CPU baseline:
+
+| Model (RTX 4050 Laptop, 6 GiB) | `short_command` (`n=20`, `ctx=1500`) | `short_command` (tuned `fvad`) | `note_30s` RTF | `passage_5m` RTF / WER | Peak VRAM |
+|---|---|---|---:|---|---:|
+| **`whisper-base`** | **`128.4 ms` p50** / `137.5 ms` p95 (cold `613 ms`) | `102.9 ms` (`ctx=256_fvad`, `"SQLite"` exact) | **`0.016`** (`643 ms`) | **`0.014`** (`4.23 s`) / **`0.048`** | `495 MiB` |
+| `whisper-tiny-en` | **`94.3 ms` p50** / `100.8 ms` p95 (cold `397 ms`) | `78.6 ms` (`ctx=384_fvad`) | **`0.012`** (`471 ms`) | **`0.010`** (`3.13 s`) / `0.082` | `383 MiB` |
+
+*(On `whisper-base` short clips, RTX 4050 CUDA is **`12.8×` faster than `/O2` CPU** and **`103.1×` faster than the unoptimized `v1.0.1` `/Od` CPU build**.)*
+
+### G. Language Coverage (Honest Status)
+
+| Language / Accent | Status | Notes |
+|---|---|---|
+| English (`en-US`, SAPI synthetic, 7 WAVs) | **Measured** | Tables above |
+| Indian English (`en-IN`) | **Pending** | Zero `en-IN` local TTS voices or physical speaker fixtures on host |
+| Tamil (`ta-IN`) | **Pending** | Zero `ta-IN` local TTS voices or physical speaker fixtures on host |
+| Tanglish (Tamil–English code-switching) | **Pending** | Zero Tanglish fixtures on host |
 - Raw WER penalizes hyphenation/punctuation/spoken-keyword differences (e.g., `"single-writer"` vs `"single writer"`, `"."` vs `"period"` in `short_command.wav`). Both `immediate_speech.wav` and `final_syllable.wav` retained opening and closing words cleanly.
 
 *(VAD-only benchmark on all 10 fixtures: `10/10 ok`, `passage_5m.wav` in `27 ms`, RTF `0.000`.)*

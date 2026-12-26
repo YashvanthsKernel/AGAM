@@ -16,7 +16,7 @@ pub use registry::{BackendRegistry, detect_iso639_1, supports_language};
 #[cfg(feature = "asr-sherpa")]
 pub use sherpa::{MoonshinePaths, ParakeetPaths, SherpaMoonshineEngine, SherpaParakeetEngine};
 #[cfg(feature = "asr-whisper")]
-pub use whisper::WhisperEngine;
+pub use whisper::{WhisperEngine, WhisperParamsConfig};
 
 /// Construct a local [`WhisperEngine`] when `agam-asr` is built with the `asr-whisper` feature.
 /// Returns `None` on builds without `asr-whisper` so downstream crates like `agam-engine`

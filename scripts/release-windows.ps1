@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
     Build a redacted, allowlist-staged Windows release bundle and per-user NSIS installer for Agam.
 .DESCRIPTION
@@ -54,6 +54,9 @@ try {
         $prevPath = $env:PATH
         $prevLibclang = $env:LIBCLANG_PATH
         $prevCmake = $env:CMAKE
+        $prevCFlagsRel = $env:CMAKE_C_FLAGS_RELEASE
+        $prevCxxFlagsRel = $env:CMAKE_CXX_FLAGS_RELEASE
+        $prevGgmlNative = $env:GGML_NATIVE
         if (-not (Get-Command cmake -ErrorAction SilentlyContinue) -and (Test-Path "C:\Program Files\CMake\bin\cmake.exe")) {
             $env:PATH = "C:\Program Files\CMake\bin;$env:PATH"
             if (-not $env:CMAKE) { $env:CMAKE = "C:\Program Files\CMake\bin\cmake.exe" }
@@ -73,16 +76,39 @@ try {
         $prevRustFlags = $env:RUSTFLAGS
         try {
             $env:RUSTFLAGS = if ($prevRustFlags) { "$prevRustFlags $remapFlags" } else { $remapFlags }
-            Write-Host "Building release binaries (version $Version, path-redacted)..."
+            # Force MSVC /O2 optimization for whisper-rs-sys / ggml-cpu (defaults to /Od otherwise!)
+            # and disable host-specific AVX2/FMA codegen for portable x64 distribution.
+            if (-not $env:CMAKE_C_FLAGS_RELEASE) { $env:CMAKE_C_FLAGS_RELEASE = "/O2 /Ob2 /DNDEBUG" }
+            if (-not $env:CMAKE_CXX_FLAGS_RELEASE) { $env:CMAKE_CXX_FLAGS_RELEASE = "/O2 /Ob2 /DNDEBUG" }
+            if (-not $env:GGML_NATIVE) { $env:GGML_NATIVE = "OFF" }
+
+            Write-Host "Building release binaries (version $Version, path-redacted, CMAKE_C_FLAGS_RELEASE='$env:CMAKE_C_FLAGS_RELEASE', GGML_NATIVE=$env:GGML_NATIVE)..."
             cargo build --release --locked -p agam -p agam-cli
             if ($LASTEXITCODE -ne 0) {
                 throw "cargo build --release failed with exit code $LASTEXITCODE"
+            }
+
+            # Verify ggml-cpu actually compiled with /O2 when CL.command.1.tlog is present.
+            $tlog = Get-ChildItem -Path (Join-Path $RepoRoot "target\release\build") -Filter "CL.command.1.tlog" -Recurse -ErrorAction SilentlyContinue |
+                Where-Object { $_.FullName -like "*whisper-rs-sys*ggml-cpu*" } |
+                Sort-Object LastWriteTime -Descending |
+                Select-Object -First 1
+            if ($tlog) {
+                $tlogText = Get-Content -Raw -Encoding Unicode $tlog.FullName -ErrorAction SilentlyContinue
+                if ($tlogText -and ($tlogText -match "/O2")) {
+                    Write-Host "Verified ggml-cpu release optimization (/O2) in CL.command.1.tlog"
+                } else {
+                    Write-Warning "CL.command.1.tlog found at $($tlog.FullName) without /O2 flag — check whisper-rs-sys CMake flags!"
+                }
             }
         } finally {
             $env:RUSTFLAGS = $prevRustFlags
             $env:PATH = $prevPath
             $env:LIBCLANG_PATH = $prevLibclang
             $env:CMAKE = $prevCmake
+            $env:CMAKE_C_FLAGS_RELEASE = $prevCFlagsRel
+            $env:CMAKE_CXX_FLAGS_RELEASE = $prevCxxFlagsRel
+            $env:GGML_NATIVE = $prevGgmlNative
         }
     }
 
