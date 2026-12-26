@@ -145,7 +145,7 @@ dependencies = [
 
 [[package]]
 name = "agam"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "agam-core",
  "agam-engine",
@@ -162,7 +162,7 @@ dependencies = [
 
 [[package]]
 name = "agam-asr"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "agam-core",
  "arc-swap",
@@ -183,7 +183,7 @@ dependencies = [
 
 [[package]]
 name = "agam-audio"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "agam-core",
  "cpal",
@@ -199,7 +199,7 @@ dependencies = [
 
 [[package]]
 name = "agam-cli"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "agam-asr",
  "agam-audio",
@@ -224,7 +224,7 @@ dependencies = [
 
 [[package]]
 name = "agam-core"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "directories",
  "serde",
@@ -239,7 +239,7 @@ dependencies = [
 
 [[package]]
 name = "agam-engine"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "agam-asr",
  "agam-audio",
@@ -260,7 +260,7 @@ dependencies = [
 
 [[package]]
 name = "agam-llm"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "agam-core",
  "arc-swap",
@@ -277,7 +277,7 @@ dependencies = [
 
 [[package]]
 name = "agam-meeting"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "agam-asr",
  "agam-core",
@@ -296,7 +296,7 @@ dependencies = [
 
 [[package]]
 name = "agam-models"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "agam-core",
  "futures",
@@ -313,7 +313,7 @@ dependencies = [
 
 [[package]]
 name = "agam-platform"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "agam-core",
  "arboard",
@@ -337,7 +337,7 @@ dependencies = [
 
 [[package]]
 name = "agam-store"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "agam-core",
  "chrono",
@@ -352,7 +352,7 @@ dependencies = [
 
 [[package]]
 name = "agam-text"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "agam-core",
  "aho-corasick",
@@ -363,7 +363,7 @@ dependencies = [
 
 [[package]]
 name = "agam-ui"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "agam-core",
  "agam-engine",

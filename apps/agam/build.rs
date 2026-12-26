@@ -28,11 +28,15 @@ fn embed_windows_icon() {
         .trim_start_matches("\\\\?\\")
         .to_string();
 
+    let ver = env!("CARGO_PKG_VERSION");
+    let major = env!("CARGO_PKG_VERSION_MAJOR");
+    let minor = env!("CARGO_PKG_VERSION_MINOR");
+    let patch = env!("CARGO_PKG_VERSION_PATCH");
     let rc_contents = format!(
         "1 ICON \"{escaped_icon}\"\n\
 1 VERSIONINFO\n\
-FILEVERSION 0,1,0,0\n\
-PRODUCTVERSION 0,1,0,0\n\
+FILEVERSION {major},{minor},{patch},0\n\
+PRODUCTVERSION {major},{minor},{patch},0\n\
 BEGIN\n\
   BLOCK \"StringFileInfo\"\n\
   BEGIN\n\
@@ -41,8 +45,8 @@ BEGIN\n\
       VALUE \"FileDescription\", \"Agam — On-device dictation for Windows\"\n\
       VALUE \"ProductName\", \"Agam\"\n\
       VALUE \"OriginalFilename\", \"agam.exe\"\n\
-      VALUE \"FileVersion\", \"0.1.0\"\n\
-      VALUE \"ProductVersion\", \"0.1.0\"\n\
+      VALUE \"FileVersion\", \"{ver}\"\n\
+      VALUE \"ProductVersion\", \"{ver}\"\n\
     END\n\
   END\n\
   BLOCK \"VarFileInfo\"\n\

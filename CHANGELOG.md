@@ -5,7 +5,16 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Sem
 
 ## [Unreleased]
 
+## [1.0.0] - 2026-12-26
+
+### Changed
+- Bumped workspace, PE `VERSIONINFO`, and Windows installer metadata to `1.0.0` (`apps/agam/build.rs` now reads `CARGO_PKG_VERSION*` dynamically).
+- Updated repository and homepage URLs to `https://github.com/YashvanthsKernel/AGAM`.
+- Hardened `release-windows.yml` NSIS discovery by adding `C:\Program Files (x86)\NSIS` to `GITHUB_PATH` after Chocolatey install.
+
 ### Added
+- **Agam Brand Kit Identity & Theme:** Approved black inward spiral on `#FFEA58` yellow, multi-resolution `agam.ico` embedded into `agam.exe` (9 sizes), OFL-1.1 static fonts (`Manrope`, `Inter`, `Noto Sans Tamil`, `JetBrains Mono`), light/dark theme toggle synced with Win32 DWM title bar, dynamic push-to-talk keycaps, and quiet `#101010` floating pill with yellow real-input listening bars.
+- **Performance & Reliability:** Event-driven `MenuEvent::set_event_handler` (zero idle tray polling), recording-only waveform timer, dirty-checked tray setters, lazy tab hydration, `Condvar`-parked hotkey ticker, `-66.0%` Hub-open idle CPU, audio xrun vs disconnect separation + full ring-buffer tail drain, `GetClipboardSequenceNumber()` & foreground-`HWND` insertion guards, reusable MTA UIA worker thread, indexed `stats_totals()` + SQLite V2 migration (`0.352 ms` FTS5 on 10k rows), and 130 passing unit/integration tests.
 - **Packaging & OSS Release Readiness:** Per-user Windows NSIS installer script (`packaging/windows/agam.nsi`), release builder (`scripts/release-windows.ps1`) with `--remap-path-prefix` path redaction and SHA-256 manifest generation, GitHub Actions CI/draft-release workflows, `THIRD_PARTY_NOTICES.md`, CycloneDX-style `docs/SBOM.json`, `docs/PROVENANCE.md`, `docs/RELEASE_RUNBOOK.md`, `LICENSE-MIT`, `LICENSE-APACHE`, `CONTRIBUTING.md`, `SECURITY.md`, `PRIVACY.md`, and issue templates.
 
 ## [0.1.0] - 2026-12-26
