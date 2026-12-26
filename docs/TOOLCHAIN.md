@@ -14,7 +14,7 @@ Agam keeps machine-specific paths out of `.cargo/config.toml` so the workspace b
 | `libclang` (bindgen) | `23.1.7` | `C:\Program Files\LLVM\bin\libclang.dll` |
 | CUDA Toolkit (`nvcc`) | `13.5` (`V13.5.37`) | `C:\Program Files\NVIDIA GPU Computing Toolkit\CUDA\v13.5\bin\nvcc.exe` |
 | GPU | NVIDIA RTX 4050 Laptop GPU (`6141 MiB`) | — |
-| Ollama | Local install | `C:\Users\YASH-LOQ\AppData\Local\Programs\Ollama\ollama.exe` |
+| Ollama | Local install | `%LOCALAPPDATA%\Programs\Ollama\ollama.exe` |
 
 ### PowerShell Tips for Native / CUDA Builds
 

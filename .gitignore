@@ -1,5 +1,6 @@
 # Build artifacts
 /target
+/dist
 
 # Local model weights and downloads
 /models
