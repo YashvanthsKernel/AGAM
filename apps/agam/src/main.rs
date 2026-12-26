@@ -114,7 +114,7 @@ fn main() -> anyhow::Result<()> {
     let ui_result = app.run();
 
     // Ensure the engine actor shuts down cleanly after the UI event loop exits.
-    let _ = rt.block_on(async {
+    rt.block_on(async {
         let _ = engine_handle
             .send(agam_engine::EngineCommand::Shutdown)
             .await;
