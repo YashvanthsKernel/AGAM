@@ -42,9 +42,24 @@ impl WindowsInserter {
         Ok(())
     }
 
-    fn insert_via_clipboard(&self, text: &str, use_shift_insert: bool) -> Result<PasteOutcome> {
+    fn insert_via_clipboard(
+        &self,
+        text: &str,
+        use_shift_insert: bool,
+        expected_window_id: Option<u64>,
+    ) -> Result<PasteOutcome> {
         let snapshot = clipboard::snapshot_clipboard().ok();
-        clipboard::set_unicode_text(text)?;
+        let seq_after_set = clipboard::set_unicode_text(text)?;
+
+        // Guard against pasting into a different window if focus shifted mid-transcription.
+        if let Some(expected) = expected_window_id {
+            let current = context::active_foreground_window_id();
+            if current != Some(expected) {
+                return Ok(PasteOutcome::ClipboardOnly {
+                    reason: "active window changed before paste".into(),
+                });
+            }
+        }
 
         let inputs = build_paste_inputs(use_shift_insert);
         let send_res = Self::send_inputs(&inputs);
@@ -54,10 +69,16 @@ impl WindowsInserter {
             thread::sleep(PASTE_RESTORE_DELAY);
         }
 
-        if let Some(snap) = snapshot
-            && let Err(e) = clipboard::restore_snapshot(&snap)
-        {
-            tracing::warn!(error = %e, "failed to restore previous clipboard snapshot");
+        if let Some(snap) = snapshot {
+            match clipboard::restore_snapshot_if_unchanged(&snap, seq_after_set) {
+                Ok(true) => {}
+                Ok(false) => {
+                    tracing::info!("clipboard changed externally during paste; skipping restore");
+                }
+                Err(e) => {
+                    tracing::warn!(error = %e, "failed to restore previous clipboard snapshot");
+                }
+            }
         }
 
         match send_res {
@@ -86,27 +107,49 @@ impl Default for WindowsInserter {
 
 impl Inserter for WindowsInserter {
     fn insert(&self, text: &str, strategy: InsertStrategy) -> Result<PasteOutcome> {
+        self.insert_for_window(text, strategy, None)
+    }
+
+    fn insert_for_window(
+        &self,
+        text: &str,
+        strategy: InsertStrategy,
+        expected_window_id: Option<u64>,
+    ) -> Result<PasteOutcome> {
         if text.is_empty() {
             return Ok(PasteOutcome::Pasted);
         }
 
         match strategy {
             InsertStrategy::ClipboardOnly => {
-                clipboard::set_unicode_text(text)?;
+                let _ = clipboard::set_unicode_text(text)?;
                 Ok(PasteOutcome::ClipboardOnly {
                     reason: "clipboard_only strategy requested".into(),
                 })
             }
-            InsertStrategy::KeystrokeTyping => self.insert_via_unicode_typing(text),
+            InsertStrategy::KeystrokeTyping => {
+                if let Some(expected) = expected_window_id
+                    && context::active_foreground_window_id() != Some(expected)
+                {
+                    let _ = clipboard::set_unicode_text(text)?;
+                    return Ok(PasteOutcome::ClipboardOnly {
+                        reason: "active window changed before typing".into(),
+                    });
+                }
+                self.insert_via_unicode_typing(text)
+            }
             InsertStrategy::ClipboardPaste => {
                 let is_terminal = Self::detect_terminal_active();
-                self.insert_via_clipboard(text, is_terminal)
+                self.insert_via_clipboard(text, is_terminal, expected_window_id)
             }
             InsertStrategy::Auto => {
                 let is_terminal = Self::detect_terminal_active();
-                match self.insert_via_clipboard(text, is_terminal) {
+                match self.insert_via_clipboard(text, is_terminal, expected_window_id) {
                     Ok(PasteOutcome::Pasted) => Ok(PasteOutcome::Pasted),
                     Ok(PasteOutcome::ClipboardOnly { reason }) => {
+                        if reason.contains("active window changed") {
+                            return Ok(PasteOutcome::ClipboardOnly { reason });
+                        }
                         tracing::debug!(reason = %reason, "falling back to unicode typing");
                         match self.insert_via_unicode_typing(text) {
                             Ok(outcome) => Ok(outcome),

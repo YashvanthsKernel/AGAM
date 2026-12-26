@@ -4,8 +4,8 @@ use std::time::Duration;
 use agam_core::{AgamError, Result};
 use windows::Win32::Foundation::{HANDLE, HGLOBAL, HWND};
 use windows::Win32::System::DataExchange::{
-    CloseClipboard, EmptyClipboard, EnumClipboardFormats, GetClipboardData, OpenClipboard,
-    SetClipboardData,
+    CloseClipboard, EmptyClipboard, EnumClipboardFormats, GetClipboardData,
+    GetClipboardSequenceNumber, OpenClipboard, SetClipboardData,
 };
 use windows::Win32::System::Memory::{
     GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock,
@@ -13,6 +13,20 @@ use windows::Win32::System::Memory::{
 
 /// Standard Win32 `CF_UNICODETEXT` clipboard format ID.
 pub const CF_UNICODETEXT: u32 = 13;
+
+/// Total memory budget across all snapshotted clipboard formats (prevents RAM spikes on huge images).
+pub const MAX_SNAPSHOT_TOTAL_BYTES: usize = 64 * 1024 * 1024;
+
+/// Return the OS-maintained monotonic clipboard sequence number.
+/// Incremented every time any process modifies clipboard contents.
+pub fn clipboard_sequence_number() -> u32 {
+    unsafe { GetClipboardSequenceNumber() }
+}
+
+/// Pure helper determining whether restoring a snapshot would overwrite a newer clipboard change.
+pub fn should_restore_clipboard(expected_seq_after_set: u32, current_seq: u32) -> bool {
+    expected_seq_after_set != 0 && expected_seq_after_set == current_seq
+}
 
 /// Standard memory-backed clipboard formats that can be safely copied via `GlobalLock`/`GlobalSize`.
 /// GDI/owner-drawn handles (bitmaps, palettes, metafiles, owner-display) are skipped safely.
@@ -119,6 +133,7 @@ impl Drop for ClipboardGuard {
 pub fn snapshot_clipboard() -> Result<ClipboardSnapshot> {
     let _guard = ClipboardGuard::open_with_retry(10, Duration::from_millis(12))?;
     let mut entries = Vec::new();
+    let mut total_bytes: usize = 0;
     let mut fmt = 0u32;
 
     unsafe {
@@ -138,8 +153,14 @@ pub fn snapshot_clipboard() -> Result<ClipboardSnapshot> {
             }
             let hglobal = HGLOBAL(handle.0);
             let size = GlobalSize(hglobal);
-            if size == 0 || size > 64 * 1024 * 1024 {
-                // Skip empty or unreasonably huge (>64 MiB) entries safely.
+            if size == 0 || total_bytes.saturating_add(size) > MAX_SNAPSHOT_TOTAL_BYTES {
+                // Enforce a hard total budget across all formats so huge images never spike RAM.
+                tracing::debug!(
+                    format = fmt,
+                    size,
+                    total_bytes,
+                    "skipping clipboard format exceeding total snapshot cap"
+                );
                 continue;
             }
             let ptr = GlobalLock(hglobal);
@@ -148,6 +169,7 @@ pub fn snapshot_clipboard() -> Result<ClipboardSnapshot> {
             }
             let bytes = std::slice::from_raw_parts(ptr as *const u8, size).to_vec();
             let _ = GlobalUnlock(hglobal);
+            total_bytes = total_bytes.saturating_add(size);
             entries.push(ClipboardFormatEntry { format: fmt, bytes });
         }
     }
@@ -155,8 +177,9 @@ pub fn snapshot_clipboard() -> Result<ClipboardSnapshot> {
     Ok(ClipboardSnapshot { entries })
 }
 
-/// Replace clipboard contents with UTF-16 `CF_UNICODETEXT`.
-pub fn set_unicode_text(text: &str) -> Result<()> {
+/// Replace clipboard contents with UTF-16 `CF_UNICODETEXT`, returning the resulting
+/// Win32 clipboard sequence number so callers can detect concurrent external writes.
+pub fn set_unicode_text(text: &str) -> Result<u32> {
     let bytes = ClipboardSnapshot::encode_unicode_text(text);
     let _guard = ClipboardGuard::open_with_retry(10, Duration::from_millis(12))?;
 
@@ -165,12 +188,31 @@ pub fn set_unicode_text(text: &str) -> Result<()> {
         write_global_format(CF_UNICODETEXT, &bytes)?;
     }
 
-    Ok(())
+    Ok(clipboard_sequence_number())
 }
 
-/// Restore a previously captured multi-format clipboard snapshot.
-pub fn restore_snapshot(snapshot: &ClipboardSnapshot) -> Result<()> {
+/// Restore a previously captured multi-format clipboard snapshot only if the clipboard
+/// sequence number still matches `expected_seq_after_set`. Returns `Ok(true)` if restored,
+/// or `Ok(false)` if an external copy occurred during the paste window (left untouched).
+pub fn restore_snapshot_if_unchanged(
+    snapshot: &ClipboardSnapshot,
+    expected_seq_after_set: u32,
+) -> Result<bool> {
+    let current = clipboard_sequence_number();
+    if !should_restore_clipboard(expected_seq_after_set, current) {
+        tracing::debug!(
+            expected = expected_seq_after_set,
+            current,
+            "skipping clipboard restore because clipboard changed externally"
+        );
+        return Ok(false);
+    }
     let _guard = ClipboardGuard::open_with_retry(10, Duration::from_millis(12))?;
+    // Re-check after acquiring clipboard lock to close the TOCTOU window.
+    let locked_seq = clipboard_sequence_number();
+    if !should_restore_clipboard(expected_seq_after_set, locked_seq) {
+        return Ok(false);
+    }
 
     unsafe {
         EmptyClipboard()
@@ -186,7 +228,7 @@ pub fn restore_snapshot(snapshot: &ClipboardSnapshot) -> Result<()> {
         }
     }
 
-    Ok(())
+    Ok(true)
 }
 
 unsafe fn write_global_format(format: u32, bytes: &[u8]) -> Result<()> {
@@ -264,5 +306,12 @@ mod tests {
         };
         assert!(!snap.is_empty());
         assert_eq!(snap.format_ids(), vec![CF_UNICODETEXT, 0xC001]);
+    }
+
+    #[test]
+    fn sequence_guard_prevents_external_clipboard_overwrite() {
+        assert!(should_restore_clipboard(42, 42));
+        assert!(!should_restore_clipboard(42, 43));
+        assert!(!should_restore_clipboard(0, 0));
     }
 }

@@ -38,6 +38,7 @@ struct ActiveCapture {
     hands_free: bool,
     context: AppContext,
     textbox: TextBoxInfo,
+    target_window_id: Option<u64>,
     stream: Option<Box<dyn AudioCaptureStream>>,
     frame_rx: mpsc::Receiver<AudioFrame>,
     samples: Vec<f32>,
@@ -56,6 +57,7 @@ struct ArmingState {
     hands_free: bool,
     context: AppContext,
     textbox: TextBoxInfo,
+    target_window_id: Option<u64>,
     deadline: std::pin::Pin<Box<Sleep>>,
 }
 
@@ -77,6 +79,58 @@ struct PendingEditCheck {
     original_before_caret: String,
     app_name: String,
     deadline: std::pin::Pin<Box<Sleep>>,
+}
+
+/// Run wrong-window focus check and Win32/OS text insertion off the Tokio worker thread.
+async fn insert_with_focus_guard(
+    platform: Arc<dyn Platform>,
+    text: String,
+    strategy: InsertStrategy,
+    target_app_name: String,
+    target_window_id: Option<u64>,
+) -> PasteOutcome {
+    match tokio::task::spawn_blocking(move || {
+        if strategy != InsertStrategy::ClipboardOnly {
+            let current_window_id = platform.context().active_window_id();
+            if target_window_id.is_some() && current_window_id != target_window_id {
+                let _ = platform
+                    .inserter()
+                    .insert(&text, InsertStrategy::ClipboardOnly);
+                return PasteOutcome::ClipboardOnly {
+                    reason: "active window changed before paste".into(),
+                };
+            }
+            if target_window_id.is_none()
+                && !target_app_name.is_empty()
+                && let Ok(cur_ctx) = platform.context().active_context()
+                && !cur_ctx.app_name.is_empty()
+                && !cur_ctx.app_name.eq_ignore_ascii_case(&target_app_name)
+            {
+                let _ = platform
+                    .inserter()
+                    .insert(&text, InsertStrategy::ClipboardOnly);
+                return PasteOutcome::ClipboardOnly {
+                    reason: format!(
+                        "active app changed ({target_app_name} -> {}) before paste",
+                        cur_ctx.app_name
+                    ),
+                };
+            }
+        }
+
+        match platform
+            .inserter()
+            .insert_for_window(&text, strategy, target_window_id)
+        {
+            Ok(o) => o,
+            Err(e) => PasteOutcome::Failed(e.to_string()),
+        }
+    })
+    .await
+    {
+        Ok(outcome) => outcome,
+        Err(e) => PasteOutcome::Failed(format!("inserter worker panicked: {e}")),
+    }
 }
 
 /// Core Tokio actor orchestrating Agam's dictation, polish, command, scratchpad,
@@ -328,6 +382,7 @@ impl AgamEngine {
     }
 
     fn set_state(&mut self, next: DictationState) {
+        self.platform.hotkeys().set_cancel_active(next.is_active());
         self.state = next.clone();
         self.emit(AgamEvent::StateChanged {
             state: next,
@@ -535,7 +590,12 @@ impl AgamEngine {
         match event {
             HotkeyEvent::Pressed(HotkeyKind::PushToTalk) => {
                 if self.arming.is_none() && self.capture.is_none() && !self.state.is_active() {
-                    let hold = Duration::from_millis(self.config.hotkeys.hold_threshold_ms);
+                    // Avoid double hold-threshold latency when the platform hook already waited.
+                    let hold = if self.platform.hotkeys().hold_already_enforced() {
+                        Duration::ZERO
+                    } else {
+                        Duration::from_millis(self.config.hotkeys.hold_threshold_ms)
+                    };
                     self.begin_capture(DictationMode::Dictation, false, hold)
                         .await;
                 }
@@ -611,20 +671,21 @@ impl AgamEngine {
             return;
         }
 
-        // Capture focused app context and textbox snapshot BEFORE any focus shifts.
+        // Capture focused app context, window handle, and textbox snapshot once BEFORE any focus shifts.
+        let target_window_id = self.platform.context().active_window_id();
         let textbox = self
             .platform
             .context()
             .focused_textbox()
             .unwrap_or_default();
-        let mut context = self
-            .platform
-            .context()
-            .active_context()
-            .unwrap_or_else(|_| textbox.app_context.clone());
-        if context.app_name.is_empty() && !textbox.app_context.app_name.is_empty() {
-            context = textbox.app_context.clone();
-        }
+        let context = if !textbox.app_context.app_name.is_empty() {
+            textbox.app_context.clone()
+        } else {
+            self.platform
+                .context()
+                .active_context()
+                .unwrap_or_else(|_| textbox.app_context.clone())
+        };
 
         self.mode = mode;
 
@@ -661,6 +722,7 @@ impl AgamEngine {
             hands_free,
             context,
             textbox,
+            target_window_id,
             deadline: Box::pin(tokio::time::sleep(arm_delay)),
         });
 
@@ -705,6 +767,7 @@ impl AgamEngine {
             hands_free: arm.hands_free,
             context: arm.context,
             textbox: arm.textbox,
+            target_window_id: arm.target_window_id,
             stream: Some(stream),
             frame_rx,
             samples: Vec::new(),
@@ -834,7 +897,9 @@ impl AgamEngine {
             Vec::new()
         };
 
+        // Release the duplicate frame buffer immediately once authoritative stream samples arrive.
         let samples = if !stream_samples.is_empty() {
+            drop(cap.samples);
             stream_samples
         } else {
             cap.samples
@@ -849,14 +914,11 @@ impl AgamEngine {
             session.cancel();
         }
 
-        // Load dictionary entries / snippets / hotwords from Store.
-        let stored_dict = self.store.list_dictionary(false).await.unwrap_or_default();
-        let stored_snippets = self.store.list_dictionary(true).await.unwrap_or_default();
-        let mut all_dict_entries = stored_dict;
-        all_dict_entries.extend(stored_snippets);
+        // Load dictionary entries and snippets in a single query (`false` returns all rows).
+        let all_dict_entries = self.store.list_dictionary(false).await.unwrap_or_default();
         let (dict_entries, snippets, hotwords) = convert_dictionary_entries(&all_dict_entries);
 
-        // 1. Transcribe
+        // 1. Transcribe (cancellable via Cancel / Escape / Shutdown).
         self.set_state(DictationState::Transcribing);
         let asr_opts = AsrOptions {
             language: self.config.asr.language.clone(),
@@ -864,26 +926,36 @@ impl AgamEngine {
             ..Default::default()
         };
         let asr_started = Instant::now();
-        let transcript = match self
-            .asr_registry
-            .transcribe_with_routing(
-                &self.config.asr,
-                Some(&cap.context.app_name),
-                &samples,
-                sample_rate,
-                &asr_opts,
-            )
-            .await
-        {
-            Ok(t) => t,
-            Err(e) => {
-                let msg = format!("transcription failed: {e}");
-                self.emit(AgamEvent::Error {
-                    stage: "asr".into(),
-                    message: msg.clone(),
-                });
-                self.set_state(DictationState::Error(msg));
-                self.settle_to_idle().await;
+        let asr_registry = Arc::clone(&self.asr_registry);
+        let asr_cfg = self.config.asr.clone();
+        let asr_app = cap.context.app_name.clone();
+        let transcribe_fut = asr_registry.transcribe_with_routing(
+            &asr_cfg,
+            Some(&asr_app),
+            &samples,
+            sample_rate,
+            &asr_opts,
+        );
+        let transcript = tokio::select! {
+            res = transcribe_fut => match res {
+                Ok(t) => t,
+                Err(e) => {
+                    let msg = format!("transcription failed: {e}");
+                    self.emit(AgamEvent::Error {
+                        stage: "asr".into(),
+                        message: msg.clone(),
+                    });
+                    self.set_state(DictationState::Error(msg));
+                    self.settle_to_idle().await;
+                    return;
+                }
+            },
+            cancelled = self.wait_for_cancel() => {
+                if cancelled {
+                    self.set_state(DictationState::Cancelled);
+                    self.settle_to_idle().await;
+                    return;
+                }
                 return;
             }
         };
@@ -925,6 +997,7 @@ impl AgamEngine {
                 self.complete_dictation(
                     cap.context,
                     cap.textbox,
+                    cap.target_window_id,
                     samples,
                     sample_rate,
                     duration_ms,
@@ -1033,11 +1106,29 @@ impl AgamEngine {
         }
     }
 
+    async fn wait_for_cancel(&mut self) -> bool {
+        loop {
+            tokio::select! {
+                cmd = self.cmd_rx.recv() => match cmd {
+                    Some(EngineCommand::Cancel) => return true,
+                    Some(EngineCommand::Shutdown) | None => return false,
+                    Some(_) => {}
+                },
+                hk = self.hotkey_rx.recv() => match hk {
+                    Some(HotkeyEvent::Pressed(HotkeyKind::Cancel)) => return true,
+                    None => return std::future::pending::<bool>().await,
+                    Some(_) => {}
+                }
+            }
+        }
+    }
+
     #[allow(clippy::too_many_arguments)]
     async fn complete_dictation(
         &mut self,
         context: AppContext,
         textbox: TextBoxInfo,
+        target_window_id: Option<u64>,
         samples: Vec<f32>,
         sample_rate: u32,
         duration_ms: u64,
@@ -1062,33 +1153,34 @@ impl AgamEngine {
             )
             .await;
 
-        // 4. Insert text (or ClipboardOnly fallback when target is not editable)
+        // 4. Insert text (or ClipboardOnly fallback when target is not editable or focus shifted)
         self.set_state(DictationState::Inserting);
         self.last_dictated_text = Some(final_text.clone());
 
         let outcome = if !textbox.is_editable {
-            match self
-                .platform
-                .inserter()
-                .insert(&final_text, InsertStrategy::ClipboardOnly)
+            match insert_with_focus_guard(
+                Arc::clone(&self.platform),
+                final_text.clone(),
+                InsertStrategy::ClipboardOnly,
+                context.app_name.clone(),
+                target_window_id,
+            )
+            .await
             {
-                Ok(PasteOutcome::Pasted | PasteOutcome::Typed) => PasteOutcome::ClipboardOnly {
+                PasteOutcome::Pasted | PasteOutcome::Typed => PasteOutcome::ClipboardOnly {
                     reason: "target not editable".into(),
                 },
-                Ok(other) => other,
-                Err(e) => PasteOutcome::ClipboardOnly {
-                    reason: format!("target not editable ({e})"),
-                },
+                other => other,
             }
         } else {
-            match self
-                .platform
-                .inserter()
-                .insert(&final_text, InsertStrategy::Auto)
-            {
-                Ok(o) => o,
-                Err(e) => PasteOutcome::Failed(e.to_string()),
-            }
+            insert_with_focus_guard(
+                Arc::clone(&self.platform),
+                final_text.clone(),
+                InsertStrategy::Auto,
+                context.app_name.clone(),
+                target_window_id,
+            )
+            .await
         };
 
         let lat_total_ms = total_started.elapsed().as_millis() as u64;

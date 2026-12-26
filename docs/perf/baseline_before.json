@@ -1,0 +1,356 @@
+{
+    "schema_version":  1,
+    "environment":  {
+                        "timestamp_utc":  "2026-12-26T12:53:20.0693680Z",
+                        "git_commit":  "9a133ecd3411bfff1049bdeda0e2a704306520e4",
+                        "git_dirty":  true,
+                        "os_caption":  "Microsoft Windows 11 Home Single Language",
+                        "os_version":  "10.0.26300",
+                        "os_build":  "26300",
+                        "os_arch":  "64-bit",
+                        "cpu_name":  "13th Gen Intel(R) Core(TM) i5-13450HX",
+                        "cpu_cores":  10,
+                        "cpu_logical":  16,
+                        "cpu_max_mhz":  2400,
+                        "ram_total_gib":  15.71,
+                        "gpu":  {
+                                    "name":  "NVIDIA GeForce RTX 4050 Laptop GPU",
+                                    "driver":  "581.86",
+                                    "mem_total_mb":  6141
+                                },
+                        "power_scheme":  "Power Scheme GUID: 381b4222-f694-41f0-9685-ff5bb260df2e  (Balanced)",
+                        "rustc_version":  "rustc 1.100.0 (0ef1bc386 2026-11-09)",
+                        "cargo_version":  "cargo 1.100.0 (3acc79c0c 2026-11-05)",
+                        "user_profile_note":  "Redacted as \u003cUSERPROFILE\u003e"
+                    },
+    "footprint":  {
+                      "agam_exe_bytes":  35031552,
+                      "agam_exe_mib":  33.41,
+                      "agam_cli_exe_bytes":  11719168,
+                      "agam_cli_exe_mib":  11.18,
+                      "binaries_total_mib":  44.58,
+                      "installer":  null,
+                      "optional_models":  [
+                                              {
+                                                  "id":  "silero-vad-v5",
+                                                  "kind":  "vad",
+                                                  "size_bytes":  2327524,
+                                                  "size_mib":  2.22,
+                                                  "sha256_verified":  true
+                                              },
+                                              {
+                                                  "id":  "sherpa-parakeet",
+                                                  "kind":  "asr",
+                                                  "size_bytes":  486539264,
+                                                  "size_mib":  464,
+                                                  "sha256_verified":  false
+                                              },
+                                              {
+                                                  "id":  "sherpa-moonshine-base",
+                                                  "kind":  "asr",
+                                                  "size_bytes":  128000000,
+                                                  "size_mib":  122.07,
+                                                  "sha256_verified":  false
+                                              },
+                                              {
+                                                  "id":  "whisper-turbo",
+                                                  "kind":  "asr",
+                                                  "size_bytes":  574041195,
+                                                  "size_mib":  547.45,
+                                                  "sha256_verified":  true
+                                              },
+                                              {
+                                                  "id":  "whisper-small",
+                                                  "kind":  "asr",
+                                                  "size_bytes":  487601967,
+                                                  "size_mib":  465.01,
+                                                  "sha256_verified":  true
+                                              },
+                                              {
+                                                  "id":  "whisper-base",
+                                                  "kind":  "asr",
+                                                  "size_bytes":  147951465,
+                                                  "size_mib":  141.1,
+                                                  "sha256_verified":  true
+                                              },
+                                              {
+                                                  "id":  "pyannote-segmentation-3.0",
+                                                  "kind":  "diarization",
+                                                  "size_bytes":  6000000,
+                                                  "size_mib":  5.72,
+                                                  "sha256_verified":  false
+                                              },
+                                              {
+                                                  "id":  "wespeaker-resnet34",
+                                                  "kind":  "diarization",
+                                                  "size_bytes":  26600000,
+                                                  "size_mib":  25.37,
+                                                  "sha256_verified":  false
+                                              }
+                                          ]
+                  },
+    "headless_smoke":  {
+                           "status":  "ok",
+                           "reps":  20,
+                           "cold_ms":  411.91,
+                           "warm_mean_ms":  216.52,
+                           "all_stats_ms":  {
+                                                "samples":  20,
+                                                "mean":  226.292,
+                                                "min":  170.62,
+                                                "p95":  324.91,
+                                                "max":  411.91,
+                                                "start":  411.91,
+                                                "end":  245.57,
+                                                "delta":  -166.34
+                                            },
+                           "raw_ms":  [
+                                          411.91,
+                                          324.91,
+                                          253,
+                                          200.53,
+                                          190.7,
+                                          224.87,
+                                          171.66,
+                                          182.01,
+                                          206.12,
+                                          206.6,
+                                          255.14,
+                                          249.86,
+                                          197.44,
+                                          171.52,
+                                          202.5,
+                                          182.58,
+                                          203.54,
+                                          170.62,
+                                          274.77,
+                                          245.57
+                                      ]
+                       },
+    "launch":  {
+                   "cold":  {
+                                "time_to_visible_hub_ms":  1886,
+                                "time_to_visible_overlay_ms":  2038,
+                                "time_to_ready_ms":  2488,
+                                "startup_private_mib":  89.21,
+                                "startup_working_set_mib":  124.96,
+                                "startup_handles":  584,
+                                "startup_threads":  36
+                            },
+                   "warm":  {
+                                "time_to_visible_hub_ms":  1616,
+                                "time_to_visible_overlay_ms":  1816,
+                                "time_to_ready_ms":  2216,
+                                "startup_private_mib":  89.02,
+                                "startup_working_set_mib":  124.84,
+                                "startup_handles":  582,
+                                "startup_threads":  36
+                            }
+               },
+    "idle":  {
+                 "requested_idle_seconds":  60,
+                 "sample_interval_ms":  1000,
+                 "hub_open":  {
+                                  "mode":  "hub_open",
+                                  "status":  "ok",
+                                  "duration_s_actual":  60.03,
+                                  "cpu_seconds_delta":  0.7812,
+                                  "cpu_pct_single_core_avg":  1.301,
+                                  "cpu_pct_total_avg":  0.081,
+                                  "cpu_pct_total":  {
+                                                        "samples":  60,
+                                                        "mean":  0.081,
+                                                        "min":  0,
+                                                        "p95":  0.291,
+                                                        "max":  0.295,
+                                                        "start":  0.193,
+                                                        "end":  0.096,
+                                                        "delta":  -0.097
+                                                    },
+                                  "cpu_pct_single_core":  {
+                                                              "samples":  60,
+                                                              "mean":  1.297,
+                                                              "min":  0,
+                                                              "p95":  4.658,
+                                                              "max":  4.723,
+                                                              "start":  3.085,
+                                                              "end":  1.544,
+                                                              "delta":  -1.541
+                                                          },
+                                  "private_mib":  {
+                                                      "samples":  60,
+                                                      "mean":  86.322,
+                                                      "min":  86.207,
+                                                      "p95":  86.34,
+                                                      "max":  86.34,
+                                                      "start":  86.258,
+                                                      "end":  86.207,
+                                                      "delta":  -0.051
+                                                  },
+                                  "working_set_mib":  {
+                                                          "samples":  60,
+                                                          "mean":  122.8,
+                                                          "min":  122.367,
+                                                          "p95":  122.859,
+                                                          "max":  122.859,
+                                                          "start":  122.367,
+                                                          "end":  122.848,
+                                                          "delta":  0.481
+                                                      },
+                                  "handles":  {
+                                                  "samples":  60,
+                                                  "mean":  591.217,
+                                                  "min":  584,
+                                                  "p95":  593,
+                                                  "max":  593,
+                                                  "start":  584,
+                                                  "end":  587,
+                                                  "delta":  3
+                                              },
+                                  "threads":  {
+                                                  "samples":  60,
+                                                  "mean":  36.617,
+                                                  "min":  33,
+                                                  "p95":  37,
+                                                  "max":  37,
+                                                  "start":  36,
+                                                  "end":  33,
+                                                  "delta":  -3
+                                              },
+                                  "disk_write_bytes":  {
+                                                           "samples":  8,
+                                                           "mean":  711,
+                                                           "min":  711,
+                                                           "p95":  711,
+                                                           "max":  711,
+                                                           "start":  711,
+                                                           "end":  711,
+                                                           "delta":  0
+                                                       },
+                                  "gpu_util_pct":  {
+                                                       "samples":  6,
+                                                       "mean":  0,
+                                                       "min":  0,
+                                                       "p95":  0,
+                                                       "max":  0,
+                                                       "start":  0,
+                                                       "end":  0,
+                                                       "delta":  0
+                                                   },
+                                  "gpu_mem_used_mb":  {
+                                                          "samples":  6,
+                                                          "mean":  0,
+                                                          "min":  0,
+                                                          "p95":  0,
+                                                          "max":  0,
+                                                          "start":  0,
+                                                          "end":  0,
+                                                          "delta":  0
+                                                      }
+                              },
+                 "tray_only":  {
+                                   "mode":  "tray_only",
+                                   "status":  "ok",
+                                   "duration_s_actual":  60.02,
+                                   "cpu_seconds_delta":  0.8125,
+                                   "cpu_pct_single_core_avg":  1.354,
+                                   "cpu_pct_total_avg":  0.085,
+                                   "cpu_pct_total":  {
+                                                         "samples":  60,
+                                                         "mean":  0.081,
+                                                         "min":  0,
+                                                         "p95":  0.199,
+                                                         "max":  0.293,
+                                                         "start":  0.29,
+                                                         "end":  0.097,
+                                                         "delta":  -0.193
+                                                     },
+                                   "cpu_pct_single_core":  {
+                                                               "samples":  60,
+                                                               "mean":  1.294,
+                                                               "min":  0,
+                                                               "p95":  3.177,
+                                                               "max":  4.695,
+                                                               "start":  4.647,
+                                                               "end":  1.553,
+                                                               "delta":  -3.094
+                                                           },
+                                   "private_mib":  {
+                                                       "samples":  60,
+                                                       "mean":  86.349,
+                                                       "min":  86.227,
+                                                       "p95":  86.367,
+                                                       "max":  86.367,
+                                                       "start":  86.285,
+                                                       "end":  86.227,
+                                                       "delta":  -0.058
+                                                   },
+                                   "working_set_mib":  {
+                                                           "samples":  60,
+                                                           "mean":  122.458,
+                                                           "min":  121.973,
+                                                           "p95":  122.512,
+                                                           "max":  122.512,
+                                                           "start":  121.973,
+                                                           "end":  122.488,
+                                                           "delta":  0.515
+                                                       },
+                                   "handles":  {
+                                                   "samples":  60,
+                                                   "mean":  591.417,
+                                                   "min":  584,
+                                                   "p95":  593,
+                                                   "max":  593,
+                                                   "start":  584,
+                                                   "end":  587,
+                                                   "delta":  3
+                                               },
+                                   "threads":  {
+                                                   "samples":  60,
+                                                   "mean":  36.583,
+                                                   "min":  33,
+                                                   "p95":  37,
+                                                   "max":  37,
+                                                   "start":  36,
+                                                   "end":  33,
+                                                   "delta":  -3
+                                               },
+                                   "disk_write_bytes":  {
+                                                            "samples":  8,
+                                                            "mean":  711,
+                                                            "min":  711,
+                                                            "p95":  711,
+                                                            "max":  711,
+                                                            "start":  711,
+                                                            "end":  711,
+                                                            "delta":  0
+                                                        },
+                                   "gpu_util_pct":  {
+                                                        "samples":  6,
+                                                        "mean":  0,
+                                                        "min":  0,
+                                                        "p95":  0,
+                                                        "max":  0,
+                                                        "start":  0,
+                                                        "end":  0,
+                                                        "delta":  0
+                                                    },
+                                   "gpu_mem_used_mb":  {
+                                                           "samples":  6,
+                                                           "mean":  0,
+                                                           "min":  0,
+                                                           "p95":  0,
+                                                           "max":  0,
+                                                           "start":  0,
+                                                           "end":  0,
+                                                           "delta":  0
+                                                       },
+                                   "launch_mode":  "wm_close_hub_fallback"
+                               }
+             },
+    "cli_bench":  {
+                      "format":  "text",
+                      "exit_code":  0,
+                      "raw_output":  "FIXTURE                ENGINE                DUR(ms)   LAT(ms)     RTF     WER  STATUS / VAD\r\n--------------------------------------------------------------------------------------------------\r\nsilence_1s             vad-energy-zcr           1000         0   0.000       -  speech_frames=0 (ok)\r\nsilence_1s             sherpa-parakeet     1000         -       -       -  unavailable (download model or enable cloud)\r\nsilence_1s             whisper-turbo     1000         -       -       -  unavailable (download model or enable cloud)\r\ntone_440hz_1s          vad-energy-zcr           1000         0   0.000       -  speech_frames=50 (ok)\r\ntone_440hz_1s          sherpa-parakeet     1000         -       -       -  unavailable (download model or enable cloud)\r\ntone_440hz_1s          whisper-turbo     1000         -       -       -  unavailable (download model or enable cloud)\r\nspeech_envelope_2s     vad-energy-zcr           2000         0   0.000       -  speech_frames=57 (ok)\r\nspeech_envelope_2s     sherpa-parakeet     2000         -       -       -  unavailable (download model or enable cloud)\r\nspeech_envelope_2s     whisper-turbo     2000         -       -       -  unavailable (download model or enable cloud)\r\nshort_command          vad-energy-zcr           2776         0   0.000       -  speech_frames=128 (ok)\r\nshort_command          sherpa-parakeet     2776         -       -       -  unavailable (download model or enable cloud)\r\nshort_command          whisper-turbo     2776         -       -       -  unavailable (download model or enable cloud)\r\nnote_30s               vad-energy-zcr          38977         4   0.000       -  speech_frames=1578 (ok)\r\nnote_30s               sherpa-parakeet    38977         -       -       -  unavailable (download model or enable cloud)\r\nnote_30s               whisper-turbo    38977         -       -       -  unavailable (download model or enable cloud)\r\npassage_5m             vad-energy-zcr         299947        27   0.000       -  speech_frames=12841 (ok)\r\npassage_5m             sherpa-parakeet   299947         -       -       -  unavailable (download model or enable cloud)\r\npassage_5m             whisper-turbo   299947         -       -       -  unavailable (download model or enable cloud)\r\nsilence_2s             vad-energy-zcr           2000         1   0.001       -  speech_frames=0 (ok)\r\nsilence_2s             sherpa-parakeet     2000         -       -       -  unavailable (download model or enable cloud)\r\nsilence_2s             whisper-turbo     2000         -       -       -  unavailable (download model or enable cloud)\r\nimmediate_speech       vad-energy-zcr           2505         0   0.000       -  speech_frames=110 (ok)\r\nimmediate_speech       sherpa-parakeet     2505         -       -       -  unavailable (download model or enable cloud)\r\nimmediate_speech       whisper-turbo     2505         -       -       -  unavailable (download model or enable cloud)\r\nrapid_release          vad-energy-zcr            100         0   0.000       -  speech_frames=5 (ok)\r\nrapid_release          sherpa-parakeet      100         -       -       -  unavailable (download model or enable cloud)\r\nrapid_release          whisper-turbo      100         -       -       -  unavailable (download model or enable cloud)\r\nfinal_syllable         vad-energy-zcr           2402         0   0.000       -  speech_frames=115 (ok)\r\nfinal_syllable         sherpa-parakeet     2402         -       -       -  unavailable (download model or enable cloud)\r\nfinal_syllable         whisper-turbo     2402         -       -       -  unavailable (download model or enable cloud)\r\n"
+                  }
+}

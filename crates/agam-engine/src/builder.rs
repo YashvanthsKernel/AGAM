@@ -222,7 +222,7 @@ pub fn default_asr_registry(
 ) -> Arc<BackendRegistry> {
     let primary = Arc::new(UnavailableSpeechEngine::new(
         config.asr.default.clone(),
-        "no local model loaded yet — download a model with `agam-cli models pull` or enable cloud ASR",
+        "no speech model installed — open Settings -> Engines & Models to download a model or configure Cloud ASR",
     )) as Arc<dyn SpeechEngine>;
 
     let reg = BackendRegistry::new(primary);
@@ -230,7 +230,7 @@ pub fn default_asr_registry(
     if config.asr.fallback != config.asr.default {
         reg.register(Arc::new(UnavailableSpeechEngine::new(
             config.asr.fallback.clone(),
-            "no local fallback model loaded yet",
+            "no fallback speech model installed — open Settings -> Engines & Models or configure Cloud ASR",
         )));
         let _ = reg.set_fallback(&BackendId::from(config.asr.fallback.as_str()));
     }

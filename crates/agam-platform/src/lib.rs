@@ -79,17 +79,43 @@ pub trait HotkeyService: Send + Sync {
     fn register(&self, bindings: &[HotkeyBinding]) -> Result<()>;
     fn unregister_all(&self) -> Result<()>;
     fn subscribe(&self) -> mpsc::Receiver<HotkeyEvent>;
+
+    /// Inform the platform hook whether global `Escape` should be swallowed (only while dictating).
+    fn set_cancel_active(&self, _active: bool) {}
+
+    /// Return `true` when the platform hotkey state machine already waited `hold_threshold_ms`
+    /// before emitting `HotkeyEvent::Pressed(PushToTalk)`, preventing double arming delays.
+    fn hold_already_enforced(&self) -> bool {
+        false
+    }
 }
 
 /// Foreground app and focused text-box inspection service.
 pub trait ContextService: Send + Sync {
     fn active_context(&self) -> Result<AppContext>;
     fn focused_textbox(&self) -> Result<TextBoxInfo>;
+
+    /// Opaque OS handle of the current foreground window (e.g., Win32 `HWND` as `u64`).
+    /// Used to guard against pasting into a different window if focus shifts mid-transcription.
+    fn active_window_id(&self) -> Option<u64> {
+        None
+    }
 }
 
 /// Text insertion service (clipboard + paste, keystroke simulation, clipboard fallback).
 pub trait Inserter: Send + Sync {
     fn insert(&self, text: &str, strategy: InsertStrategy) -> Result<PasteOutcome>;
+
+    /// Insert text while verifying that the active foreground window still matches
+    /// `expected_window_id` (when supplied). Implementations that cannot verify fall back to `insert`.
+    fn insert_for_window(
+        &self,
+        text: &str,
+        strategy: InsertStrategy,
+        _expected_window_id: Option<u64>,
+    ) -> Result<PasteOutcome> {
+        self.insert(text, strategy)
+    }
 }
 
 /// Monitors OS microphone usage by other apps to detect active meetings/calls.

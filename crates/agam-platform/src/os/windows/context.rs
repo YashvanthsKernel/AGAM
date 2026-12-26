@@ -1,4 +1,4 @@
-use std::sync::mpsc;
+use std::sync::{OnceLock, mpsc};
 use std::thread;
 use std::time::Duration;
 
@@ -70,6 +70,16 @@ impl Default for WindowsContextService {
     }
 }
 
+/// Return the current foreground window handle (`HWND`) as an opaque `u64`, if any.
+pub(crate) fn active_foreground_window_id() -> Option<u64> {
+    let hwnd = unsafe { GetForegroundWindow() };
+    if hwnd.0.is_null() {
+        None
+    } else {
+        Some(hwnd.0 as usize as u64)
+    }
+}
+
 impl ContextService for WindowsContextService {
     fn active_context(&self) -> Result<AppContext> {
         query_active_context()
@@ -77,6 +87,10 @@ impl ContextService for WindowsContextService {
 
     fn focused_textbox(&self) -> Result<TextBoxInfo> {
         query_focused_textbox()
+    }
+
+    fn active_window_id(&self) -> Option<u64> {
+        active_foreground_window_id()
     }
 }
 
@@ -367,18 +381,38 @@ pub(crate) fn query_process_exe_path(pid: u32) -> Option<String> {
     }
 }
 
+type UiaJob = Box<dyn FnOnce() + Send + 'static>;
+
+/// Single bounded reusable UIA worker thread (initialized once, MTA COM apartment)
+/// so hung target apps can never leak OS threads on repeated 250 ms timeouts.
+fn uia_worker_tx() -> &'static mpsc::SyncSender<UiaJob> {
+    static WORKER: OnceLock<mpsc::SyncSender<UiaJob>> = OnceLock::new();
+    WORKER.get_or_init(|| {
+        let (tx, rx) = mpsc::sync_channel::<UiaJob>(8);
+        let _ = thread::Builder::new()
+            .name("agam-win-uia".into())
+            .spawn(move || {
+                let _com = ComGuard::init_mta();
+                while let Ok(job) = rx.recv() {
+                    job();
+                }
+            });
+        tx
+    })
+}
+
 fn run_with_timeout<T, F>(timeout: Duration, f: F) -> Result<T>
 where
     T: Send + 'static,
     F: FnOnce() -> T + Send + 'static,
 {
-    let (tx, rx) = mpsc::channel();
-    thread::Builder::new()
-        .name("agam-win-uia".into())
-        .spawn(move || {
-            let _ = tx.send(f());
-        })
-        .map_err(|e| AgamError::Platform(format!("failed to spawn UIA thread: {e}")))?;
+    let (tx, rx) = mpsc::sync_channel(1);
+    let job: UiaJob = Box::new(move || {
+        let _ = tx.send(f());
+    });
+    uia_worker_tx()
+        .try_send(job)
+        .map_err(|_| AgamError::Platform("UIA worker busy; skipping query".into()))?;
 
     rx.recv_timeout(timeout)
         .map_err(|_| AgamError::Timeout(timeout.as_millis() as u64))

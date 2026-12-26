@@ -11,6 +11,15 @@ use crate::{
     AsrCaps, AsrOptions, BackendId, SpeechEngine, StreamingSession, Transcript, TranscriptSegment,
 };
 
+/// Choose a physical-core-friendly default thread count for CPU Whisper inference
+/// so laptops are not oversubscribed by hyperthreaded logical core counts.
+pub fn default_whisper_threads() -> i32 {
+    let logical = std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(4);
+    (logical / 2).clamp(2, 6) as i32
+}
+
 /// Local Whisper backend powered by `whisper-rs` (`whisper.cpp`).
 ///
 /// Supports `initial_prompt` hotword biasing, automatic language detection,
@@ -19,6 +28,7 @@ pub struct WhisperEngine {
     id: BackendId,
     model_path: PathBuf,
     use_gpu: bool,
+    n_threads: i32,
     ctx: Arc<Mutex<Option<WhisperContext>>>,
 }
 
@@ -28,8 +38,14 @@ impl WhisperEngine {
             id: id.into(),
             model_path: model_path.into(),
             use_gpu,
+            n_threads: default_whisper_threads(),
             ctx: Arc::new(Mutex::new(None)),
         }
+    }
+
+    pub fn with_threads(mut self, n_threads: i32) -> Self {
+        self.n_threads = n_threads.max(1);
+        self
     }
 
     pub fn model_path(&self) -> &Path {
@@ -103,6 +119,7 @@ impl SpeechEngine for WhisperEngine {
             (None, true) => None,
         };
         let enable_timestamps = opts.enable_timestamps;
+        let n_threads = self.n_threads;
 
         tokio::task::spawn_blocking(move || -> Result<Transcript> {
             let started = Instant::now();
@@ -117,6 +134,7 @@ impl SpeechEngine for WhisperEngine {
                 .map_err(|e| AgamError::Asr(format!("whisper create_state failed: {e}")))?;
 
             let mut params = FullParams::new(SamplingStrategy::Greedy { best_of: 1 });
+            params.set_n_threads(n_threads);
             params.set_print_special(false);
             params.set_print_progress(false);
             params.set_print_realtime(false);

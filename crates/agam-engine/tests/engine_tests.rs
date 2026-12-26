@@ -897,3 +897,258 @@ async fn test_12_llm_error_falls_back_to_cleaned_text() {
 
     shutdown(handle, task).await;
 }
+
+struct FailingMicCapture;
+
+impl AudioCapture for FailingMicCapture {
+    fn list_input_devices(&self) -> Result<Vec<AudioDeviceInfo>> {
+        Ok(Vec::new())
+    }
+
+    fn start(
+        &self,
+        _device_id: Option<&str>,
+        _target_sample_rate: u32,
+        _pre_roll_ms: u32,
+        _frame_tx: mpsc::Sender<AudioFrame>,
+    ) -> Result<Box<dyn AudioCaptureStream>> {
+        Err(AgamError::PermissionDenied(
+            "microphone access denied".into(),
+        ))
+    }
+}
+
+struct SlowSpeechEngine {
+    id: BackendId,
+    delay: Duration,
+}
+
+#[async_trait]
+impl SpeechEngine for SlowSpeechEngine {
+    fn id(&self) -> BackendId {
+        self.id.clone()
+    }
+
+    fn capabilities(&self) -> agam_asr::AsrCaps {
+        agam_asr::AsrCaps {
+            streaming: false,
+            local: true,
+            gpu_accelerated: false,
+            timestamps: false,
+            supported_languages: vec!["en".into()],
+        }
+    }
+
+    async fn is_available(&self) -> bool {
+        true
+    }
+
+    async fn transcribe(
+        &self,
+        _samples: &[f32],
+        _sample_rate: u32,
+        _opts: &agam_asr::AsrOptions,
+    ) -> Result<agam_asr::Transcript> {
+        tokio::time::sleep(self.delay).await;
+        Ok(agam_asr::Transcript {
+            text: "late transcript".into(),
+            language: Some("en".into()),
+            duration_ms: 100,
+            latency_ms: self.delay.as_millis() as u64,
+            engine: self.id.clone(),
+            segments: Vec::new(),
+        })
+    }
+
+    async fn start_stream(
+        &self,
+        _opts: &agam_asr::AsrOptions,
+        _partial_tx: mpsc::Sender<String>,
+    ) -> Result<Box<dyn agam_asr::StreamingSession>> {
+        Err(AgamError::NotSupported("batch only".into()))
+    }
+}
+
+#[tokio::test]
+async fn test_13_100_rapid_start_stop_cancel_cycles_zero_duplicates() {
+    let plat = editable_platform("Editor", None);
+    let store = Store::open_in_memory().await.unwrap();
+    let asr_reg = Arc::new(BackendRegistry::new(Arc::new(MockSpeechEngine::new(
+        "mock-asr", "cycle ok",
+    ))));
+    let audio = Arc::new(MockAudioCapture::with_samples(vec![0.1; 320]));
+
+    let mut cfg = Config::default();
+    cfg.asr.default = "mock-asr".into();
+    cfg.llm.default = "off".into();
+
+    let (handle, task) = EngineBuilder::new(cfg, plat.clone(), store.clone())
+        .asr_registry(asr_reg)
+        .audio_capture(audio)
+        .spawn();
+
+    let mut rx = handle.subscribe();
+    let mut expected_inserts = 0usize;
+
+    for i in 0..100usize {
+        handle
+            .send(EngineCommand::StartCapture {
+                mode: DictationMode::Dictation,
+            })
+            .await
+            .unwrap();
+        wait_for_state(&mut rx, DictationState::Recording).await;
+        if i % 2 == 0 {
+            handle.send(EngineCommand::Cancel).await.unwrap();
+        } else {
+            expected_inserts += 1;
+            handle.send(EngineCommand::StopCapture).await.unwrap();
+        }
+        wait_for_state(&mut rx, DictationState::Idle).await;
+    }
+
+    let inserted = plat.inserter.take_inserted();
+    assert_eq!(inserted.len(), expected_inserts);
+    assert_eq!(
+        store.count_history(true).await.unwrap(),
+        expected_inserts as u64
+    );
+
+    shutdown(handle, task).await;
+}
+
+#[tokio::test]
+async fn test_14_wrong_window_focus_change_falls_back_to_clipboard_only() {
+    let plat = editable_platform("Editor", None);
+    let store = Store::open_in_memory().await.unwrap();
+    let asr = Arc::new(SlowSpeechEngine {
+        id: BackendId::from("slow-asr"),
+        delay: Duration::from_millis(80),
+    });
+    let asr_reg = Arc::new(BackendRegistry::new(asr));
+
+    let mut cfg = Config::default();
+    cfg.asr.default = "slow-asr".into();
+    cfg.llm.default = "off".into();
+
+    let (handle, task) = EngineBuilder::new(cfg, plat.clone(), store)
+        .asr_registry(asr_reg)
+        .audio_capture(Arc::new(MockAudioCapture::with_samples(vec![0.1; 800])))
+        .spawn();
+
+    let mut rx = handle.subscribe();
+    handle
+        .send(EngineCommand::StartCapture {
+            mode: DictationMode::Dictation,
+        })
+        .await
+        .unwrap();
+    wait_for_state(&mut rx, DictationState::Recording).await;
+
+    // Simulate user switching active app to a different window before transcription finishes.
+    handle.send(EngineCommand::StopCapture).await.unwrap();
+    wait_for_state(&mut rx, DictationState::Transcribing).await;
+    plat.context.set_context(AppContext {
+        app_name: "Terminal".into(),
+        category: AppCategory::Terminal,
+        ..Default::default()
+    });
+
+    let events = wait_for_state(&mut rx, DictationState::Idle).await;
+    assert!(events.iter().any(|e| matches!(
+        e,
+        AgamEvent::Inserted {
+            outcome: PasteOutcome::ClipboardOnly { .. }
+        }
+    )));
+    assert_eq!(
+        plat.inserter.take_inserted(),
+        vec![("Late transcript.".into(), InsertStrategy::ClipboardOnly)]
+    );
+
+    shutdown(handle, task).await;
+}
+
+#[tokio::test]
+async fn test_15_mic_denied_error_recovers_cleanly_to_idle() {
+    let plat = editable_platform("Editor", None);
+    let store = Store::open_in_memory().await.unwrap();
+    let asr_reg = Arc::new(BackendRegistry::new(Arc::new(MockSpeechEngine::new(
+        "mock-asr", "unused",
+    ))));
+
+    let mut cfg = Config::default();
+    cfg.asr.default = "mock-asr".into();
+
+    let (handle, task) = EngineBuilder::new(cfg, plat.clone(), store)
+        .asr_registry(asr_reg)
+        .audio_capture(Arc::new(FailingMicCapture))
+        .spawn();
+
+    let mut rx = handle.subscribe();
+    handle
+        .send(EngineCommand::StartCapture {
+            mode: DictationMode::Dictation,
+        })
+        .await
+        .unwrap();
+    let events = wait_for_state(&mut rx, DictationState::Idle).await;
+    assert!(events.iter().any(|e| matches!(
+        e,
+        AgamEvent::Error { stage, .. } if stage == "audio_capture"
+    )));
+    assert!(plat.inserter.take_inserted().is_empty());
+
+    shutdown(handle, task).await;
+}
+
+#[tokio::test]
+async fn test_16_cancel_mid_transcribe_aborts_without_inserting() {
+    let plat = editable_platform("Editor", None);
+    let store = Store::open_in_memory().await.unwrap();
+    let asr = Arc::new(SlowSpeechEngine {
+        id: BackendId::from("slow-asr"),
+        delay: Duration::from_secs(3),
+    });
+    let asr_reg = Arc::new(BackendRegistry::new(asr));
+
+    let mut cfg = Config::default();
+    cfg.asr.default = "slow-asr".into();
+    cfg.llm.default = "off".into();
+
+    let (handle, task) = EngineBuilder::new(cfg, plat.clone(), store.clone())
+        .asr_registry(asr_reg)
+        .audio_capture(Arc::new(MockAudioCapture::with_samples(vec![0.1; 800])))
+        .spawn();
+
+    let mut rx = handle.subscribe();
+    handle
+        .send(EngineCommand::StartCapture {
+            mode: DictationMode::Dictation,
+        })
+        .await
+        .unwrap();
+    wait_for_state(&mut rx, DictationState::Recording).await;
+    handle.send(EngineCommand::StopCapture).await.unwrap();
+    wait_for_state(&mut rx, DictationState::Transcribing).await;
+
+    let started = std::time::Instant::now();
+    handle.send(EngineCommand::Cancel).await.unwrap();
+    let events = wait_for_state(&mut rx, DictationState::Idle).await;
+    assert!(
+        started.elapsed() < Duration::from_secs(1),
+        "cancel mid-transcribe waited too long: {:?}",
+        started.elapsed()
+    );
+    assert!(events.iter().any(|e| matches!(
+        e,
+        AgamEvent::StateChanged {
+            state: DictationState::Cancelled,
+            ..
+        }
+    )));
+    assert!(plat.inserter.take_inserted().is_empty());
+    assert_eq!(store.count_history(true).await.unwrap(), 0);
+
+    shutdown(handle, task).await;
+}

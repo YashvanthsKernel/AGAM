@@ -43,7 +43,7 @@ enum Commands {
         language: Option<String>,
     },
 
-    /// Benchmark ASR engines against a fixtures directory containing fixtures.toml.
+    /// Benchmark ASR engines, VAD, 100-cycle engine lifecycle, and 10k-row SQLite history.
     Bench {
         /// Directory containing fixtures.toml and audio files.
         #[arg(long, default_value = "tests/fixtures")]
@@ -51,6 +51,18 @@ enum Commands {
         /// Optional ASR backend ID override.
         #[arg(long)]
         engine: Option<String>,
+        /// Emit structured JSON instead of a human-readable table.
+        #[arg(long)]
+        json: bool,
+        /// Number of rapid start/stop/cancel engine lifecycle cycles to benchmark (0 disables).
+        #[arg(long, default_value_t = 100)]
+        cycles: usize,
+        /// Number of synthetic history rows for the WAL/FTS5/stats benchmark (0 disables).
+        #[arg(long, default_value_t = 10_000)]
+        history_bench: usize,
+        /// Optional path to a GGML Whisper model (requires `--features asr-whisper`).
+        #[arg(long)]
+        whisper_model: Option<PathBuf>,
     },
 
     /// Clean up and refine text using rules or an LLM backend.
@@ -181,7 +193,7 @@ struct FixtureEntry {
     duration_ms: u64,
     #[serde(default)]
     contains_speech: bool,
-    #[serde(default)]
+    #[serde(default, alias = "reference_text")]
     reference: Option<String>,
 }
 
@@ -214,8 +226,24 @@ async fn main() -> anyhow::Result<()> {
         } => {
             cmd_transcribe(&config, &file, engine.as_deref(), language).await?;
         }
-        Commands::Bench { fixtures, engine } => {
-            cmd_bench(&config, &fixtures, engine.as_deref()).await?;
+        Commands::Bench {
+            fixtures,
+            engine,
+            json,
+            cycles,
+            history_bench,
+            whisper_model,
+        } => {
+            cmd_bench(
+                &config,
+                &fixtures,
+                engine.as_deref(),
+                json,
+                cycles,
+                history_bench,
+                whisper_model.as_deref(),
+            )
+            .await?;
         }
         Commands::Refine {
             text,
@@ -296,10 +324,457 @@ async fn cmd_transcribe(
     Ok(())
 }
 
+#[derive(Debug, serde::Serialize)]
+struct FixtureBenchRow {
+    fixture: String,
+    engine: String,
+    duration_ms: u64,
+    latency_ms: Option<u64>,
+    rtf: Option<f64>,
+    wer: Option<f64>,
+    speech_frames: Option<usize>,
+    vad_match: Option<bool>,
+    status: String,
+    preview: Option<String>,
+}
+
+#[derive(Debug, serde::Serialize)]
+struct LatencySummary {
+    samples: usize,
+    median_ms: f64,
+    p95_ms: f64,
+    max_ms: f64,
+    total_ms: f64,
+}
+
+#[derive(Debug, serde::Serialize)]
+struct CycleBenchReport {
+    cycles: usize,
+    inserts: usize,
+    cancels: usize,
+    elapsed_ms: f64,
+    cycle_latency: LatencySummary,
+}
+
+#[derive(Debug, serde::Serialize)]
+struct HistoryBenchReport {
+    rows: usize,
+    db_bytes: u64,
+    insert_batch_ms: f64,
+    fts_search_20x: LatencySummary,
+    fts_matches: u64,
+    list_home_20x: LatencySummary,
+    stats_totals_20x: LatencySummary,
+    prune_audio_ms: f64,
+    query_plans: Vec<(String, String)>,
+}
+
+#[derive(Debug, serde::Serialize)]
+struct BenchJsonReport {
+    fixtures_dir: String,
+    fixtures: Vec<FixtureBenchRow>,
+    cycle_bench: Option<CycleBenchReport>,
+    history_bench: Option<HistoryBenchReport>,
+}
+
+fn summarize_ms(samples: &mut [f64]) -> LatencySummary {
+    if samples.is_empty() {
+        return LatencySummary {
+            samples: 0,
+            median_ms: 0.0,
+            p95_ms: 0.0,
+            max_ms: 0.0,
+            total_ms: 0.0,
+        };
+    }
+    samples.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+    let n = samples.len();
+    let median = samples[n / 2];
+    let p95_idx = ((n as f64 * 0.95).ceil() as usize)
+        .saturating_sub(1)
+        .min(n - 1);
+    let total: f64 = samples.iter().sum();
+    LatencySummary {
+        samples: n,
+        median_ms: (median * 1000.0).round() / 1000.0,
+        p95_ms: (samples[p95_idx] * 1000.0).round() / 1000.0,
+        max_ms: (samples[n - 1] * 1000.0).round() / 1000.0,
+        total_ms: (total * 1000.0).round() / 1000.0,
+    }
+}
+
+struct BenchHotkeys {
+    _tx: mpsc::Sender<agam_platform::HotkeyEvent>,
+    rx: std::sync::Mutex<Option<mpsc::Receiver<agam_platform::HotkeyEvent>>>,
+}
+impl BenchHotkeys {
+    fn new() -> Self {
+        let (tx, rx) = mpsc::channel(8);
+        Self {
+            _tx: tx,
+            rx: std::sync::Mutex::new(Some(rx)),
+        }
+    }
+}
+impl agam_platform::HotkeyService for BenchHotkeys {
+    fn register(&self, _: &[agam_platform::HotkeyBinding]) -> agam_core::Result<()> {
+        Ok(())
+    }
+    fn unregister_all(&self) -> agam_core::Result<()> {
+        Ok(())
+    }
+    fn subscribe(&self) -> mpsc::Receiver<agam_platform::HotkeyEvent> {
+        self.rx
+            .lock()
+            .unwrap()
+            .take()
+            .unwrap_or_else(|| mpsc::channel(1).1)
+    }
+}
+struct BenchContext;
+impl agam_platform::ContextService for BenchContext {
+    fn active_context(&self) -> agam_core::Result<AppContext> {
+        Ok(AppContext {
+            app_name: "BenchApp".into(),
+            ..Default::default()
+        })
+    }
+    fn focused_textbox(&self) -> agam_core::Result<agam_core::TextBoxInfo> {
+        Ok(agam_core::TextBoxInfo {
+            is_editable: true,
+            app_context: AppContext {
+                app_name: "BenchApp".into(),
+                ..Default::default()
+            },
+            ..Default::default()
+        })
+    }
+    fn active_window_id(&self) -> Option<u64> {
+        Some(1)
+    }
+}
+struct BenchInserter(std::sync::atomic::AtomicUsize);
+impl agam_platform::Inserter for BenchInserter {
+    fn insert(
+        &self,
+        _text: &str,
+        _strategy: agam_platform::InsertStrategy,
+    ) -> agam_core::Result<agam_core::PasteOutcome> {
+        self.0.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        Ok(agam_core::PasteOutcome::Pasted)
+    }
+}
+struct BenchMicMonitor;
+impl agam_platform::MicActivityMonitor for BenchMicMonitor {
+    fn active_mic_apps(&self) -> agam_core::Result<Vec<String>> {
+        Ok(Vec::new())
+    }
+}
+struct BenchKeychain;
+impl agam_platform::KeychainStore for BenchKeychain {
+    fn set_secret(&self, _: &str, _: &str) -> agam_core::Result<()> {
+        Ok(())
+    }
+    fn get_secret(&self, _: &str) -> agam_core::Result<Option<String>> {
+        Ok(None)
+    }
+    fn delete_secret(&self, _: &str) -> agam_core::Result<()> {
+        Ok(())
+    }
+}
+struct BenchAutostart;
+impl agam_platform::AutostartService for BenchAutostart {
+    fn is_enabled(&self) -> agam_core::Result<bool> {
+        Ok(false)
+    }
+    fn set_enabled(&self, _: bool) -> agam_core::Result<()> {
+        Ok(())
+    }
+}
+struct BenchPlatform {
+    hotkeys: BenchHotkeys,
+    context: BenchContext,
+    inserter: BenchInserter,
+    mic: BenchMicMonitor,
+    keychain: BenchKeychain,
+    autostart: BenchAutostart,
+}
+impl agam_platform::Platform for BenchPlatform {
+    fn permissions(&self) -> agam_core::Result<agam_platform::Permissions> {
+        Ok(agam_platform::Permissions {
+            microphone: agam_platform::PermissionStatus::Granted,
+            accessibility: agam_platform::PermissionStatus::NotRequired,
+            screen_audio_capture: agam_platform::PermissionStatus::NotRequired,
+        })
+    }
+    fn hotkeys(&self) -> &dyn agam_platform::HotkeyService {
+        &self.hotkeys
+    }
+    fn context(&self) -> &dyn agam_platform::ContextService {
+        &self.context
+    }
+    fn inserter(&self) -> &dyn agam_platform::Inserter {
+        &self.inserter
+    }
+    fn mic_monitor(&self) -> &dyn agam_platform::MicActivityMonitor {
+        &self.mic
+    }
+    fn keychain(&self) -> &dyn agam_platform::KeychainStore {
+        &self.keychain
+    }
+    fn autostart(&self) -> &dyn agam_platform::AutostartService {
+        &self.autostart
+    }
+}
+struct BenchCaptureStream {
+    sr: u32,
+    _frame_tx: mpsc::Sender<agam_audio::AudioFrame>,
+}
+impl agam_audio::AudioCaptureStream for BenchCaptureStream {
+    fn stop(&mut self) -> agam_core::Result<Vec<f32>> {
+        Ok(vec![0.05; 320])
+    }
+    fn sample_rate(&self) -> u32 {
+        self.sr
+    }
+}
+struct BenchCapture;
+impl agam_audio::AudioCapture for BenchCapture {
+    fn list_input_devices(&self) -> agam_core::Result<Vec<agam_audio::AudioDeviceInfo>> {
+        Ok(Vec::new())
+    }
+    fn start(
+        &self,
+        _: Option<&str>,
+        sr: u32,
+        _: u32,
+        frame_tx: mpsc::Sender<agam_audio::AudioFrame>,
+    ) -> agam_core::Result<Box<dyn agam_audio::AudioCaptureStream>> {
+        Ok(Box::new(BenchCaptureStream {
+            sr,
+            _frame_tx: frame_tx,
+        }))
+    }
+}
+struct BenchSpeechEngine(BackendId);
+#[async_trait::async_trait]
+impl agam_asr::SpeechEngine for BenchSpeechEngine {
+    fn id(&self) -> BackendId {
+        self.0.clone()
+    }
+    fn capabilities(&self) -> agam_asr::AsrCaps {
+        agam_asr::AsrCaps {
+            streaming: false,
+            local: true,
+            gpu_accelerated: false,
+            timestamps: false,
+            supported_languages: vec!["en".into()],
+        }
+    }
+    async fn is_available(&self) -> bool {
+        true
+    }
+    async fn transcribe(
+        &self,
+        _: &[f32],
+        _: u32,
+        _: &AsrOptions,
+    ) -> agam_core::Result<agam_asr::Transcript> {
+        Ok(agam_asr::Transcript {
+            text: "bench cycle ok".into(),
+            language: Some("en".into()),
+            duration_ms: 20,
+            latency_ms: 0,
+            engine: self.0.clone(),
+            segments: Vec::new(),
+        })
+    }
+    async fn start_stream(
+        &self,
+        _: &AsrOptions,
+        _: mpsc::Sender<String>,
+    ) -> agam_core::Result<Box<dyn agam_asr::StreamingSession>> {
+        Err(agam_core::AgamError::NotSupported("batch only".into()))
+    }
+}
+
+async fn run_cycle_bench(cycles: usize) -> anyhow::Result<CycleBenchReport> {
+    let plat = Arc::new(BenchPlatform {
+        hotkeys: BenchHotkeys::new(),
+        context: BenchContext,
+        inserter: BenchInserter(std::sync::atomic::AtomicUsize::new(0)),
+        mic: BenchMicMonitor,
+        keychain: BenchKeychain,
+        autostart: BenchAutostart,
+    });
+    let store = Store::open_in_memory().await?;
+    let asr_reg = Arc::new(BackendRegistry::new(Arc::new(BenchSpeechEngine(
+        BackendId::from("bench-asr"),
+    ))));
+    let mut cfg = Config::default();
+    cfg.asr.default = "bench-asr".into();
+    cfg.llm.default = "off".into();
+
+    let (handle, task) = agam_engine::EngineBuilder::new(cfg, plat.clone(), store.clone())
+        .asr_registry(asr_reg)
+        .audio_capture(Arc::new(BenchCapture))
+        .spawn();
+
+    let mut rx = handle.subscribe();
+    let mut cycle_ms = Vec::with_capacity(cycles);
+    let mut expected_inserts = 0usize;
+    let mut expected_cancels = 0usize;
+    let total_start = Instant::now();
+
+    for i in 0..cycles {
+        let t0 = Instant::now();
+        handle
+            .send(agam_engine::EngineCommand::StartCapture {
+                mode: agam_core::DictationMode::Dictation,
+            })
+            .await?;
+        loop {
+            if let Ok(agam_core::AgamEvent::StateChanged {
+                state: agam_core::DictationState::Recording,
+                ..
+            }) = rx.recv().await
+            {
+                break;
+            }
+        }
+        if i % 2 == 0 {
+            expected_cancels += 1;
+            handle.send(agam_engine::EngineCommand::Cancel).await?;
+        } else {
+            expected_inserts += 1;
+            handle.send(agam_engine::EngineCommand::StopCapture).await?;
+        }
+        loop {
+            if let Ok(agam_core::AgamEvent::StateChanged {
+                state: agam_core::DictationState::Idle,
+                ..
+            }) = rx.recv().await
+            {
+                break;
+            }
+        }
+        cycle_ms.push(t0.elapsed().as_secs_f64() * 1000.0);
+    }
+
+    let elapsed_ms = total_start.elapsed().as_secs_f64() * 1000.0;
+    let inserts = plat.inserter.0.load(std::sync::atomic::Ordering::Relaxed);
+    let _ = handle.send(agam_engine::EngineCommand::Shutdown).await;
+    let _ = task.await;
+    anyhow::ensure!(
+        inserts == expected_inserts,
+        "cycle bench insert mismatch: got {inserts}, expected {expected_inserts}"
+    );
+    Ok(CycleBenchReport {
+        cycles,
+        inserts,
+        cancels: expected_cancels,
+        elapsed_ms: (elapsed_ms * 1000.0).round() / 1000.0,
+        cycle_latency: summarize_ms(&mut cycle_ms),
+    })
+}
+
+async fn run_history_bench(rows: usize) -> anyhow::Result<HistoryBenchReport> {
+    let dir = tempfile::tempdir()?;
+    let db_path = dir.path().join("bench_history.db");
+    let store = Store::open(&db_path).await?;
+    let apps = ["Code", "Slack", "Chrome", "Outlook", "Terminal"];
+    let base_ts = 1_750_000_000_000i64;
+    let mut batch = Vec::with_capacity(rows);
+    for i in 0..rows {
+        let text = if i % 250 == 0 {
+            format!("Architecture note {i}: migrate telemetry to zephyrmesh quorum cluster")
+        } else {
+            format!("Routine dictation sample {i}: ship reliable local transcription updates")
+        };
+        let mut rec = agam_store::HistoryRecord::new(text.clone(), text);
+        rec.created_at = base_ts + (i as i64) * 1_000;
+        rec.app = apps[i % apps.len()].to_string();
+        rec.duration_ms = 2_500;
+        if i % 10 == 0 {
+            rec.audio_opus = Some(vec![0u8; 512]);
+        }
+        batch.push(rec);
+    }
+
+    let t_ins = Instant::now();
+    store.insert_history_batch(batch).await?;
+    let insert_batch_ms = t_ins.elapsed().as_secs_f64() * 1000.0;
+
+    let mut fts_ms = Vec::with_capacity(20);
+    let mut fts_matches = 0u64;
+    for _ in 0..20 {
+        let t = Instant::now();
+        let page = store
+            .list_history(HistoryFilter {
+                query: Some("zephyrmesh quorum".into()),
+                limit: 25,
+                ..Default::default()
+            })
+            .await?;
+        fts_matches = page.total;
+        fts_ms.push(t.elapsed().as_secs_f64() * 1000.0);
+    }
+
+    let mut home_ms = Vec::with_capacity(20);
+    for _ in 0..20 {
+        let t = Instant::now();
+        let _ = store
+            .list_history(HistoryFilter {
+                archived: Some(false),
+                limit: 200,
+                ..Default::default()
+            })
+            .await?;
+        home_ms.push(t.elapsed().as_secs_f64() * 1000.0);
+    }
+
+    let from_day = day_string_from_ms(base_ts);
+    let to_day = day_string_from_ms(base_ts + (rows as i64) * 1_000);
+    let mut stats_ms = Vec::with_capacity(20);
+    for _ in 0..20 {
+        let t = Instant::now();
+        let _ = store.stats_totals(&from_day, &to_day).await?;
+        stats_ms.push(t.elapsed().as_secs_f64() * 1000.0);
+    }
+
+    let t_prune = Instant::now();
+    let _ = store
+        .prune_audio_blobs_at(
+            agam_core::RetentionPolicy::Days(1),
+            base_ts + 40 * 86_400_000,
+        )
+        .await?;
+    let prune_audio_ms = t_prune.elapsed().as_secs_f64() * 1000.0;
+
+    let query_plans = store.explain_query_plans().await?;
+    let db_bytes = std::fs::metadata(&db_path).map(|m| m.len()).unwrap_or(0);
+
+    Ok(HistoryBenchReport {
+        rows,
+        db_bytes,
+        insert_batch_ms: (insert_batch_ms * 1000.0).round() / 1000.0,
+        fts_search_20x: summarize_ms(&mut fts_ms),
+        fts_matches,
+        list_home_20x: summarize_ms(&mut home_ms),
+        stats_totals_20x: summarize_ms(&mut stats_ms),
+        prune_audio_ms: (prune_audio_ms * 1000.0).round() / 1000.0,
+        query_plans,
+    })
+}
+
 async fn cmd_bench(
     config: &Config,
     fixtures_dir: &Path,
     engine_override: Option<&str>,
+    as_json: bool,
+    cycles: usize,
+    history_rows: usize,
+    whisper_model: Option<&Path>,
 ) -> anyhow::Result<()> {
     let manifest_path = fixtures_dir.join("fixtures.toml");
     let raw = std::fs::read_to_string(&manifest_path)
@@ -307,14 +782,24 @@ async fn cmd_bench(
     let manifest: FixtureManifest = toml::from_str(&raw)
         .with_context(|| format!("failed to parse {}", manifest_path.display()))?;
 
-    if manifest.fixtures.is_empty() {
-        println!("No fixtures found in {}", manifest_path.display());
-        return Ok(());
-    }
-
     let registry: Arc<BackendRegistry> = default_asr_registry(config, None);
+    #[cfg(feature = "asr-whisper")]
+    if let Some(model_path) = whisper_model {
+        let eng = Arc::new(agam_asr::WhisperEngine::new(
+            "whisper-local",
+            model_path,
+            false,
+        ));
+        registry.register(eng);
+        let _ = registry.set_active(&BackendId::from("whisper-local"));
+    }
+    #[cfg(not(feature = "asr-whisper"))]
+    let _ = whisper_model;
+
     let mut engine_ids: Vec<BackendId> = if let Some(eng) = engine_override {
         vec![BackendId::from(eng)]
+    } else if cfg!(feature = "asr-whisper") && whisper_model.is_some() {
+        vec![BackendId::from("whisper-local")]
     } else {
         registry.list_ids()
     };
@@ -322,21 +807,38 @@ async fn cmd_bench(
         engine_ids.push(BackendId::from(config.asr.default.as_str()));
     }
 
-    println!(
-        "{:<22} {:<20} {:>8} {:>9} {:>7} {:>7}  STATUS / VAD",
-        "FIXTURE", "ENGINE", "DUR(ms)", "LAT(ms)", "RTF", "WER"
-    );
-    println!("{}", "-".repeat(98));
+    let mut rows = Vec::new();
+    if !as_json {
+        println!(
+            "{:<22} {:<20} {:>8} {:>9} {:>7} {:>7}  STATUS / VAD",
+            "FIXTURE", "ENGINE", "DUR(ms)", "LAT(ms)", "RTF", "WER"
+        );
+        println!("{}", "-".repeat(98));
+    }
 
     for fx in &manifest.fixtures {
         let wav_path = fixtures_dir.join(&fx.file);
         let bytes = match std::fs::read(&wav_path) {
             Ok(b) => b,
             Err(e) => {
-                println!(
-                    "{:<22} {:<20} {:>8} {:>9} {:>7} {:>7}  missing file: {e}",
-                    fx.id, "-", fx.duration_ms, "-", "-", "-"
-                );
+                if !as_json {
+                    println!(
+                        "{:<22} {:<20} {:>8} {:>9} {:>7} {:>7}  missing file: {e}",
+                        fx.id, "-", fx.duration_ms, "-", "-", "-"
+                    );
+                }
+                rows.push(FixtureBenchRow {
+                    fixture: fx.id.clone(),
+                    engine: "-".into(),
+                    duration_ms: fx.duration_ms,
+                    latency_ms: None,
+                    rtf: None,
+                    wer: None,
+                    speech_frames: None,
+                    vad_match: None,
+                    status: format!("missing file: {e}"),
+                    preview: None,
+                });
                 continue;
             }
         };
@@ -348,7 +850,6 @@ async fn cmd_bench(
             ((samples.len() as u64) * 1000) / u64::from(sr.max(1))
         };
 
-        // Run local Energy/ZCR VAD benchmark pass so fixtures always yield real signal metrics.
         let vad_start = Instant::now();
         let mut vad = EnergyZcrVad::default();
         let frame_len = (sr as usize * 20) / 1000;
@@ -361,32 +862,79 @@ async fn cmd_bench(
             0
         };
         let vad_ms = vad_start.elapsed().as_millis() as u64;
+        let vad_rtf = compute_rtf(vad_ms, duration_ms);
         let vad_match = (speech_frames > 0) == fx.contains_speech;
-        println!(
-            "{:<22} {:<20} {:>8} {:>9} {:>7.3} {:>7}  speech_frames={} ({})",
-            fx.id,
-            "vad-energy-zcr",
+        if !as_json {
+            println!(
+                "{:<22} {:<20} {:>8} {:>9} {:>7.3} {:>7}  speech_frames={} ({})",
+                fx.id,
+                "vad-energy-zcr",
+                duration_ms,
+                vad_ms,
+                vad_rtf,
+                "-",
+                speech_frames,
+                if vad_match { "ok" } else { "mismatch" }
+            );
+        }
+        rows.push(FixtureBenchRow {
+            fixture: fx.id.clone(),
+            engine: "vad-energy-zcr".into(),
             duration_ms,
-            vad_ms,
-            compute_rtf(vad_ms, duration_ms),
-            "-",
-            speech_frames,
-            if vad_match { "ok" } else { "mismatch" }
-        );
+            latency_ms: Some(vad_ms),
+            rtf: Some(vad_rtf),
+            wer: None,
+            speech_frames: Some(speech_frames),
+            vad_match: Some(vad_match),
+            status: if vad_match {
+                "ok".into()
+            } else {
+                "mismatch".into()
+            },
+            preview: None,
+        });
 
         for eng_id in &engine_ids {
             let Some(engine) = registry.get(eng_id) else {
-                println!(
-                    "{:<22} {:<20} {:>8} {:>9} {:>7} {:>7}  not loaded",
-                    fx.id, eng_id, duration_ms, "-", "-", "-"
-                );
+                if !as_json {
+                    println!(
+                        "{:<22} {:<20} {:>8} {:>9} {:>7} {:>7}  not loaded",
+                        fx.id, eng_id, duration_ms, "-", "-", "-"
+                    );
+                }
+                rows.push(FixtureBenchRow {
+                    fixture: fx.id.clone(),
+                    engine: eng_id.to_string(),
+                    duration_ms,
+                    latency_ms: None,
+                    rtf: None,
+                    wer: None,
+                    speech_frames: None,
+                    vad_match: None,
+                    status: "not loaded".into(),
+                    preview: None,
+                });
                 continue;
             };
             if !engine.is_available().await {
-                println!(
-                    "{:<22} {:<20} {:>8} {:>9} {:>7} {:>7}  unavailable (download model or enable cloud)",
-                    fx.id, eng_id, duration_ms, "-", "-", "-"
-                );
+                if !as_json {
+                    println!(
+                        "{:<22} {:<20} {:>8} {:>9} {:>7} {:>7}  unavailable (download model or enable cloud)",
+                        fx.id, eng_id, duration_ms, "-", "-", "-"
+                    );
+                }
+                rows.push(FixtureBenchRow {
+                    fixture: fx.id.clone(),
+                    engine: eng_id.to_string(),
+                    duration_ms,
+                    latency_ms: None,
+                    rtf: None,
+                    wer: None,
+                    speech_frames: None,
+                    vad_match: None,
+                    status: "unavailable".into(),
+                    preview: None,
+                });
                 continue;
             }
             let started = Instant::now();
@@ -397,27 +945,107 @@ async fn cmd_bench(
                 Ok(tx) => {
                     let lat_ms = started.elapsed().as_millis() as u64;
                     let rtf = compute_rtf(lat_ms, duration_ms);
-                    let wer_str = fx
+                    let wer_opt = fx
                         .reference
                         .as_deref()
-                        .map(|r| format!("{:.2}", word_error_rate(r, &tx.text)))
+                        .map(|r| word_error_rate(r, &tx.text));
+                    let wer_str = wer_opt
+                        .map(|w| format!("{w:.2}"))
                         .unwrap_or_else(|| "-".into());
                     let preview: String = tx.text.chars().take(36).collect();
-                    println!(
-                        "{:<22} {:<20} {:>8} {:>9} {:>7.3} {:>7}  \"{}\"",
-                        fx.id, eng_id, duration_ms, lat_ms, rtf, wer_str, preview
-                    );
+                    if !as_json {
+                        println!(
+                            "{:<22} {:<20} {:>8} {:>9} {:>7.3} {:>7}  \"{}\"",
+                            fx.id, eng_id, duration_ms, lat_ms, rtf, wer_str, preview
+                        );
+                    }
+                    rows.push(FixtureBenchRow {
+                        fixture: fx.id.clone(),
+                        engine: eng_id.to_string(),
+                        duration_ms,
+                        latency_ms: Some(lat_ms),
+                        rtf: Some((rtf * 1000.0).round() / 1000.0),
+                        wer: wer_opt.map(|w| (w * 1000.0).round() / 1000.0),
+                        speech_frames: None,
+                        vad_match: None,
+                        status: "ok".into(),
+                        preview: Some(preview),
+                    });
                 }
                 Err(e) => {
                     let lat_ms = started.elapsed().as_millis() as u64;
-                    println!(
-                        "{:<22} {:<20} {:>8} {:>9} {:>7} {:>7}  error: {e}",
-                        fx.id, eng_id, duration_ms, lat_ms, "-", "-"
-                    );
+                    if !as_json {
+                        println!(
+                            "{:<22} {:<20} {:>8} {:>9} {:>7} {:>7}  error: {e}",
+                            fx.id, eng_id, duration_ms, lat_ms, "-", "-"
+                        );
+                    }
+                    rows.push(FixtureBenchRow {
+                        fixture: fx.id.clone(),
+                        engine: eng_id.to_string(),
+                        duration_ms,
+                        latency_ms: Some(lat_ms),
+                        rtf: None,
+                        wer: None,
+                        speech_frames: None,
+                        vad_match: None,
+                        status: format!("error: {e}"),
+                        preview: None,
+                    });
                 }
             }
         }
         let _ = fx.sample_rate;
+    }
+
+    let cycle_bench = if cycles > 0 {
+        Some(run_cycle_bench(cycles).await?)
+    } else {
+        None
+    };
+
+    let history_bench = if history_rows > 0 {
+        Some(run_history_bench(history_rows).await?)
+    } else {
+        None
+    };
+
+    if as_json {
+        let report = BenchJsonReport {
+            fixtures_dir: fixtures_dir.display().to_string(),
+            fixtures: rows,
+            cycle_bench,
+            history_bench,
+        };
+        println!("{}", serde_json::to_string_pretty(&report)?);
+    } else {
+        if let Some(cb) = cycle_bench {
+            println!(
+                "\nCycle bench: {} cycles (inserts={}, cancels={}) total={:.1} ms median={:.2} ms p95={:.2} ms",
+                cb.cycles,
+                cb.inserts,
+                cb.cancels,
+                cb.elapsed_ms,
+                cb.cycle_latency.median_ms,
+                cb.cycle_latency.p95_ms
+            );
+        }
+        if let Some(hb) = history_bench {
+            println!(
+                "\nHistory bench: {} rows ({}) insert={:.1} ms fts_med={:.2} ms fts_p95={:.2} ms home_med={:.2} ms stats_med={:.2} ms prune={:.1} ms",
+                hb.rows,
+                format_bytes(hb.db_bytes),
+                hb.insert_batch_ms,
+                hb.fts_search_20x.median_ms,
+                hb.fts_search_20x.p95_ms,
+                hb.list_home_20x.median_ms,
+                hb.stats_totals_20x.median_ms,
+                hb.prune_audio_ms
+            );
+            for (q, p) in hb.query_plans {
+                println!("  plan[{q}]: {p}");
+            }
+        }
     }
 
     Ok(())

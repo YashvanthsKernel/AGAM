@@ -15,6 +15,7 @@ use crate::types::{
 };
 
 const MIGRATION_V1: &str = include_str!("../migrations/V1__init.sql");
+const MIGRATION_V2: &str = include_str!("../migrations/V2__perf_indexes.sql");
 
 fn db_err(e: impl std::fmt::Display) -> AgamError {
     AgamError::Store(e.to_string())
@@ -31,6 +32,9 @@ pub(crate) enum Command {
     },
     SchemaVersion {
         reply: oneshot::Sender<Result<u32>>,
+    },
+    ExplainQueryPlans {
+        reply: oneshot::Sender<Result<Vec<(String, String)>>>,
     },
     InsertHistory {
         record: Box<HistoryRecord>,
@@ -221,7 +225,7 @@ fn open_and_migrate(target: &StoreOpenTarget) -> Result<Connection> {
         debug!(journal_mode = %mode, "configured SQLite file connection");
     }
 
-    let migrations = Migrations::new(vec![M::up(MIGRATION_V1)]);
+    let migrations = Migrations::new(vec![M::up(MIGRATION_V1), M::up(MIGRATION_V2)]);
     migrations.to_latest(&mut conn).map_err(db_err)?;
 
     Ok(conn)
@@ -265,6 +269,9 @@ pub(crate) fn run_worker(
                     .query_row("PRAGMA user_version;", [], |r| r.get::<_, u32>(0))
                     .map_err(db_err);
                 let _ = reply.send(res);
+            }
+            Command::ExplainQueryPlans { reply } => {
+                let _ = reply.send(explain_query_plans(&conn));
             }
             Command::InsertHistory { record, reply } => {
                 let _ = reply.send(insert_history_tx(&mut conn, *record));
@@ -848,6 +855,53 @@ fn query_stats_range(conn: &Connection, from_day: &str, to_day: &str) -> Result<
     Ok(out)
 }
 
+fn utc_day_start_ms(day: &str) -> Option<i64> {
+    let date = chrono::NaiveDate::parse_from_str(day, "%Y-%m-%d").ok()?;
+    Some(date.and_hms_opt(0, 0, 0)?.and_utc().timestamp_millis())
+}
+
+fn utc_day_end_exclusive_ms(day: &str) -> Option<i64> {
+    let date = chrono::NaiveDate::parse_from_str(day, "%Y-%m-%d")
+        .ok()?
+        .succ_opt()?;
+    Some(date.and_hms_opt(0, 0, 0)?.and_utc().timestamp_millis())
+}
+
+fn explain_query_plans(conn: &Connection) -> Result<Vec<(String, String)>> {
+    let queries = [
+        (
+            "list_history_home",
+            "EXPLAIN QUERY PLAN SELECT id FROM history WHERE archived = 0 ORDER BY created_at DESC LIMIT 200",
+        ),
+        (
+            "stats_totals_range",
+            "EXPLAIN QUERY PLAN SELECT COALESCE(SUM(words), 0) FROM history WHERE created_at >= 1700000000000 AND created_at < 1700086400000",
+        ),
+        (
+            "prune_audio_blobs",
+            "EXPLAIN QUERY PLAN UPDATE history SET audio_opus = NULL WHERE audio_opus IS NOT NULL AND created_at < 1700000000000",
+        ),
+        (
+            "list_history_fts",
+            "EXPLAIN QUERY PLAN SELECT h.id FROM history h JOIN history_fts ON history_fts.rowid = h.rowid WHERE history_fts MATCH '\"test\"' ORDER BY bm25(history_fts), h.created_at DESC LIMIT 25",
+        ),
+    ];
+
+    let mut out = Vec::with_capacity(queries.len());
+    for (name, sql) in queries {
+        let mut stmt = conn.prepare(sql).map_err(db_err)?;
+        let rows = stmt
+            .query_map([], |r| r.get::<_, String>(3))
+            .map_err(db_err)?;
+        let mut details = Vec::new();
+        for row in rows {
+            details.push(row.map_err(db_err)?);
+        }
+        out.push((name.to_string(), details.join(" | ")));
+    }
+    Ok(out)
+}
+
 fn stats_totals(conn: &Connection, from_day: &str, to_day: &str) -> Result<StatsSummary> {
     let (total_words, total_dictations, total_time_saved_s): (i64, i64, i64) = conn
         .query_row(
@@ -861,17 +915,24 @@ fn stats_totals(conn: &Connection, from_day: &str, to_day: &str) -> Result<Stats
         )
         .map_err(db_err)?;
 
-    let (hist_words, total_duration_ms): (i64, i64) = conn
-        .query_row(
-            "SELECT COALESCE(SUM(words), 0),
-                    COALESCE(SUM(CASE WHEN duration_ms > 0 THEN duration_ms ELSE speech_ms END), 0)
-             FROM history
-             WHERE strftime('%Y-%m-%d', created_at / 1000, 'unixepoch') >= ?1
-               AND strftime('%Y-%m-%d', created_at / 1000, 'unixepoch') <= ?2",
-            params![from_day, to_day],
-            |r| Ok((r.get(0)?, r.get(1)?)),
-        )
-        .map_err(db_err)?;
+    // Use integer UTC epoch millisecond bounds so SQLite executes an index range scan
+    // on `idx_history_created_at` instead of a full table scan via `strftime(...)`.
+    let (hist_words, total_duration_ms): (i64, i64) = match (
+        utc_day_start_ms(from_day),
+        utc_day_end_exclusive_ms(to_day),
+    ) {
+        (Some(start_ms), Some(end_ms)) => conn
+            .query_row(
+                "SELECT COALESCE(SUM(words), 0),
+                        COALESCE(SUM(CASE WHEN duration_ms > 0 THEN duration_ms ELSE speech_ms END), 0)
+                 FROM history
+                 WHERE created_at >= ?1 AND created_at < ?2",
+                params![start_ms, end_ms],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .map_err(db_err)?,
+        _ => (0, 0),
+    };
 
     let avg_wpm = if total_duration_ms > 0 {
         (hist_words as f64) / ((total_duration_ms as f64) / 60_000.0)

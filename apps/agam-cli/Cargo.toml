@@ -4,6 +4,10 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 
+[features]
+default = []
+asr-whisper = ["agam-asr/asr-whisper"]
+
 [dependencies]
 agam-asr.workspace = true
 agam-audio.workspace = true
@@ -11,12 +15,16 @@ agam-core.workspace = true
 agam-engine.workspace = true
 agam-llm.workspace = true
 agam-models.workspace = true
+agam-platform.workspace = true
 agam-store.workspace = true
 agam-text.workspace = true
 anyhow.workspace = true
+async-trait.workspace = true
 chrono.workspace = true
 clap.workspace = true
 serde.workspace = true
+serde_json.workspace = true
+tempfile.workspace = true
 tokio.workspace = true
 toml.workspace = true
 tracing-subscriber.workspace = true

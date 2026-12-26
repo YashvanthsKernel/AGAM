@@ -12,7 +12,7 @@ async fn migration_and_wal_mode_on_file_db() {
     let db_path = dir.path().join("agam.sqlite3");
 
     let store = Store::open(&db_path).await.expect("open file store");
-    assert_eq!(store.schema_version().await.expect("version"), 1);
+    assert_eq!(store.schema_version().await.expect("version"), 2);
     assert_eq!(
         store
             .journal_mode()
@@ -25,7 +25,7 @@ async fn migration_and_wal_mode_on_file_db() {
     // Reopening should be idempotent.
     drop(store);
     let store2 = Store::open(&db_path).await.expect("reopen file store");
-    assert_eq!(store2.schema_version().await.expect("version"), 1);
+    assert_eq!(store2.schema_version().await.expect("version"), 2);
     assert_eq!(store2.count_history(true).await.expect("count"), 0);
 }
 
@@ -484,4 +484,29 @@ async fn dictionary_notes_polish_meetings_speakers_crud() {
     assert_eq!(segs[0].text, "First line");
     assert_eq!(segs[1].text, "Second line");
     assert_eq!(segs[1].speaker_id, Some(spk_id));
+}
+
+#[tokio::test]
+async fn query_plans_use_indexes_instead_of_full_table_scans() {
+    let store = Store::open_in_memory().await.expect("open");
+    let plans = store.explain_query_plans().await.expect("plans");
+    let map: std::collections::HashMap<_, _> = plans.into_iter().collect();
+
+    let stats_plan = map.get("stats_totals_range").expect("stats plan");
+    assert!(
+        stats_plan.contains("idx_history_created_at"),
+        "expected stats_totals_range to use idx_history_created_at, got: {stats_plan}"
+    );
+
+    let home_plan = map.get("list_history_home").expect("home plan");
+    assert!(
+        home_plan.contains("idx_history_archived_created"),
+        "expected list_history_home to use idx_history_archived_created, got: {home_plan}"
+    );
+
+    let prune_plan = map.get("prune_audio_blobs").expect("prune plan");
+    assert!(
+        prune_plan.contains("idx_history_audio_created"),
+        "expected prune_audio_blobs to use idx_history_audio_created, got: {prune_plan}"
+    );
 }

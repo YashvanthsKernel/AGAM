@@ -1,4 +1,4 @@
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
@@ -33,12 +33,29 @@ const VK_START_SUPPRESS: u16 = 0xE8;
 /// Internal message posted to the hook thread to ensure timely hold-threshold ticking.
 const WM_AGAM_TICK: u32 = WM_USER + 42;
 
+#[derive(Default)]
+struct TickerWakeState {
+    stop: bool,
+    generation: u64,
+}
+
 struct HookSharedState {
     machine: Mutex<HotkeyStateMachine>,
     subscribers: Mutex<Vec<mpsc::Sender<HotkeyEvent>>>,
+    ticker_lock: Mutex<TickerWakeState>,
+    ticker_cv: Condvar,
 }
 
 impl HookSharedState {
+    fn wake_ticker(&self) {
+        let mut st = match self.ticker_lock.lock() {
+            Ok(g) => g,
+            Err(p) => p.into_inner(),
+        };
+        st.generation = st.generation.wrapping_add(1);
+        self.ticker_cv.notify_all();
+    }
+
     fn emit_all(&self, events: Vec<HotkeyEvent>) {
         if events.is_empty() {
             return;
@@ -72,7 +89,7 @@ struct HookThreadHandle {
 pub struct WindowsHotkeyService {
     shared: Arc<HookSharedState>,
     hook_thread: Mutex<Option<HookThreadHandle>>,
-    ticker_stop: Mutex<Option<std::sync::mpsc::Sender<()>>>,
+    ticker_join: Mutex<Option<JoinHandle<()>>>,
 }
 
 impl WindowsHotkeyService {
@@ -85,6 +102,8 @@ impl WindowsHotkeyService {
                         Duration::from_millis(DEFAULT_DOUBLE_TAP_WINDOW_MS),
                     )),
                     subscribers: Mutex::new(Vec::new()),
+                    ticker_lock: Mutex::new(TickerWakeState::default()),
+                    ticker_cv: Condvar::new(),
                 })
             })
             .clone();
@@ -92,7 +111,7 @@ impl WindowsHotkeyService {
         Ok(Self {
             shared,
             hook_thread: Mutex::new(None),
-            ticker_stop: Mutex::new(None),
+            ticker_join: Mutex::new(None),
         })
     }
 
@@ -103,15 +122,13 @@ impl WindowsHotkeyService {
         }
     }
 
-    /// Override hold threshold (in ms) used for modifier-only push-to-talk chords.
+    /// Override hold threshold (in ms) used for modifier-only push-to-talk chords
+    /// without wiping registered bindings or `cancel_swallow`.
     pub fn set_hold_threshold_ms(&self, hold_threshold_ms: u64) {
         if let Ok(mut sm) = self.shared.machine.lock() {
-            let mut next = HotkeyStateMachine::new(
-                Duration::from_millis(hold_threshold_ms.max(50)),
-                Duration::from_millis(DEFAULT_DOUBLE_TAP_WINDOW_MS),
-            );
-            std::mem::swap(&mut *sm, &mut next);
+            sm.set_hold_threshold(Duration::from_millis(hold_threshold_ms.max(50)));
         }
+        self.shared.wake_ticker();
     }
 
     fn ensure_hook_running(&self) -> Result<()> {
@@ -153,64 +170,112 @@ impl WindowsHotkeyService {
     }
 
     fn start_ticker(&self, hook_thread_id: u32) {
-        let mut stop_guard = match self.ticker_stop.lock() {
+        let mut join_guard = match self.ticker_join.lock() {
             Ok(g) => g,
             Err(p) => p.into_inner(),
         };
-        if stop_guard.is_some() {
+        if join_guard.is_some() {
             return;
         }
-        let (stop_tx, stop_rx) = std::sync::mpsc::channel::<()>();
+        {
+            let mut st = match self.shared.ticker_lock.lock() {
+                Ok(g) => g,
+                Err(p) => p.into_inner(),
+            };
+            st.stop = false;
+        }
         let shared = self.shared.clone();
-        let _ = thread::Builder::new()
+        if let Ok(join) = thread::Builder::new()
             .name("agam-win-hotkey-tick".into())
             .spawn(move || {
+                let mut seen_gen = 0u64;
                 loop {
-                    let wait = {
+                    let deadline = {
                         let sm = match shared.machine.lock() {
                             Ok(g) => g,
                             Err(p) => p.into_inner(),
                         };
-                        match sm.next_deadline() {
-                            Some(dl) => dl
-                                .saturating_duration_since(Instant::now())
-                                .max(Duration::from_millis(5)),
-                            None => Duration::from_millis(40),
-                        }
+                        sm.next_deadline()
                     };
-                    match stop_rx.recv_timeout(wait) {
-                        Ok(()) | Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
-                        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
-                            let events = {
-                                let mut sm = match shared.machine.lock() {
+
+                    let mut st = match shared.ticker_lock.lock() {
+                        Ok(g) => g,
+                        Err(p) => p.into_inner(),
+                    };
+                    if st.stop {
+                        break;
+                    }
+                    match deadline {
+                        None => {
+                            // Zero idle CPU wakeups: sleep until a modifier hold sets a deadline or stops.
+                            while !st.stop && st.generation == seen_gen {
+                                st = match shared.ticker_cv.wait(st) {
                                     Ok(g) => g,
                                     Err(p) => p.into_inner(),
                                 };
-                                sm.tick(Instant::now())
-                            };
-                            if !events.is_empty() {
-                                shared.emit_all(events);
-                                unsafe {
-                                    let _ = PostThreadMessageW(
-                                        hook_thread_id,
-                                        WM_AGAM_TICK,
-                                        WPARAM(0),
-                                        LPARAM(0),
-                                    );
+                            }
+                            seen_gen = st.generation;
+                            if st.stop {
+                                break;
+                            }
+                            continue;
+                        }
+                        Some(dl) => {
+                            let wait = dl.saturating_duration_since(Instant::now());
+                            if !wait.is_zero() {
+                                let (next_st, _) = match shared.ticker_cv.wait_timeout(st, wait) {
+                                    Ok(res) => res,
+                                    Err(p) => p.into_inner(),
+                                };
+                                st = next_st;
+                                seen_gen = st.generation;
+                                if st.stop {
+                                    break;
                                 }
                             }
+                            drop(st);
+                        }
+                    }
+
+                    let events = {
+                        let mut sm = match shared.machine.lock() {
+                            Ok(g) => g,
+                            Err(p) => p.into_inner(),
+                        };
+                        sm.tick(Instant::now())
+                    };
+                    if !events.is_empty() {
+                        shared.emit_all(events);
+                        unsafe {
+                            let _ = PostThreadMessageW(
+                                hook_thread_id,
+                                WM_AGAM_TICK,
+                                WPARAM(0),
+                                LPARAM(0),
+                            );
                         }
                     }
                 }
-            });
-        *stop_guard = Some(stop_tx);
+            })
+        {
+            *join_guard = Some(join);
+        }
     }
 
     fn stop_hook_thread(&self) {
-        if let Ok(mut stop_guard) = self.ticker_stop.lock()
-            && let Some(tx) = stop_guard.take()
         {
-            let _ = tx.send(());
+            let mut st = match self.shared.ticker_lock.lock() {
+                Ok(g) => g,
+                Err(p) => p.into_inner(),
+            };
+            st.stop = true;
+            st.generation = st.generation.wrapping_add(1);
+            self.shared.ticker_cv.notify_all();
+        }
+        if let Ok(mut join_guard) = self.ticker_join.lock()
+            && let Some(join) = join_guard.take()
+        {
+            let _ = join.join();
         }
         if let Ok(mut guard) = self.hook_thread.lock()
             && let Some(mut handle) = guard.take()
@@ -265,6 +330,14 @@ impl HotkeyService for WindowsHotkeyService {
         };
         subs.push(tx);
         rx
+    }
+
+    fn set_cancel_active(&self, active: bool) {
+        WindowsHotkeyService::set_cancel_active(self, active);
+    }
+
+    fn hold_already_enforced(&self) -> bool {
+        true
     }
 }
 
@@ -336,12 +409,12 @@ unsafe extern "system" fn ll_keyboard_proc(
             let now = Instant::now();
             let vk = VIRTUAL_KEY(kb.vkCode as u16);
 
-            let decision = {
+            let (decision, has_pending) = {
                 let mut sm = match shared.machine.lock() {
                     Ok(g) => g,
                     Err(p) => p.into_inner(),
                 };
-                if let Some(mod_flag) = vk_to_modifier(vk) {
+                let dec = if let Some(mod_flag) = vk_to_modifier(vk) {
                     if is_down {
                         sm.on_modifier_down(mod_flag, now)
                     } else {
@@ -355,8 +428,14 @@ unsafe extern "system" fn ll_keyboard_proc(
                     }
                 } else {
                     Default::default()
-                }
+                };
+                let pending = sm.next_deadline().is_some();
+                (dec, pending)
             };
+
+            if has_pending {
+                shared.wake_ticker();
+            }
 
             if decision.suppress_start_menu {
                 inject_start_menu_suppress();

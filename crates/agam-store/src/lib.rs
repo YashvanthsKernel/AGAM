@@ -86,6 +86,12 @@ impl Store {
         self.call(|reply| Command::SchemaVersion { reply }).await
     }
 
+    /// Return SQLite `EXPLAIN QUERY PLAN` details for core hot-path queries.
+    pub async fn explain_query_plans(&self) -> Result<Vec<(String, String)>> {
+        self.call(|reply| Command::ExplainQueryPlans { reply })
+            .await
+    }
+
     // -----------------------------------------------------------------------
     // History
     // -----------------------------------------------------------------------

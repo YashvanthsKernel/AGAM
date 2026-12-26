@@ -314,6 +314,19 @@ impl HotkeyStateMachine {
         self.cancel_swallow = swallow;
     }
 
+    pub fn is_cancel_swallow(&self) -> bool {
+        self.cancel_swallow
+    }
+
+    /// Update the hold threshold in-place without dropping registered bindings or cancel state.
+    pub fn set_hold_threshold(&mut self, hold_threshold: Duration) {
+        self.hold_threshold = hold_threshold.max(Duration::from_millis(50));
+    }
+
+    pub fn hold_threshold(&self) -> Duration {
+        self.hold_threshold
+    }
+
     pub fn reset_state(&mut self) {
         self.pressed_mods = Modifiers::NONE;
         self.pressed_keys.clear();

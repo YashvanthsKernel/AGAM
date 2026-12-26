@@ -1,5 +1,11 @@
-﻿# Deterministic synthetic audio fixtures for Agam audio tests and CLI benchmarks.
-# Clean-room generated via sine/harmonic synthesis; no external recordings.
+# Deterministic synthetic audio fixtures for Agam audio tests and CLI benchmarks.
+# Clean-room generated via harmonic synthesis or Windows SAPI TTS (System.Speech);
+# contains zero personal recordings, zero external audio, and zero secrets.
+#
+# Compatibility: `reference` is read by current `agam-cli bench`; `reference_text`
+# is the canonical alias for documentation and Phase 2 JSON benchmarking.
+
+# --- Legacy synthesis fixtures (preserved intact) ---
 
 [[fixtures]]
 id = "silence_1s"
@@ -7,6 +13,7 @@ file = "silence_1s.wav"
 sample_rate = 16000
 channels = 1
 duration_ms = 1000
+duration_s = 1.000
 contains_speech = false
 description = "1 second of zero-amplitude silence"
 sha256 = "643f8a8dc8bd9c19225afffad2becfec5426180b3749cb208abdf1a6c8354efc"
@@ -17,6 +24,7 @@ file = "tone_440hz_1s.wav"
 sample_rate = 16000
 channels = 1
 duration_ms = 1000
+duration_s = 1.000
 contains_speech = true
 description = "1 second 440 Hz sine wave at 0.5 amplitude (tone / energy check)"
 sha256 = "a77280a67a216c56e50a13d37d2687fe6eed1701c077ef0e343494ee4f55714c"
@@ -27,6 +35,92 @@ file = "speech_envelope_2s.wav"
 sample_rate = 16000
 channels = 1
 duration_ms = 2000
+duration_s = 2.000
 contains_speech = true
 description = "2 second silence + two voiced harmonic bursts (180/360/720 Hz) with syllable envelope"
 sha256 = "62e1322f8dcdb7124963a9028e0d661e9b545a6979c0c8bdb57a34e7a9a13f99"
+
+# --- SAPI synthetic speech & edge-case fixtures (16 kHz mono 16-bit PCM) ---
+
+[[fixtures]]
+id = "short_command"
+file = "short_command.wav"
+sample_rate = 16000
+channels = 1
+duration_ms = 2776
+duration_s = 2.776
+contains_speech = true
+description = "Short command with technical dictionary term and spoken punctuation keyword"
+sha256 = "d90293e3abef71acc41230c1aab92b24cd402bf9968072cc371a104b498f9899"
+reference_text = "Ship the single writer SQLite patch period"
+
+[[fixtures]]
+id = "note_30s"
+file = "note_30s.wav"
+sample_rate = 16000
+channels = 1
+duration_ms = 38977
+duration_s = 38.977
+contains_speech = true
+description = "Multi-sentence spoken engineering note (~39s) for dictation RTF and WER benchmarking"
+sha256 = "78a23f4c406c3caa382dce90fe6d775cb6d3794a6ac9b512d64e3a0fc2ad7505"
+reference_text = "Weekly engineering sync notes. First, we confirmed that local transcription runs cleanly without sending any audio off the device. Second, the SQLite history worker uses write ahead logging so searches remain fast as records grow past ten thousand rows. Third, we need to verify that clipboard restore never overwrites content the user copied during insertion. Finally, our release checklist includes reproducible checksums, clean installer builds, and transparent benchmark numbers collected on both idle and active sessions."
+
+[[fixtures]]
+id = "passage_5m"
+file = "passage_5m.wav"
+sample_rate = 16000
+channels = 1
+duration_ms = 299947
+duration_s = 299.947
+contains_speech = true
+description = "Sustained ~5 minute spoken passage (16 concatenated paragraphs with 0.5s pauses)"
+sha256 = "7823302cfb8f96a3b2957b0b9f12f34c2f9f9ae88cf81650b49a4c7abbc4ffb1"
+reference_text = "Modern desktop voice tools depend on predictable latency, low idle overhead, and strict local privacy. When a user presses a push to talk shortcut, the system should arm quickly, preserve the opening consonant, and finish transcription shortly after release without locking up the foreground application. Careful engineering matters at every stage of the pipeline. The audio capture thread should move samples through a lock free ring buffer without allocating memory or stalling on disk access. Resampling must handle trailing frames gracefully so that short utterances never lose their ending syllables. Storage performance stays consistent when database queries use proper indexes instead of wrapping timestamps in formatting functions. With write ahead logging enabled, reads and writes avoid blocking each other during background maintenance, and full text search keeps history lookup responsive even with ten thousand entries. Desktop integration also requires respect for the active user context. Before pasting dictated text, the inserter should confirm that the target window has not unexpectedly changed and should avoid overwriting newer clipboard entries copied while the paste delay was active. Finally, open source reliability rests on transparent measurements. Publishing the exact hardware environment, cold and warm launch timings, sustained idle resource usage, real time factor, and word error rate lets every contributor verify improvements without relying on guesswork. Modern desktop voice tools depend on predictable latency, low idle overhead, and strict local privacy. When a user presses a push to talk shortcut, the system should arm quickly, preserve the opening consonant, and finish transcription shortly after release without locking up the foreground application. Careful engineering matters at every stage of the pipeline. The audio capture thread should move samples through a lock free ring buffer without allocating memory or stalling on disk access. Resampling must handle trailing frames gracefully so that short utterances never lose their ending syllables. Storage performance stays consistent when database queries use proper indexes instead of wrapping timestamps in formatting functions. With write ahead logging enabled, reads and writes avoid blocking each other during background maintenance, and full text search keeps history lookup responsive even with ten thousand entries. Desktop integration also requires respect for the active user context. Before pasting dictated text, the inserter should confirm that the target window has not unexpectedly changed and should avoid overwriting newer clipboard entries copied while the paste delay was active. Finally, open source reliability rests on transparent measurements. Publishing the exact hardware environment, cold and warm launch timings, sustained idle resource usage, real time factor, and word error rate lets every contributor verify improvements without relying on guesswork. Modern desktop voice tools depend on predictable latency, low idle overhead, and strict local privacy. When a user presses a push to talk shortcut, the system should arm quickly, preserve the opening consonant, and finish transcription shortly after release without locking up the foreground application. Careful engineering matters at every stage of the pipeline. The audio capture thread should move samples through a lock free ring buffer without allocating memory or stalling on disk access. Resampling must handle trailing frames gracefully so that short utterances never lose their ending syllables. Storage performance stays consistent when database queries use proper indexes instead of wrapping timestamps in formatting functions. With write ahead logging enabled, reads and writes avoid blocking each other during background maintenance, and full text search keeps history lookup responsive even with ten thousand entries. Desktop integration also requires respect for the active user context. Before pasting dictated text, the inserter should confirm that the target window has not unexpectedly changed and should avoid overwriting newer clipboard entries copied while the paste delay was active. Finally, open source reliability rests on transparent measurements. Publishing the exact hardware environment, cold and warm launch timings, sustained idle resource usage, real time factor, and word error rate lets every contributor verify improvements without relying on guesswork. Modern desktop voice tools depend on predictable latency, low idle overhead, and strict local privacy. When a user presses a push to talk shortcut, the system should arm quickly, preserve the opening consonant, and finish transcription shortly after release without locking up the foreground application."
+
+[[fixtures]]
+id = "silence_2s"
+file = "silence_2s.wav"
+sample_rate = 16000
+channels = 1
+duration_ms = 2000
+duration_s = 2.000
+contains_speech = false
+description = "2 seconds of pure digital silence (zero false-trigger check)"
+sha256 = "20eaebffe1816e0ffa6f7f854f5ef4ea80d5349faaf0ce1fec1b713e7fde58fa"
+
+[[fixtures]]
+id = "immediate_speech"
+file = "immediate_speech.wav"
+sample_rate = 16000
+channels = 1
+duration_ms = 2505
+duration_s = 2.505
+contains_speech = true
+description = "Speech starting at 0 ms with zero leading silence (opening syllable / pre-roll test)"
+sha256 = "67021cdac57417d064f31efff28abf73c9da39219a045d91457cba3faa75ae2a"
+reference_text = "Start capturing from the very first syllable"
+
+[[fixtures]]
+id = "rapid_release"
+file = "rapid_release.wav"
+sample_rate = 16000
+channels = 1
+duration_ms = 100
+duration_s = 0.100
+contains_speech = true
+description = "Sub-300 ms utterance (100 ms short word edge case)"
+sha256 = "b981f992e059f362a8e7bd9b0a92bb61fd74b7b6eec0104093395400f3811d70"
+reference_text = "Go"
+
+[[fixtures]]
+id = "final_syllable"
+file = "final_syllable.wav"
+sample_rate = 16000
+channels = 1
+duration_ms = 2402
+duration_s = 2.402
+contains_speech = true
+description = "Speech ending at EOF with 0 ms trailing silence (ringbuf drain / resampler flush test)"
+sha256 = "fc69a2409d1d9bbd974de748a92a861e4c59902933ace5739f4f7fdb8723e84a"
+reference_text = "Keep every single final syllable intact"
