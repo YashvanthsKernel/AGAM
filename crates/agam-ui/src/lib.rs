@@ -2,6 +2,7 @@
 
 pub mod icons;
 pub mod models_vm;
+pub mod overlay_pos;
 pub mod sounds;
 pub mod tray;
 
@@ -24,9 +25,10 @@ use tracing::{debug, info, warn};
 
 use crate::icons::TrayVisualState;
 use crate::models_vm::{
-    DEFAULT_ASR_BACKENDS, DEFAULT_LLM_BACKENDS, compute_wave_bars, format_bytes, format_count,
-    format_duration_ms, format_time_saved, format_timestamp_ms, format_wpm, index_to_retention,
-    map_dictation_state, model_kind_label, model_status_info, permission_label, retention_to_index,
+    DEFAULT_ASR_BACKENDS, DEFAULT_LLM_BACKENDS, compute_wave_bars, current_greeting, format_bytes,
+    format_count, format_duration_ms, format_engine_tag, format_short_time_ms, format_time_saved,
+    format_timestamp_ms, index_to_retention, map_dictation_state, model_kind_label,
+    model_status_info, permission_label, retention_to_index,
 };
 use crate::sounds::{SoundCue, SoundPlayer};
 use crate::tray::{SystemTray, TrayAction};
@@ -38,6 +40,10 @@ pub use agam_platform;
 pub use agam_store;
 
 slint::include_modules!();
+
+const OVERLAY_TITLE: &str = "Agam Overlay";
+const OVERLAY_LOGICAL_W: f32 = 248.0;
+const OVERLAY_LOGICAL_H: f32 = 48.0;
 
 /// Returns the crate version string for smoke checks and diagnostics.
 pub fn ui_version() -> &'static str {
@@ -105,6 +111,11 @@ impl UiState {
             mic_tested: false,
             first_dictation_done: false,
         }
+    }
+
+    pub fn engine_summary(&self) -> String {
+        let asr_short = format_engine_tag(&self.active_asr, None);
+        format!("{asr_short} · {}", self.active_llm)
     }
 }
 
@@ -207,6 +218,10 @@ impl UiApp {
             .unwrap_or(0) as i32;
 
         self.hub
+            .set_greeting(SharedString::from(current_greeting()));
+        self.hub
+            .set_engine_summary(SharedString::from(st.engine_summary()));
+        self.hub
             .set_active_asr(SharedString::from(&cfg.asr.default));
         self.hub
             .set_active_llm(SharedString::from(&cfg.llm.default));
@@ -276,6 +291,28 @@ impl UiApp {
             });
         }
 
+        // EngineChip jump straight to Settings -> Engines & Models
+        {
+            let hub_weak = self.hub.as_weak();
+            let catalog = self.catalog.clone();
+            let mgr = self.model_manager.clone();
+            let state = Arc::clone(&self.state);
+            let rt = self.runtime.clone();
+            self.hub.on_open_engines(move || {
+                if let Some(hub) = hub_weak.upgrade() {
+                    hub.set_current_tab(5);
+                    hub.set_settings_sub_tab(1);
+                }
+                let hub_w = hub_weak.clone();
+                let catalog = catalog.clone();
+                let mgr = mgr.clone();
+                let state = Arc::clone(&state);
+                rt.spawn(async move {
+                    refresh_models(&catalog, mgr.as_deref(), &state, &hub_w).await;
+                });
+            });
+        }
+
         // Toggle dictation
         {
             let state = Arc::clone(&self.state);
@@ -329,7 +366,7 @@ impl UiApp {
             });
         }
 
-        // Play audio placeholder notice (real Opus playback wired once audio decoder feature enabled)
+        // Play audio placeholder notice
         {
             let hub_weak = self.hub.as_weak();
             self.hub.on_play_audio(move |id| {
@@ -341,7 +378,8 @@ impl UiApp {
             });
         }
 
-        // Tab change refreshes relevant view
+        // Tab change refreshes relevant view:
+        // 0=Home (stats + history feed), 1=Dictionary, 2=Snippets, 3=Notes, 4=Meetings, 5=Settings, 6=Onboarding
         {
             let store = self.store.clone();
             let catalog = self.catalog.clone();
@@ -350,6 +388,15 @@ impl UiApp {
             let hub_weak = self.hub.as_weak();
             let rt = self.runtime.clone();
             self.hub.on_tab_changed(move |tab| {
+                let (query, archived) = hub_weak
+                    .upgrade()
+                    .map(|h| (h.get_history_query().to_string(), h.get_history_archived()))
+                    .unwrap_or_default();
+                let q_opt = if query.trim().is_empty() {
+                    None
+                } else {
+                    Some(query)
+                };
                 let hub_w = hub_weak.clone();
                 let store = store.clone();
                 let catalog = catalog.clone();
@@ -357,19 +404,21 @@ impl UiApp {
                 let state = Arc::clone(&state);
                 rt.spawn(async move {
                     match tab {
-                        0 => refresh_home(&store, &hub_w).await,
-                        1 => refresh_history(&store, &hub_w, None, false).await,
-                        2 | 3 => refresh_dictionary(&store, &state, &hub_w).await,
-                        4 => refresh_notes(&store, &hub_w).await,
-                        5 => refresh_meetings(&store, &hub_w).await,
-                        6 => refresh_models(&catalog, mgr.as_deref(), &state, &hub_w).await,
+                        0 => {
+                            refresh_home(&store, &hub_w).await;
+                            refresh_history(&store, &hub_w, q_opt, archived).await;
+                        }
+                        1 | 2 => refresh_dictionary(&store, &state, &hub_w).await,
+                        3 => refresh_notes(&store, &hub_w).await,
+                        4 => refresh_meetings(&store, &hub_w).await,
+                        5 => refresh_models(&catalog, mgr.as_deref(), &state, &hub_w).await,
                         _ => {}
                     }
                 });
             });
         }
 
-        // History callbacks
+        // History callbacks (merged inside Home view)
         {
             let store = self.store.clone();
             let hub_weak = self.hub.as_weak();
@@ -626,7 +675,7 @@ impl UiApp {
                         if let Some(hub) = hub_w.upgrade() {
                             if let Some(sid) = saved_id {
                                 hub.set_selected_note_id(SharedString::from(sid));
-                                hub.set_note_feedback(SharedString::from("Note saved."));
+                                hub.set_note_feedback(SharedString::from("Saved."));
                             } else {
                                 hub.set_note_feedback(SharedString::from("Failed to save note."));
                             }
@@ -654,7 +703,7 @@ impl UiApp {
                             hub.set_selected_note_id(SharedString::from(""));
                             hub.set_note_title(SharedString::from(""));
                             hub.set_note_content(SharedString::from(""));
-                            hub.set_note_feedback(SharedString::from("Note deleted."));
+                            hub.set_note_feedback(SharedString::from("Deleted."));
                         }
                     });
                 });
@@ -691,39 +740,34 @@ impl UiApp {
             let store = self.store.clone();
             let hub_weak = self.hub.as_weak();
             let rt = self.runtime.clone();
-            self.hub.on_meeting_rename_speaker(move |id_str, label| {
-                let Ok(speaker_id) = id_str.trim().parse::<i64>() else {
-                    if let Some(hub) = hub_weak.upgrade() {
-                        hub.set_meeting_feedback(SharedString::from("Enter a numeric speaker ID."));
+            self.hub
+                .on_meeting_rename_speaker(move |speaker_id, label| {
+                    let label_s = label.trim().to_string();
+                    if speaker_id < 0 || label_s.is_empty() {
+                        return;
                     }
-                    return;
-                };
-                let label_s = label.trim().to_string();
-                if label_s.is_empty() {
-                    return;
-                }
-                let meeting_id = hub_weak
-                    .upgrade()
-                    .map(|h| h.get_selected_meeting_id().to_string())
-                    .unwrap_or_default();
-                let store = store.clone();
-                let hub_w = hub_weak.clone();
-                rt.spawn(async move {
-                    let msg = match store.rename_speaker(speaker_id, label_s).await {
-                        Ok(true) => "Speaker renamed.",
-                        Ok(false) => "Speaker ID not found.",
-                        Err(_) => "Failed to rename speaker.",
-                    };
-                    if !meeting_id.is_empty() {
-                        load_meeting_detail(&store, &hub_w, &meeting_id).await;
-                    }
-                    let _ = slint::invoke_from_event_loop(move || {
-                        if let Some(hub) = hub_w.upgrade() {
-                            hub.set_meeting_feedback(SharedString::from(msg));
+                    let meeting_id = hub_weak
+                        .upgrade()
+                        .map(|h| h.get_selected_meeting_id().to_string())
+                        .unwrap_or_default();
+                    let store = store.clone();
+                    let hub_w = hub_weak.clone();
+                    rt.spawn(async move {
+                        let msg = match store.rename_speaker(i64::from(speaker_id), label_s).await {
+                            Ok(true) => "Speaker renamed.",
+                            Ok(false) => "Speaker not found.",
+                            Err(_) => "Failed to rename speaker.",
+                        };
+                        if !meeting_id.is_empty() {
+                            load_meeting_detail(&store, &hub_w, &meeting_id).await;
                         }
+                        let _ = slint::invoke_from_event_loop(move || {
+                            if let Some(hub) = hub_w.upgrade() {
+                                hub.set_meeting_feedback(SharedString::from(msg));
+                            }
+                        });
                     });
                 });
-            });
         }
         {
             let store = self.store.clone();
@@ -1177,12 +1221,76 @@ impl UiApp {
             }
         });
 
-        if self.ui_config.enable_overlay {
-            let _ = self.overlay.show();
+        let open_hub = self.ui_config.open_hub_on_start;
+        let enable_overlay = self.ui_config.enable_overlay;
+
+        if open_hub {
+            if let Err(e) = self.hub.show() {
+                warn!(error = %e, "failed to show Hub window");
+            } else {
+                info!("Hub window show() requested");
+                let styled = overlay_pos::style_hub_window("Agam");
+                debug!(styled, "initial hub title-bar styling attempt");
+            }
         }
-        if self.ui_config.open_hub_on_start {
-            let _ = self.hub.show();
+        if enable_overlay {
+            if let Err(e) = self.overlay.show() {
+                warn!(error = %e, "failed to show Overlay window");
+            } else {
+                info!("Overlay window show() requested");
+                let scale = self.overlay.window().scale_factor();
+                let configured = overlay_pos::position_and_configure_overlay(
+                    OVERLAY_TITLE,
+                    OVERLAY_LOGICAL_W,
+                    OVERLAY_LOGICAL_H,
+                    scale,
+                );
+                debug!(configured, scale, "initial overlay positioning attempt");
+            }
         }
+
+        // Ensure both windows are actually mapped once the Slint event loop is active
+        // (works around winit Windows occasionally leaving a secondary window hidden on startup),
+        // and position/configure the overlay bottom-center with WS_EX_NOACTIVATE.
+        let hub_show_w = self.hub.as_weak();
+        let overlay_show_w = self.overlay.as_weak();
+        Timer::single_shot(Duration::from_millis(150), move || {
+            if open_hub && let Some(hub) = hub_show_w.upgrade() {
+                let vis = hub.window().is_visible();
+                info!(visible = vis, "Hub window post-start visibility check");
+                if !vis {
+                    let _ = hub.hide();
+                    if let Err(e) = hub.show() {
+                        warn!(error = %e, "Hub window retry show() failed");
+                    }
+                }
+                hub.window().request_redraw();
+                let styled = overlay_pos::style_hub_window("Agam");
+                info!(styled, "Hub window post-start title-bar styling applied");
+            }
+            if enable_overlay && let Some(ov) = overlay_show_w.upgrade() {
+                let vis = ov.window().is_visible();
+                info!(visible = vis, "Overlay window post-start visibility check");
+                if !vis {
+                    let _ = ov.hide();
+                    if let Err(e) = ov.show() {
+                        warn!(error = %e, "Overlay window retry show() failed");
+                    }
+                }
+                let scale = ov.window().scale_factor();
+                let configured = overlay_pos::position_and_configure_overlay(
+                    OVERLAY_TITLE,
+                    OVERLAY_LOGICAL_W,
+                    OVERLAY_LOGICAL_H,
+                    scale,
+                );
+                info!(
+                    configured,
+                    scale, "Overlay window post-start position/style applied"
+                );
+                ov.window().request_redraw();
+            }
+        });
 
         slint::run_event_loop()
             .map_err(|e| agam_core::AgamError::Other(format!("slint event loop error: {e}")))?;
@@ -1304,7 +1412,7 @@ fn handle_engine_event(
             });
         }
         AgamEvent::BackendSwitched { kind, id } => {
-            {
+            let summary = {
                 let mut st = state.lock().expect("state");
                 match kind {
                     BackendKind::Asr => {
@@ -1317,7 +1425,8 @@ fn handle_engine_event(
                     }
                     BackendKind::Vad => {}
                 }
-            }
+                st.engine_summary()
+            };
             let hb_w = hub_w.clone();
             let _ = slint::invoke_from_event_loop(move || {
                 if let Some(hub) = hb_w.upgrade() {
@@ -1326,6 +1435,7 @@ fn handle_engine_event(
                         BackendKind::Llm => hub.set_active_llm(SharedString::from(&id)),
                         BackendKind::Vad => {}
                     }
+                    hub.set_engine_summary(SharedString::from(summary));
                 }
             });
         }
@@ -1378,35 +1488,21 @@ async fn refresh_home(store: &Store, hub_w: &Weak<HubWindow>) {
         .and_then(|v| v.first().map(|d| d.words))
         .unwrap_or(0);
     let totals = store.stats_totals(from_30, today).await.ok();
-    let latest = store
-        .list_history(HistoryFilter {
-            archived: Some(false),
-            limit: 1,
-            ..Default::default()
-        })
-        .await
-        .ok()
-        .and_then(|p| p.items.into_iter().next())
-        .map(to_history_item);
+    let greeting = current_greeting();
 
     let hb_w = hub_w.clone();
     let _ = slint::invoke_from_event_loop(move || {
         if let Some(hub) = hb_w.upgrade() {
+            hub.set_greeting(SharedString::from(greeting));
             hub.set_words_today(SharedString::from(format_count(today_words)));
             if let Some(t) = totals {
-                hub.set_total_words(SharedString::from(format_count(t.total_words)));
-                hub.set_avg_wpm(SharedString::from(format_wpm(t.avg_wpm)));
+                let wpm = if t.avg_wpm.is_finite() && t.avg_wpm > 0.0 {
+                    format!("{:.0}", t.avg_wpm.round())
+                } else {
+                    "0".to_string()
+                };
+                hub.set_avg_wpm(SharedString::from(wpm));
                 hub.set_time_saved(SharedString::from(format_time_saved(t.total_time_saved_s)));
-                hub.set_dictation_count(SharedString::from(format!(
-                    "{} dictations",
-                    format_count(t.total_dictations)
-                )));
-            }
-            if let Some(item) = latest {
-                hub.set_latest_item(item);
-                hub.set_has_latest(true);
-            } else {
-                hub.set_has_latest(false);
             }
         }
     });
@@ -1521,18 +1617,21 @@ async fn refresh_meetings(store: &Store, hub_w: &Weak<HubWindow>) {
 
 async fn load_meeting_detail(store: &Store, hub_w: &Weak<HubWindow>, id: &str) {
     let meeting = store.get_meeting(id).await.ok().flatten();
-    let speakers: HashMap<i64, String> = store
-        .list_speakers()
-        .await
-        .unwrap_or_default()
-        .into_iter()
-        .map(|s| (s.id, s.label))
+    let speaker_rows = store.list_speakers().await.unwrap_or_default();
+    let speakers: HashMap<i64, String> = speaker_rows
+        .iter()
+        .map(|s| (s.id, s.label.clone()))
         .collect();
     let segments = store.list_meeting_segments(id).await.unwrap_or_default();
+
+    let mut seen_speaker_ids = std::collections::BTreeSet::new();
     let seg_items: Vec<MeetingSegmentItem> = segments
         .into_iter()
         .map(|s| {
             let sid = s.speaker_id.unwrap_or(0);
+            if s.speaker_id.is_some() {
+                seen_speaker_ids.insert(sid);
+            }
             let label = s
                 .speaker_id
                 .and_then(|k| speakers.get(&k).cloned())
@@ -1548,6 +1647,16 @@ async fn load_meeting_detail(store: &Store, hub_w: &Weak<HubWindow>, id: &str) {
         })
         .collect();
 
+    let speaker_chips: Vec<SpeakerChipItem> = speaker_rows
+        .into_iter()
+        .filter(|s| seen_speaker_ids.is_empty() || seen_speaker_ids.contains(&s.id))
+        .map(|s| SpeakerChipItem {
+            id: s.id as i32,
+            label: SharedString::from(s.label),
+            color_index: (s.id.abs() % 4) as i32,
+        })
+        .collect();
+
     let hb_w = hub_w.clone();
     let id_s = id.to_string();
     let _ = slint::invoke_from_event_loop(move || {
@@ -1559,6 +1668,7 @@ async fn load_meeting_detail(store: &Store, hub_w: &Weak<HubWindow>, id: &str) {
                     m.summary_md.unwrap_or_default(),
                 ));
             }
+            hub.set_meeting_speakers(ModelRc::new(VecModel::from(speaker_chips)));
             hub.set_meeting_segments(ModelRc::new(VecModel::from(seg_items)));
         }
     });
@@ -1647,14 +1757,17 @@ async fn refresh_models(
 
 fn to_history_item(r: HistoryRecord) -> HistoryItem {
     let display = r.edited_text.unwrap_or(r.final_text);
+    let engine_tag = format_engine_tag(&r.asr_engine, Some(r.lat_total_ms));
     HistoryItem {
         id: SharedString::from(r.id),
         text: SharedString::from(display),
         asr_text: SharedString::from(r.asr_text),
         app_name: SharedString::from(r.app),
         timestamp: SharedString::from(format_timestamp_ms(r.created_at)),
+        short_time: SharedString::from(format_short_time_ms(r.created_at)),
         asr_engine: SharedString::from(r.asr_engine),
         llm_engine: SharedString::from(r.llm_engine),
+        engine_tag: SharedString::from(engine_tag),
         latency_label: SharedString::from(format!("{} ms", r.lat_total_ms)),
         words: r.words as i32,
         archived: r.archived,

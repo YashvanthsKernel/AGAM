@@ -3,7 +3,7 @@
 use agam_core::{DictationState, RetentionPolicy};
 use agam_models::{ModelKind, ModelStatus};
 use agam_platform::PermissionStatus;
-use chrono::{DateTime, Local, Utc};
+use chrono::{DateTime, Local, Timelike, Utc};
 
 use crate::icons::TrayVisualState;
 
@@ -95,6 +95,44 @@ pub fn format_timestamp_ms(ms: i64) -> String {
     dt.with_timezone(&Local)
         .format("%Y-%m-%d %H:%M")
         .to_string()
+}
+
+/// Return a warm time-of-day greeting for a 24-hour clock value (`0..=23`).
+pub fn greeting_for_hour(hour_24: u32) -> &'static str {
+    match hour_24 % 24 {
+        5..=11 => "Good morning",
+        12..=16 => "Good afternoon",
+        _ => "Good evening",
+    }
+}
+
+/// Return the current local time-of-day greeting.
+pub fn current_greeting() -> &'static str {
+    greeting_for_hour(Local::now().hour())
+}
+
+/// Format a Unix epoch millisecond timestamp as local `HH:MM` for tabular history rows.
+pub fn format_short_time_ms(ts_ms: i64) -> String {
+    let dt = DateTime::<Utc>::from_timestamp_millis(ts_ms).unwrap_or(DateTime::<Utc>::UNIX_EPOCH);
+    dt.with_timezone(&Local).format("%H:%M").to_string()
+}
+
+/// Format a compact monospace engine + optional latency tag (e.g. `"parakeet · 410ms"`).
+pub fn format_engine_tag(asr: &str, latency_ms: Option<i64>) -> String {
+    let compact = match asr.trim() {
+        "sherpa-parakeet" => "parakeet",
+        "sherpa-moonshine-base" => "moonshine",
+        "whisper-turbo" => "whisper",
+        "whisper-small" => "whisper-sm",
+        "whisper-base" => "whisper-base",
+        "cloud-openai" => "openai",
+        "cloud-deepgram" => "deepgram",
+        other => other,
+    };
+    match latency_ms {
+        Some(ms) if ms >= 0 => format!("{compact} · {ms}ms"),
+        _ => compact.to_string(),
+    }
 }
 
 /// Compute normalized waveform bar heights in `[0.12, 1.0]` for the floating overlay pill.
@@ -282,5 +320,48 @@ mod tests {
         assert_eq!(lbl, "25%");
         assert!(!inst && dl && !corr);
         assert!((prog - 0.25).abs() < 1e-5);
+    }
+
+    #[test]
+    fn greeting_covers_all_day_periods() {
+        assert_eq!(greeting_for_hour(0), "Good evening");
+        assert_eq!(greeting_for_hour(4), "Good evening");
+        assert_eq!(greeting_for_hour(5), "Good morning");
+        assert_eq!(greeting_for_hour(11), "Good morning");
+        assert_eq!(greeting_for_hour(12), "Good afternoon");
+        assert_eq!(greeting_for_hour(16), "Good afternoon");
+        assert_eq!(greeting_for_hour(17), "Good evening");
+        assert_eq!(greeting_for_hour(23), "Good evening");
+        assert!(!current_greeting().is_empty());
+    }
+
+    #[test]
+    fn short_time_format_is_hh_mm() {
+        let s = format_short_time_ms(1_735_200_000_000);
+        assert_eq!(s.len(), 5);
+        let bytes = s.as_bytes();
+        assert!(bytes[0].is_ascii_digit());
+        assert!(bytes[1].is_ascii_digit());
+        assert_eq!(bytes[2], b':');
+        assert!(bytes[3].is_ascii_digit());
+        assert!(bytes[4].is_ascii_digit());
+    }
+
+    #[test]
+    fn engine_tag_compacts_known_ids_and_formats_latency() {
+        assert_eq!(
+            format_engine_tag("sherpa-parakeet", Some(410)),
+            "parakeet · 410ms"
+        );
+        assert_eq!(
+            format_engine_tag("whisper-turbo", Some(820)),
+            "whisper · 820ms"
+        );
+        assert_eq!(
+            format_engine_tag("sherpa-moonshine-base", None),
+            "moonshine"
+        );
+        assert_eq!(format_engine_tag("custom-asr", Some(-1)), "custom-asr");
+        assert_eq!(format_engine_tag("custom-asr", Some(0)), "custom-asr · 0ms");
     }
 }

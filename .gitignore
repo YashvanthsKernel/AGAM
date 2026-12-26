@@ -24,3 +24,8 @@ Desktop.ini
 # Editor scratch
 .vscode/*.log
 .idea/
+
+# Impeccable ephemeral artifacts (keep durable config/design/surfaces tracked)
+.impeccable/mocks/
+.impeccable/review/
+.impeccable/config.local.json

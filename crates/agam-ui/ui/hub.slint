@@ -1,7 +1,6 @@
 import { Theme } from "theme.slint";
-import { AcousticMark, NavItem, PillBadge } from "components.slint";
+import { AcousticMark, NavRailItem } from "components.slint";
 import { HomeView } from "home.slint";
-import { HistoryView } from "history.slint";
 import { DictionaryView } from "dictionary.slint";
 import { NotesView } from "notes.slint";
 import { MeetingsView } from "meetings.slint";
@@ -14,38 +13,37 @@ import {
     MeetingSegmentItem,
     ModelItem,
     NoteItem,
+    SpeakerChipItem,
     SuggestionItem,
 } from "types.slint";
 
 export component HubWindow inherits Window {
     title: "Agam";
-    min-width: 960px;
-    min-height: 640px;
-    preferred-width: 1120px;
-    preferred-height: 740px;
+    min-width: 820px;
+    min-height: 560px;
+    preferred-width: 960px;
+    preferred-height: 640px;
     background: Theme.bg-canvas;
+    default-font-family: Theme.font-sans;
 
-    // Navigation: 0=Home 1=History 2=Dictionary 3=Snippets 4=Notes 5=Meetings 6=Settings 7=Onboarding
+    // Navigation: 0=Home 1=Dictionary 2=Snippets 3=Notes 4=Meetings 5=Settings 6=Onboarding
     in-out property <int> current-tab: 0;
+    in-out property <int> settings-sub-tab: 0;
 
-    // Global engine status
+    // Global engine & greeting state
+    in property <string> greeting: "Good afternoon";
+    in property <string> engine-summary: "parakeet · rules";
     in property <bool> is-active: false;
-    in property <string> state-label: "Idle";
+    in property <string> state-label: "Ready";
     in property <string> active-asr: "sherpa-parakeet";
     in property <string> active-llm: "rules";
     in property <string> active-mic: "System Default";
     in property <float> mic-level: 0.0;
 
-    // Home stats
+    // Home stats + merged History feed
     in property <string> words-today: "0";
-    in property <string> total-words: "0";
-    in property <string> avg-wpm: "0 WPM";
+    in property <string> avg-wpm: "0";
     in property <string> time-saved: "0m";
-    in property <string> dictation-count: "0 dictations";
-    in property <HistoryItem> latest-item;
-    in property <bool> has-latest: false;
-
-    // History
     in property <[HistoryItem]> history-items;
     in-out property <string> history-query: "";
     in-out property <bool> history-archived: false;
@@ -66,6 +64,7 @@ export component HubWindow inherits Window {
 
     // Meetings
     in property <[MeetingListItem]> meetings;
+    in property <[SpeakerChipItem]> meeting-speakers;
     in property <[MeetingSegmentItem]> meeting-segments;
     in-out property <string> selected-meeting-id: "";
     in property <string> selected-meeting-title: "";
@@ -100,6 +99,7 @@ export component HubWindow inherits Window {
 
     // Callbacks
     callback tab-changed(int);
+    callback open-engines();
     callback toggle-dictation();
     callback trigger-polish();
     callback copy-text(string);
@@ -122,7 +122,7 @@ export component HubWindow inherits Window {
     callback note-delete(string);
 
     callback meeting-select(string);
-    callback meeting-rename-speaker(string, string);
+    callback meeting-rename-speaker(int, string);
     callback meeting-export(string);
     callback meeting-refresh();
 
@@ -141,126 +141,135 @@ export component HubWindow inherits Window {
     callback test-mic();
 
     HorizontalLayout {
-        // Sidebar
+        spacing: 0px;
+
+        // Left butter-ivory navigation rail (196px)
         Rectangle {
-            width: 224px;
+            width: 196px;
             background: Theme.bg-sidebar;
-            border-width: 1px;
-            border-color: Theme.border;
 
             VerticalLayout {
-                padding: Theme.space-md;
-                spacing: Theme.space-xs;
+                padding-top: 18px;
+                padding-bottom: 14px;
+                padding-left: 12px;
+                padding-right: 12px;
+                spacing: 2px;
 
-                // Brand header
+                // Brand lockup
                 HorizontalLayout {
-                    padding-bottom: Theme.space-md;
-                    spacing: 10px;
+                    padding-left: 8px;
+                    padding-right: 8px;
+                    padding-bottom: 16px;
+                    spacing: 9px;
                     alignment: start;
-                    AcousticMark {}
+
                     VerticalLayout {
-                        spacing: 0px;
-                        Text {
-                            text: "Agam";
-                            color: Theme.text-primary;
-                            font-size: Theme.text-lg;
-                            font-weight: 700;
-                        }
-                        Text {
-                            text: "Local Voice Studio";
-                            color: Theme.text-muted;
-                            font-size: 10px;
-                        }
+                        alignment: center;
+                        AcousticMark {}
+                    }
+
+                    Text {
+                        text: "Agam";
+                        font-family: Theme.font-serif;
+                        font-size: Theme.text-lg;
+                        font-weight: 600;
+                        letter-spacing: -0.3px;
+                        color: Theme.ink-primary;
+                        vertical-alignment: center;
                     }
                 }
 
-                NavItem { label: "Home";       icon-text: "⌂"; active: root.current-tab == 0; clicked => { root.current-tab = 0; root.tab-changed(0); } }
-                NavItem { label: "History";    icon-text: "≡"; active: root.current-tab == 1; clicked => { root.current-tab = 1; root.tab-changed(1); } }
-                NavItem { label: "Dictionary"; icon-text: "Aa"; active: root.current-tab == 2; clicked => { root.current-tab = 2; root.tab-changed(2); } }
-                NavItem { label: "Snippets";   icon-text: "⌘"; active: root.current-tab == 3; clicked => { root.current-tab = 3; root.tab-changed(3); } }
-                NavItem { label: "Notes";      icon-text: "✎"; active: root.current-tab == 4; clicked => { root.current-tab = 4; root.tab-changed(4); } }
-                NavItem { label: "Meetings";   icon-text: "◉"; active: root.current-tab == 5; clicked => { root.current-tab = 5; root.tab-changed(5); } }
-                NavItem { label: "Settings";   icon-text: "⚙"; active: root.current-tab == 6; clicked => { root.current-tab = 6; root.tab-changed(6); } }
-                NavItem { label: "Onboarding"; icon-text: "✓"; active: root.current-tab == 7; clicked => { root.current-tab = 7; root.tab-changed(7); } }
+                // 5 primary navigation destinations
+                NavRailItem {
+                    label: "Home";
+                    icon: @image-url("icons/home.svg");
+                    active: root.current-tab == 0;
+                    clicked => { root.current-tab = 0; root.tab-changed(0); }
+                }
+                NavRailItem {
+                    label: "Dictionary";
+                    icon: @image-url("icons/book.svg");
+                    active: root.current-tab == 1;
+                    clicked => { root.current-tab = 1; root.tab-changed(1); }
+                }
+                NavRailItem {
+                    label: "Snippets";
+                    icon: @image-url("icons/code.svg");
+                    active: root.current-tab == 2;
+                    clicked => { root.current-tab = 2; root.tab-changed(2); }
+                }
+                NavRailItem {
+                    label: "Notes";
+                    icon: @image-url("icons/note.svg");
+                    active: root.current-tab == 3;
+                    clicked => { root.current-tab = 3; root.tab-changed(3); }
+                }
+                NavRailItem {
+                    label: "Meetings";
+                    icon: @image-url("icons/clock.svg");
+                    active: root.current-tab == 4;
+                    clicked => { root.current-tab = 4; root.tab-changed(4); }
+                }
 
                 Rectangle { vertical-stretch: 1; }
 
-                // Status footer
+                // Bottom-anchored secondary items
                 Rectangle {
-                    border-radius: Theme.radius-md;
-                    background: Theme.bg-surface;
-                    border-width: 1px;
-                    border-color: Theme.border;
+                    height: 1px;
+                    background: Theme.border;
+                }
+                Rectangle { height: 8px; background: transparent; }
 
-                    VerticalLayout {
-                        padding: 10px;
-                        spacing: 6px;
-
-                        HorizontalLayout {
-                            spacing: 6px;
-                            alignment: start;
-                            Rectangle {
-                                width: 8px;
-                                height: 8px;
-                                y: (parent.height - self.height) / 2;
-                                border-radius: 4px;
-                                background: root.is-active ? Theme.emerald : Theme.text-muted;
-                            }
-                            Text {
-                                text: root.state-label;
-                                color: Theme.text-primary;
-                                font-size: Theme.text-xs;
-                                font-weight: 600;
-                            }
-                        }
-
-                        PillBadge { label: "ASR · " + root.active-asr; tint: Theme.accent; bg: Theme.accent-soft; }
-                        PillBadge { label: "LLM · " + root.active-llm; tint: Theme.emerald; bg: Theme.emerald-soft; }
-                    }
+                NavRailItem {
+                    label: "Settings";
+                    icon: @image-url("icons/settings.svg");
+                    active: root.current-tab == 5;
+                    clicked => { root.current-tab = 5; root.tab-changed(5); }
+                }
+                NavRailItem {
+                    label: "Get Started";
+                    icon: @image-url("icons/check-circle.svg");
+                    active: root.current-tab == 6;
+                    clicked => { root.current-tab = 6; root.tab-changed(6); }
                 }
             }
         }
 
-        // Main content pane
+        // Crisp 1px vertical rail seam
+        Rectangle {
+            width: 1px;
+            background: Theme.border;
+        }
+
+        // Main vellum workspace pane
         Rectangle {
             horizontal-stretch: 1;
             background: Theme.bg-canvas;
 
             if root.current-tab == 0 : HomeView {
+                greeting: root.greeting;
+                engine-summary: root.engine-summary;
                 words-today: root.words-today;
-                total-words: root.total-words;
                 avg-wpm: root.avg-wpm;
                 time-saved: root.time-saved;
-                dictation-count: root.dictation-count;
                 is-active: root.is-active;
                 state-label: root.state-label;
-                active-asr: root.active-asr;
-                active-llm: root.active-llm;
-                active-mic: root.active-mic;
-                latest-item: root.latest-item;
-                has-latest: root.has-latest;
-                toggle-dictation => { root.toggle-dictation(); }
-                trigger-polish => { root.trigger-polish(); }
-                open-settings => { root.current-tab = 6; root.tab-changed(6); }
-                open-history => { root.current-tab = 1; root.tab-changed(1); }
-                copy-latest(t) => { root.copy-text(t); }
-            }
-
-            if root.current-tab == 1 : HistoryView {
                 items: root.history-items;
                 search-query <=> root.history-query;
                 show-archived <=> root.history-archived;
                 status-note: root.history-status;
+                toggle-dictation => { root.toggle-dictation(); }
+                trigger-polish => { root.trigger-polish(); }
+                open-engines => { root.open-engines(); }
                 search-changed(q) => { root.history-search(q); }
                 toggle-archived(v) => { root.history-toggle-archived(v); }
-                refresh => { root.history-refresh(); }
                 copy-item(t) => { root.copy-text(t); }
                 play-audio(id) => { root.play-audio(id); }
                 archive-item(id, a) => { root.history-archive(id, a); }
                 delete-item(id) => { root.history-delete(id); }
             }
 
-            if root.current-tab == 2 : DictionaryView {
+            if root.current-tab == 1 : DictionaryView {
                 snippets-mode: false;
                 entries: root.dictionary-entries;
                 suggestions: root.suggestions;
@@ -271,7 +280,7 @@ export component HubWindow inherits Window {
                 dismiss-suggestion(p) => { root.suggestion-dismiss(p); }
             }
 
-            if root.current-tab == 3 : DictionaryView {
+            if root.current-tab == 2 : DictionaryView {
                 snippets-mode: true;
                 entries: root.snippet-entries;
                 feedback: root.dict-feedback;
@@ -279,7 +288,7 @@ export component HubWindow inherits Window {
                 delete-entry(p) => { root.dict-delete(p); }
             }
 
-            if root.current-tab == 4 : NotesView {
+            if root.current-tab == 3 : NotesView {
                 notes: root.notes;
                 selected-id <=> root.selected-note-id;
                 editor-title <=> root.note-title;
@@ -291,8 +300,9 @@ export component HubWindow inherits Window {
                 delete-note(id) => { root.note-delete(id); }
             }
 
-            if root.current-tab == 5 : MeetingsView {
+            if root.current-tab == 4 : MeetingsView {
                 meetings: root.meetings;
+                speakers: root.meeting-speakers;
                 segments: root.meeting-segments;
                 selected-id <=> root.selected-meeting-id;
                 selected-title: root.selected-meeting-title;
@@ -304,7 +314,8 @@ export component HubWindow inherits Window {
                 refresh => { root.meeting-refresh(); }
             }
 
-            if root.current-tab == 6 : SettingsView {
+            if root.current-tab == 5 : SettingsView {
+                active-sub-tab <=> root.settings-sub-tab;
                 asr-backends: root.asr-backends;
                 selected-asr-index <=> root.selected-asr-index;
                 llm-backends: root.llm-backends;
@@ -334,7 +345,7 @@ export component HubWindow inherits Window {
                 save-settings => { root.save-settings(); }
             }
 
-            if root.current-tab == 7 : OnboardingView {
+            if root.current-tab == 6 : OnboardingView {
                 perm-mic: root.perm-mic;
                 perm-accessibility: root.perm-accessibility;
                 perm-screen-audio: root.perm-screen-audio;

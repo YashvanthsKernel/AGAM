@@ -1,53 +1,91 @@
+// Bundled OFL-1.1 static TrueType fonts (verified family names & OS/2 weights)
+import "./fonts/SourceSerif4-Regular.ttf";
+import "./fonts/SourceSerif4-SemiBold.ttf";
+import "./fonts/Manrope-Regular.ttf";
+import "./fonts/Manrope-Medium.ttf";
+import "./fonts/Manrope-SemiBold.ttf";
+import "./fonts/JetBrainsMono-Regular.ttf";
+import "./fonts/JetBrainsMono-Medium.ttf";
+
 export global Theme {
-    // Dark-first calm slate palette
-    out property <color> bg-canvas: #0b1120;
-    out property <color> bg-sidebar: #0e1526;
-    out property <color> bg-surface: #131c31;
-    out property <color> bg-elevated: #1b263f;
-    out property <color> bg-hover: #243250;
-    out property <color> bg-input: #0f172a;
+    // Vellum Press — light-mode-only editorial daylight palette
+    out property <color> bg-canvas: #FAF8F3;
+    out property <color> bg-sidebar: #F2EEE5;
+    out property <color> bg-surface: #FFFFFF;
+    out property <color> bg-subtle: #F5F1E8;
+    out property <color> bg-hover: #F3EFE6;
+    out property <color> bg-nav-active: #E7E1D4;
+    out property <color> bg-input: #FFFFFF;
 
-    out property <color> border: #25334d;
-    out property <color> border-strong: #384a6b;
+    // Hairline seams & sculpted borders
+    out property <color> border: #E3DDD1;
+    out property <color> border-strong: #D5CEBF;
+    out property <color> border-subtle: #EDE8DE;
+    out property <color> keycap-rim: #D5CEBF;
 
-    out property <color> text-primary: #f1f5f9;
-    out property <color> text-secondary: #94a3b8;
-    out property <color> text-muted: #64748b;
+    // Ink hierarchy
+    out property <color> ink-primary: #161614;
+    out property <color> ink-secondary: #4A463E;
+    out property <color> ink-muted: #666156;
 
-    out property <color> accent: #22d3ee;
-    out property <color> accent-soft: #0e2e3d;
-    out property <color> accent-hover: #38bdf8;
+    // Convenience ink aliases
+    out property <color> text-primary: #161614;
+    out property <color> text-secondary: #4A463E;
+    out property <color> text-muted: #666156;
 
-    out property <color> emerald: #34d399;
-    out property <color> emerald-soft: #0c2c24;
+    // Semantic accents
+    out property <color> accent: #1C4E80;
+    out property <color> accent-hover: #163E68;
+    out property <color> accent-soft: #EAF1F8;
 
-    out property <color> amber: #fbbf24;
-    out property <color> amber-soft: #312510;
+    out property <color> live: #C9422C;
+    out property <color> live-hover: #B03622;
+    out property <color> live-soft: #FCECE9;
 
-    out property <color> danger: #f87171;
-    out property <color> danger-soft: #32181c;
+    out property <color> amber: #B7791F;
+    out property <color> amber-soft: #FBF3E4;
 
-    out property <color> speaker-0: #38bdf8;
-    out property <color> speaker-1: #34d399;
-    out property <color> speaker-2: #c084fc;
-    out property <color> speaker-3: #fbbf24;
+    out property <color> success: #2C6B4F;
+    out property <color> success-soft: #E8F3ED;
 
-    // Spacing & Radii
+    out property <color> danger: #B54231;
+    out property <color> danger-soft: #FBECE9;
+
+    // Floating overlay pill
+    out property <color> pill-bg: #161614;
+    out property <color> pill-fg: #FAF8F3;
+    out property <color> pill-muted: #C8C2B6;
+
+    // High-contrast ink-on-vellum meeting speaker chips
+    out property <color> speaker-0: #1C4E80;
+    out property <color> speaker-1: #2C6B4F;
+    out property <color> speaker-2: #8B4C70;
+    out property <color> speaker-3: #B7791F;
+
+    // Verified bundled font families
+    out property <string> font-serif: "Source Serif 4";
+    out property <string> font-sans: "Manrope";
+    out property <string> font-mono: "JetBrains Mono";
+
+    // 4px spacing scale
     out property <length> space-xs: 4px;
     out property <length> space-sm: 8px;
-    out property <length> space-md: 14px;
-    out property <length> space-lg: 20px;
-    out property <length> space-xl: 28px;
+    out property <length> space-md: 12px;
+    out property <length> space-lg: 16px;
+    out property <length> space-xl: 24px;
+    out property <length> space-2xl: 32px;
 
-    out property <length> radius-sm: 6px;
+    // Radii
+    out property <length> radius-xs: 5px;
+    out property <length> radius-sm: 7px;
     out property <length> radius-md: 10px;
-    out property <length> radius-lg: 14px;
     out property <length> radius-pill: 999px;
 
-    // Typography
+    // Typography scale
     out property <length> text-xs: 11px;
     out property <length> text-sm: 12px;
-    out property <length> text-md: 14px;
+    out property <length> text-base: 13px;
+    out property <length> text-md: 13.5px;
     out property <length> text-lg: 18px;
-    out property <length> text-xl: 24px;
+    out property <length> text-xl: 26px;
 }

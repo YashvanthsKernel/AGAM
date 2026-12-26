@@ -1,6 +1,11 @@
-import { ProgressIndicator } from "std-widgets.slint";
 import { Theme } from "theme.slint";
-import { ActionBtn, Card, PillBadge, SectionTitle } from "components.slint";
+import {
+    ActionBtn,
+    HairlineDivider,
+    Keycap,
+    SectionHeader,
+    TagChip,
+} from "components.slint";
 
 export component OnboardingView inherits Rectangle {
     in property <string> perm-mic: "Unknown";
@@ -16,140 +21,214 @@ export component OnboardingView inherits Rectangle {
     callback run-first-dictation();
     callback finish-onboarding();
 
-    background: transparent;
+    background: Theme.bg-canvas;
 
     VerticalLayout {
-        padding: Theme.space-xl;
-        spacing: Theme.space-lg;
+        padding-top: 22px;
+        padding-bottom: 20px;
+        padding-left: 32px;
+        padding-right: 32px;
+        spacing: 0px;
         alignment: start;
 
-        SectionTitle {
-            title: "Welcome to Agam";
-            subtitle: "Three quick checks to verify permissions, audio levels, and your first dictation.";
+        SectionHeader {
+            title: "Get Started";
+            subtitle: "Three quick checks to confirm permissions, audio input, and your first dictation.";
         }
 
-        // Step 1: Permissions
-        Card {
-            border-color: root.step1-done ? Theme.emerald.with-alpha(0.5) : Theme.border;
+        Rectangle { height: 18px; }
+        HairlineDivider {}
+
+        // Step 1: OS Permissions
+        HorizontalLayout {
+            padding-top: 18px;
+            padding-bottom: 18px;
+            spacing: 18px;
+
+            Text {
+                width: 28px;
+                text: "01";
+                font-family: Theme.font-mono;
+                font-size: Theme.text-sm;
+                font-weight: 500;
+                color: root.step1-done ? Theme.success : Theme.ink-muted;
+                vertical-alignment: top;
+            }
+
             VerticalLayout {
-                padding: Theme.space-lg;
-                spacing: Theme.space-sm;
+                horizontal-stretch: 1;
+                spacing: 8px;
 
                 HorizontalLayout {
-                    alignment: space-between;
-                    HorizontalLayout {
-                        spacing: 10px;
-                        PillBadge {
-                            label: root.step1-done ? "✓ Step 1" : "Step 1";
-                            tint: root.step1-done ? Theme.emerald : Theme.accent;
-                            bg: root.step1-done ? Theme.emerald-soft : Theme.accent-soft;
-                        }
-                        Text {
-                            text: "OS Permissions";
-                            color: Theme.text-primary;
-                            font-size: Theme.text-md;
-                            font-weight: 700;
-                            vertical-alignment: center;
-                        }
+                    spacing: 10px;
+                    Text {
+                        text: "OS Permissions";
+                        font-size: Theme.text-md;
+                        font-weight: 600;
+                        color: Theme.ink-primary;
+                        vertical-alignment: center;
                     }
-                    ActionBtn {
-                        label: "Check Permissions";
-                        clicked => { root.check-permissions(); }
+                    if root.step1-done : TagChip {
+                        label: "Ready";
+                        fg: Theme.success;
+                        bg: Theme.success-soft;
                     }
                 }
 
                 HorizontalLayout {
-                    spacing: Theme.space-md;
-                    PillBadge { label: "Mic: " + root.perm-mic; tint: Theme.text-primary; bg: Theme.bg-elevated; }
-                    PillBadge { label: "Accessibility: " + root.perm-accessibility; tint: Theme.text-primary; bg: Theme.bg-elevated; }
-                    PillBadge { label: "System Audio: " + root.perm-screen-audio; tint: Theme.text-primary; bg: Theme.bg-elevated; }
+                    spacing: 8px;
+                    TagChip { label: "Mic: " + root.perm-mic; fg: Theme.ink-secondary; bg: Theme.bg-subtle; }
+                    TagChip { label: "Accessibility: " + root.perm-accessibility; fg: Theme.ink-secondary; bg: Theme.bg-subtle; }
+                    TagChip { label: "System Audio: " + root.perm-screen-audio; fg: Theme.ink-secondary; bg: Theme.bg-subtle; }
+                }
+            }
+
+            VerticalLayout {
+                alignment: center;
+                ActionBtn {
+                    label: "Check Permissions";
+                    clicked => { root.check-permissions(); }
                 }
             }
         }
 
-        // Step 2: Mic test
-        Card {
-            border-color: root.step2-done ? Theme.emerald.with-alpha(0.5) : Theme.border;
+        HairlineDivider {}
+
+        // Step 2: Microphone Check
+        HorizontalLayout {
+            padding-top: 18px;
+            padding-bottom: 18px;
+            spacing: 18px;
+
+            Text {
+                width: 28px;
+                text: "02";
+                font-family: Theme.font-mono;
+                font-size: Theme.text-sm;
+                font-weight: 500;
+                color: root.step2-done ? Theme.success : Theme.ink-muted;
+                vertical-alignment: top;
+            }
+
             VerticalLayout {
-                padding: Theme.space-lg;
-                spacing: Theme.space-sm;
+                horizontal-stretch: 1;
+                spacing: 8px;
 
                 HorizontalLayout {
-                    alignment: space-between;
-                    HorizontalLayout {
-                        spacing: 10px;
-                        PillBadge {
-                            label: root.step2-done ? "✓ Step 2" : "Step 2";
-                            tint: root.step2-done ? Theme.emerald : Theme.accent;
-                            bg: root.step2-done ? Theme.emerald-soft : Theme.accent-soft;
-                        }
-                        Text {
-                            text: "Microphone Check";
-                            color: Theme.text-primary;
-                            font-size: Theme.text-md;
-                            font-weight: 700;
-                            vertical-alignment: center;
-                        }
+                    spacing: 10px;
+                    Text {
+                        text: "Microphone Check";
+                        font-size: Theme.text-md;
+                        font-weight: 600;
+                        color: Theme.ink-primary;
+                        vertical-alignment: center;
                     }
-                    ActionBtn {
-                        label: "Test Mic";
-                        clicked => { root.test-mic(); }
+                    if root.step2-done : TagChip {
+                        label: "Verified";
+                        fg: Theme.success;
+                        bg: Theme.success-soft;
                     }
                 }
 
-                ProgressIndicator {
-                    progress: root.mic-level;
+                HorizontalLayout {
+                    height: 22px;
+                    spacing: 4px;
+                    alignment: start;
+                    for bar_idx in [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19] : VerticalLayout {
+                        alignment: center;
+                        Rectangle {
+                            width: 3px;
+                            height: 14px;
+                            border-radius: 1.5px;
+                            background: root.mic-level >= (bar_idx + 1) / 20.0
+                                ? (bar_idx >= 16 ? Theme.live : Theme.accent)
+                                : Theme.border;
+                        }
+                    }
                 }
+
                 Text {
-                    text: "Speak normally for a second to confirm your live input meter responds.";
-                    color: Theme.text-secondary;
+                    text: "Speak normally for a second to confirm your input meter responds.";
                     font-size: Theme.text-xs;
+                    color: Theme.ink-muted;
+                }
+            }
+
+            VerticalLayout {
+                alignment: center;
+                ActionBtn {
+                    label: "Test Mic";
+                    clicked => { root.test-mic(); }
                 }
             }
         }
 
-        // Step 3: First dictation
-        Card {
-            border-color: root.step3-done ? Theme.emerald.with-alpha(0.5) : Theme.border;
+        HairlineDivider {}
+
+        // Step 3: First Dictation
+        HorizontalLayout {
+            padding-top: 18px;
+            padding-bottom: 18px;
+            spacing: 18px;
+
+            Text {
+                width: 28px;
+                text: "03";
+                font-family: Theme.font-mono;
+                font-size: Theme.text-sm;
+                font-weight: 500;
+                color: root.step3-done ? Theme.success : Theme.ink-muted;
+                vertical-alignment: top;
+            }
+
             VerticalLayout {
-                padding: Theme.space-lg;
-                spacing: Theme.space-sm;
+                horizontal-stretch: 1;
+                spacing: 8px;
 
                 HorizontalLayout {
-                    alignment: space-between;
-                    HorizontalLayout {
-                        spacing: 10px;
-                        PillBadge {
-                            label: root.step3-done ? "✓ Step 3" : "Step 3";
-                            tint: root.step3-done ? Theme.emerald : Theme.accent;
-                            bg: root.step3-done ? Theme.emerald-soft : Theme.accent-soft;
-                        }
-                        Text {
-                            text: "Try Your First Dictation";
-                            color: Theme.text-primary;
-                            font-size: Theme.text-md;
-                            font-weight: 700;
-                            vertical-alignment: center;
-                        }
+                    spacing: 10px;
+                    Text {
+                        text: "First Dictation";
+                        font-size: Theme.text-md;
+                        font-weight: 600;
+                        color: Theme.ink-primary;
+                        vertical-alignment: center;
                     }
-                    ActionBtn {
-                        label: "Start Dictation";
-                        primary: true;
-                        clicked => { root.run-first-dictation(); }
+                    if root.step3-done : TagChip {
+                        label: "Complete";
+                        fg: Theme.success;
+                        bg: Theme.success-soft;
                     }
                 }
-                Text {
-                    text: "Trigger a short dictation to verify capture, transcription, and history logging end to end.";
-                    color: Theme.text-secondary;
-                    font-size: Theme.text-xs;
+
+                HorizontalLayout {
+                    spacing: 6px;
+                    alignment: start;
+                    Text { text: "Hold"; font-size: Theme.text-sm; color: Theme.ink-secondary; vertical-alignment: center; }
+                    Keycap { label: "Ctrl"; }
+                    Text { text: "+"; font-family: Theme.font-mono; font-size: 11px; color: Theme.ink-muted; vertical-alignment: center; }
+                    Keycap { label: "Win"; }
+                    Text { text: "anywhere, or run a quick test from here."; font-size: Theme.text-sm; color: Theme.ink-secondary; vertical-alignment: center; }
+                }
+            }
+
+            VerticalLayout {
+                alignment: center;
+                ActionBtn {
+                    label: "Start Dictation";
+                    primary: true;
+                    clicked => { root.run-first-dictation(); }
                 }
             }
         }
+
+        HairlineDivider {}
 
         HorizontalLayout {
+            padding-top: 22px;
             alignment: end;
             ActionBtn {
-                label: "Go to Home";
+                label: "Open Home Feed";
                 primary: root.step1-done && root.step2-done && root.step3-done;
                 clicked => { root.finish-onboarding(); }
             }

@@ -1,210 +1,423 @@
+import { ListView } from "std-widgets.slint";
 import { Theme } from "theme.slint";
-import { ActionBtn, Card, PillBadge, SectionTitle, StatCard } from "components.slint";
+import {
+    ActionBtn,
+    DestructiveBtn,
+    EmptyState,
+    EngineChip,
+    HairlineDivider,
+    Keycap,
+    TagChip,
+    VellumSearch,
+    VellumToggle,
+} from "components.slint";
 import { HistoryItem } from "types.slint";
 
 export component HomeView inherits Rectangle {
+    in property <string> greeting: "Good afternoon";
+    in property <string> engine-summary: "parakeet · rules";
     in property <string> words-today: "0";
-    in property <string> total-words: "0";
-    in property <string> avg-wpm: "0 WPM";
+    in property <string> avg-wpm: "0";
     in property <string> time-saved: "0m";
-    in property <string> dictation-count: "0 dictations";
     in property <bool> is-active: false;
-    in property <string> state-label: "Idle";
-    in property <string> active-asr: "sherpa-parakeet";
-    in property <string> active-llm: "rules";
-    in property <string> active-mic: "System Default";
-    in property <HistoryItem> latest-item;
-    in property <bool> has-latest: false;
+    in property <string> state-label: "Ready";
+
+    in property <[HistoryItem]> items;
+    in-out property <string> search-query: "";
+    in-out property <bool> show-archived: false;
+    in property <string> status-note: "";
 
     callback toggle-dictation();
     callback trigger-polish();
-    callback open-settings();
-    callback open-history();
-    callback copy-latest(string);
+    callback open-engines();
+    callback search-changed(string);
+    callback toggle-archived(bool);
+    callback copy-item(string);
+    callback play-audio(string);
+    callback archive-item(string, bool);
+    callback delete-item(string);
 
-    background: transparent;
+    background: Theme.bg-canvas;
 
     VerticalLayout {
-        padding: Theme.space-xl;
-        spacing: Theme.space-lg;
-        alignment: start;
+        padding-top: 22px;
+        padding-bottom: 16px;
+        padding-left: 32px;
+        padding-right: 32px;
+        spacing: 0px;
 
-        SectionTitle {
-            title: "Home";
-            subtitle: "Voice dictation workspace — local-first, private, fast.";
+        // 1. Masthead (Source Serif 4 greeting + single-source engine chip)
+        HorizontalLayout {
+            padding-bottom: 14px;
+            alignment: space-between;
+
+            Text {
+                text: root.greeting;
+                font-family: Theme.font-serif;
+                font-size: Theme.text-xl;
+                font-weight: 600;
+                letter-spacing: -0.5px;
+                color: Theme.ink-primary;
+                vertical-alignment: center;
+            }
+
+            VerticalLayout {
+                alignment: center;
+                EngineChip {
+                    label: root.engine-summary;
+                    active-dot: true;
+                    clicked => { root.open-engines(); }
+                }
+            }
         }
 
-        // Quick action hero card
-        Card {
-            background: Theme.bg-surface;
-            border-color: root.is-active ? Theme.emerald.with-alpha(0.6) : Theme.border;
+        HairlineDivider {}
+
+        // 2. Quiet 1-line inline stats strip
+        HorizontalLayout {
+            padding-top: 11px;
+            padding-bottom: 11px;
+            alignment: space-between;
 
             HorizontalLayout {
-                padding: Theme.space-lg;
-                spacing: Theme.space-md;
-                alignment: space-between;
-
-                VerticalLayout {
-                    spacing: 6px;
-                    horizontal-stretch: 1;
-
-                    HorizontalLayout {
-                        spacing: 8px;
-                        alignment: start;
-                        Rectangle {
-                            width: 10px;
-                            height: 10px;
-                            y: (parent.height - self.height) / 2;
-                            border-radius: 5px;
-                            background: root.is-active ? Theme.emerald : Theme.text-muted;
-                        }
-                        Text {
-                            text: root.is-active ? "Active — " + root.state-label : "Ready to dictate";
-                            color: Theme.text-primary;
-                            font-size: Theme.text-lg;
-                            font-weight: 700;
-                        }
-                    }
-
-                    Text {
-                        text: root.is-active
-                            ? "Speak clearly into your microphone. Press Stop when done."
-                            : "Use your global push-to-talk hotkey or start a dictation session here.";
-                        color: Theme.text-secondary;
-                        font-size: Theme.text-sm;
-                        wrap: word-wrap;
-                    }
-
-                    HorizontalLayout {
-                        spacing: 8px;
-                        padding-top: 6px;
-                        alignment: start;
-
-                        PillBadge { label: "ASR: " + root.active-asr; tint: Theme.accent; bg: Theme.accent-soft; }
-                        PillBadge { label: "LLM: " + root.active-llm; tint: Theme.emerald; bg: Theme.emerald-soft; }
-                        PillBadge { label: "Mic: " + root.active-mic; tint: Theme.text-secondary; bg: Theme.bg-elevated; }
-                    }
-                }
-
-                VerticalLayout {
-                    spacing: 8px;
-                    alignment: center;
-
-                    ActionBtn {
-                        label: root.is-active ? "Stop Dictation" : "Start Dictation";
-                        primary: !root.is-active;
-                        danger: root.is-active;
-                        min-width: 148px;
-                        clicked => { root.toggle-dictation(); }
-                    }
-                    HorizontalLayout {
-                        spacing: 8px;
-                        ActionBtn {
-                            label: "Polish";
-                            horizontal-stretch: 1;
-                            clicked => { root.trigger-polish(); }
-                        }
-                        ActionBtn {
-                            label: "Engines";
-                            horizontal-stretch: 1;
-                            clicked => { root.open-settings(); }
-                        }
-                    }
-                }
-            }
-        }
-
-        // Metrics row
-        HorizontalLayout {
-            spacing: Theme.space-md;
-
-            StatCard {
-                horizontal-stretch: 1;
-                label: "WORDS TODAY";
-                value: root.words-today;
-                detail: "Today (UTC)";
-                accent-color: Theme.accent;
-            }
-            StatCard {
-                horizontal-stretch: 1;
-                label: "TOTAL WORDS";
-                value: root.total-words;
-                detail: root.dictation-count;
-                accent-color: Theme.text-primary;
-            }
-            StatCard {
-                horizontal-stretch: 1;
-                label: "EST. SPEED";
-                value: root.avg-wpm;
-                detail: "vs 40 WPM typing";
-                accent-color: Theme.emerald;
-            }
-            StatCard {
-                horizontal-stretch: 1;
-                label: "TIME SAVED";
-                value: root.time-saved;
-                detail: "Last 30 days";
-                accent-color: Theme.amber;
-            }
-        }
-
-        // Latest dictation preview
-        Card {
-            VerticalLayout {
-                padding: Theme.space-lg;
-                spacing: Theme.space-sm;
+                spacing: 22px;
+                alignment: start;
 
                 HorizontalLayout {
-                    alignment: space-between;
+                    spacing: 5px;
                     Text {
-                        text: "Latest Dictation";
-                        color: Theme.text-primary;
-                        font-size: Theme.text-md;
-                        font-weight: 600;
+                        text: root.words-today;
+                        font-family: Theme.font-mono;
+                        font-size: 12.5px;
+                        font-weight: 500;
+                        color: Theme.ink-primary;
                         vertical-alignment: center;
                     }
-                    ActionBtn {
-                        label: "View History";
-                        height: 28px;
-                        clicked => { root.open-history(); }
-                    }
-                }
-
-                if !root.has-latest : Text {
-                    text: "No dictations recorded yet. Start a session to see your transcripts and latency metrics here.";
-                    color: Theme.text-muted;
-                    font-size: Theme.text-sm;
-                    wrap: word-wrap;
-                }
-
-                if root.has-latest : VerticalLayout {
-                    spacing: 8px;
                     Text {
-                        text: root.latest-item.text;
-                        color: Theme.text-primary;
-                        font-size: Theme.text-md;
-                        wrap: word-wrap;
+                        text: "words today";
+                        font-family: Theme.font-sans;
+                        font-size: 12.5px;
+                        color: Theme.ink-secondary;
+                        vertical-alignment: center;
                     }
-                    HorizontalLayout {
-                        spacing: 8px;
-                        alignment: space-between;
+                }
+
+                HorizontalLayout {
+                    spacing: 5px;
+                    Text {
+                        text: root.avg-wpm;
+                        font-family: Theme.font-mono;
+                        font-size: 12.5px;
+                        font-weight: 500;
+                        color: Theme.ink-primary;
+                        vertical-alignment: center;
+                    }
+                    Text {
+                        text: "avg WPM";
+                        font-family: Theme.font-sans;
+                        font-size: 12.5px;
+                        color: Theme.ink-secondary;
+                        vertical-alignment: center;
+                    }
+                }
+
+                HorizontalLayout {
+                    spacing: 5px;
+                    Text {
+                        text: root.time-saved;
+                        font-family: Theme.font-mono;
+                        font-size: 12.5px;
+                        font-weight: 500;
+                        color: Theme.ink-primary;
+                        vertical-alignment: center;
+                    }
+                    Text {
+                        text: "saved";
+                        font-family: Theme.font-sans;
+                        font-size: 12.5px;
+                        color: Theme.ink-secondary;
+                        vertical-alignment: center;
+                    }
+                }
+
+                Text {
+                    text: "On-device";
+                    font-family: Theme.font-sans;
+                    font-size: 12.5px;
+                    font-weight: 600;
+                    color: Theme.success;
+                    vertical-alignment: center;
+                }
+            }
+
+            HorizontalLayout {
+                spacing: 6px;
+                alignment: end;
+
+                VerticalLayout {
+                    alignment: center;
+                    Rectangle {
+                        width: 6px;
+                        height: 6px;
+                        border-radius: 3px;
+                        background: root.is-active ? Theme.live : Theme.success;
+                    }
+                }
+
+                Text {
+                    text: root.is-active ? root.state-label : "Ready";
+                    font-family: Theme.font-mono;
+                    font-size: Theme.text-xs;
+                    color: root.is-active ? Theme.live : Theme.ink-muted;
+                    vertical-alignment: center;
+                }
+            }
+        }
+
+        HairlineDivider {}
+
+        // 3. Tactile shortcut bar
+        Rectangle {
+            height: 16px;
+            background: transparent;
+        }
+
+        Rectangle {
+            background: Theme.bg-surface;
+            border-radius: Theme.radius-md;
+            border-width: 1px;
+            border-color: root.is-active ? Theme.live.with-alpha(0.45) : Theme.border;
+
+            HorizontalLayout {
+                padding-top: 10px;
+                padding-bottom: 10px;
+                padding-left: 16px;
+                padding-right: 14px;
+                spacing: 12px;
+                alignment: space-between;
+
+                HorizontalLayout {
+                    spacing: 6px;
+                    alignment: start;
+
+                    Text {
+                        text: root.is-active ? "Dictating live — press" : "Hold";
+                        font-family: Theme.font-sans;
+                        font-size: Theme.text-base;
+                        color: Theme.ink-secondary;
+                        vertical-alignment: center;
+                    }
+                    Keycap { label: "Ctrl"; }
+                    Text {
+                        text: "+";
+                        font-family: Theme.font-mono;
+                        font-size: 11px;
+                        color: Theme.ink-muted;
+                        vertical-alignment: center;
+                    }
+                    Keycap { label: "Win"; }
+                    Text {
+                        text: root.is-active
+                            ? "or Stop when finished."
+                            : "to dictate anywhere, or double-tap for hands-free";
+                        font-family: Theme.font-sans;
+                        font-size: Theme.text-base;
+                        color: Theme.ink-secondary;
+                        vertical-alignment: center;
+                        overflow: elide;
+                    }
+                }
+
+                HorizontalLayout {
+                    spacing: 6px;
+                    alignment: end;
+
+                    ActionBtn {
+                        label: "Polish";
+                        ghost: true;
+                        clicked => { root.trigger-polish(); }
+                    }
+                    ActionBtn {
+                        label: root.is-active ? "Stop" : "Dictate";
+                        primary: !root.is-active;
+                        live: root.is-active;
+                        clicked => { root.toggle-dictation(); }
+                    }
+                }
+            }
+        }
+
+        Rectangle {
+            height: 18px;
+            background: transparent;
+        }
+
+        // 4. Inline feed header
+        HorizontalLayout {
+            padding-bottom: 8px;
+            alignment: space-between;
+
+            HorizontalLayout {
+                spacing: 12px;
+                alignment: start;
+
+                Text {
+                    text: root.show-archived ? "ARCHIVED" : (root.search-query == "" ? "TODAY" : "RESULTS");
+                    font-family: Theme.font-sans;
+                    font-size: Theme.text-xs;
+                    font-weight: 600;
+                    letter-spacing: 0.7px;
+                    color: Theme.ink-muted;
+                    vertical-alignment: center;
+                }
+
+                if root.status-note != "" : Text {
+                    text: root.status-note;
+                    font-family: Theme.font-sans;
+                    font-size: Theme.text-xs;
+                    color: Theme.success;
+                    vertical-alignment: center;
+                }
+            }
+
+            HorizontalLayout {
+                spacing: 10px;
+                alignment: end;
+
+                VellumToggle {
+                    label: "Archived";
+                    checked <=> root.show-archived;
+                    toggled(v) => { root.toggle-archived(v); }
+                }
+
+                VellumSearch {
+                    width: 220px;
+                    placeholder: "Search transcripts…";
+                    text <=> root.search-query;
+                    edited(q) => { root.search-changed(q); }
+                    accepted(q) => { root.search-changed(q); }
+                }
+            }
+        }
+
+        HairlineDivider {}
+
+        // 5. Hairline-divided chronological transcript feed
+        if root.items.length == 0 : EmptyState {
+            vertical-stretch: 1;
+            title: root.search-query == ""
+                ? (root.show-archived ? "No archived transcripts." : "No dictations yet today.")
+                : "No transcripts match your search.";
+            subtitle: root.search-query == "" && !root.show-archived
+                ? "Hold Ctrl + Win or press Dictate above to capture your first note."
+                : "Try a different keyword or toggle Archived.";
+        }
+
+        if root.items.length > 0 : ListView {
+            vertical-stretch: 1;
+
+            for item in root.items : Rectangle {
+                height: 82px;
+                background: row-touch.has-hover ? Theme.bg-subtle : transparent;
+
+                animate background { duration: 100ms; }
+
+                row-touch := TouchArea {}
+
+                HorizontalLayout {
+                    padding-top: 10px;
+                    padding-bottom: 10px;
+                    padding-left: 4px;
+                    padding-right: 4px;
+                    spacing: 14px;
+
+                    // Column 1: 62px tabular timestamp
+                    Text {
+                        width: 54px;
+                        text: item.short-time;
+                        font-family: Theme.font-mono;
+                        font-size: Theme.text-xs;
+                        color: Theme.ink-muted;
+                        vertical-alignment: top;
+                    }
+
+                    // Column 2: transcript prose + quiet app context
+                    VerticalLayout {
+                        horizontal-stretch: 1;
+                        spacing: 3px;
+
+                        Text {
+                            text: item.text;
+                            font-family: Theme.font-sans;
+                            font-size: Theme.text-md;
+                            color: Theme.ink-primary;
+                            wrap: word-wrap;
+                            overflow: elide;
+                            vertical-stretch: 1;
+                        }
+
+                        Text {
+                            text: item.app-name != "" ? item.app-name + " · " + item.timestamp : item.timestamp;
+                            font-family: Theme.font-sans;
+                            font-size: Theme.text-xs;
+                            color: Theme.ink-muted;
+                            overflow: elide;
+                        }
+                    }
+
+                    // Column 3: engine · latency tag + quiet actions + isolated delete
+                    VerticalLayout {
+                        width: 176px;
+                        spacing: 6px;
+                        alignment: start;
+
                         HorizontalLayout {
-                            spacing: 6px;
-                            PillBadge { label: root.latest-item.asr-engine; tint: Theme.accent; bg: Theme.accent-soft; }
-                            PillBadge { label: root.latest-item.latency-label; tint: Theme.amber; bg: Theme.amber-soft; }
-                            Text {
-                                text: root.latest-item.timestamp;
-                                color: Theme.text-muted;
-                                font-size: Theme.text-xs;
-                                vertical-alignment: center;
+                            alignment: end;
+                            TagChip {
+                                label: item.engine-tag;
+                                fg: Theme.accent;
+                                bg: Theme.accent-soft;
                             }
                         }
-                        ActionBtn {
-                            label: "Copy";
-                            height: 26px;
-                            clicked => { root.copy-latest(root.latest-item.text); }
+
+                        HorizontalLayout {
+                            spacing: 2px;
+                            alignment: end;
+
+                            if item.has-audio : ActionBtn {
+                                label: "Play";
+                                ghost: true;
+                                height: 24px;
+                                clicked => { root.play-audio(item.id); }
+                            }
+                            ActionBtn {
+                                label: "Copy";
+                                ghost: true;
+                                height: 24px;
+                                clicked => { root.copy-item(item.text); }
+                            }
+                            ActionBtn {
+                                label: item.archived ? "Restore" : "Archive";
+                                ghost: true;
+                                height: 24px;
+                                clicked => { root.archive-item(item.id, !item.archived); }
+                            }
+                            Rectangle { width: 4px; background: transparent; }
+                            DestructiveBtn {
+                                label: "Delete";
+                                height: 24px;
+                                clicked => { root.delete-item(item.id); }
+                            }
                         }
                     }
+                }
+
+                // Bottom hairline seam
+                Rectangle {
+                    y: parent.height - 1px;
+                    width: parent.width;
+                    height: 1px;
+                    background: Theme.border-subtle;
                 }
             }
         }

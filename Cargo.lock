@@ -377,6 +377,7 @@ dependencies = [
  "tracing",
  "tray-icon",
  "uuid",
+ "windows 0.101.0",
 ]
 
 [[package]]

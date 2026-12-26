@@ -1,6 +1,14 @@
-import { LineEdit, ListView } from "std-widgets.slint";
+import { ListView } from "std-widgets.slint";
 import { Theme } from "theme.slint";
-import { ActionBtn, Card, PillBadge, SectionTitle } from "components.slint";
+import {
+    ActionBtn,
+    DestructiveBtn,
+    EmptyState,
+    HairlineDivider,
+    SectionHeader,
+    TagChip,
+    VellumInput,
+} from "components.slint";
 import { DictItem, SuggestionItem } from "types.slint";
 
 export component DictionaryView inherits Rectangle {
@@ -17,37 +25,55 @@ export component DictionaryView inherits Rectangle {
     callback accept-suggestion(string, string);
     callback dismiss-suggestion(string);
 
-    background: transparent;
+    background: Theme.bg-canvas;
 
     VerticalLayout {
-        padding: Theme.space-xl;
-        spacing: Theme.space-md;
+        padding-top: 22px;
+        padding-bottom: 16px;
+        padding-left: 32px;
+        padding-right: 32px;
+        spacing: 14px;
 
-        SectionTitle {
+        SectionHeader {
             title: root.snippets-mode ? "Snippets" : "Dictionary";
             subtitle: root.snippets-mode
-                ? "Expand spoken trigger phrases into reusable text snippets."
+                ? "Expand short spoken triggers into reusable text blocks."
                 : "Teach Agam domain terms, names, acronyms, and preferred spellings.";
         }
 
-        // Add / edit form
-        Card {
-            HorizontalLayout {
-                padding: Theme.space-md;
-                spacing: Theme.space-sm;
+        // Single-row inline add / edit bar
+        Rectangle {
+            background: Theme.bg-surface;
+            border-radius: Theme.radius-md;
+            border-width: 1px;
+            border-color: Theme.border;
 
-                LineEdit {
+            HorizontalLayout {
+                padding: 10px;
+                spacing: 8px;
+
+                VellumInput {
                     horizontal-stretch: 1;
-                    placeholder-text: root.snippets-mode ? "Trigger phrase (e.g. my email)" : "Heard phrase (e.g. agam)";
+                    placeholder: root.snippets-mode ? "Trigger (e.g. my email)" : "Heard phrase (e.g. agam)";
                     text <=> root.form-phrase;
                 }
-                LineEdit {
-                    horizontal-stretch: 1.4;
-                    placeholder-text: root.snippets-mode ? "Expanded snippet text..." : "Replacement (e.g. Agam)";
+
+                Text {
+                    text: "→";
+                    font-family: Theme.font-mono;
+                    font-size: 13px;
+                    color: Theme.ink-muted;
+                    vertical-alignment: center;
+                }
+
+                VellumInput {
+                    horizontal-stretch: 1.5;
+                    placeholder: root.snippets-mode ? "Expanded snippet text…" : "Preferred spelling (e.g. Agam)";
                     text <=> root.form-replacement;
                 }
+
                 ActionBtn {
-                    label: root.snippets-mode ? "Save Snippet" : "Save Word";
+                    label: root.snippets-mode ? "Add Snippet" : "Add Word";
                     primary: true;
                     clicked => {
                         root.save-entry(root.form-phrase, root.form-replacement, root.snippets-mode);
@@ -60,132 +86,208 @@ export component DictionaryView inherits Rectangle {
 
         if root.feedback != "" : Text {
             text: root.feedback;
-            color: Theme.emerald;
+            font-family: Theme.font-sans;
             font-size: Theme.text-xs;
+            color: Theme.success;
         }
 
-        // Learned suggestions panel (dictionary view)
-        if !root.snippets-mode && root.suggestions.length > 0 : Card {
-            border-color: Theme.amber.with-alpha(0.45);
+        // Warm ochre learned-suggestion strip
+        if !root.snippets-mode && root.suggestions.length > 0 : Rectangle {
+            background: Theme.amber-soft;
+            border-radius: Theme.radius-sm;
+            border-width: 1px;
+            border-color: Theme.amber.with-alpha(0.35);
+
             VerticalLayout {
-                padding: Theme.space-md;
+                padding: 12px;
                 spacing: 8px;
 
                 Text {
-                    text: "Suggested From Your Edits";
+                    text: "SUGGESTED FROM YOUR EDITS";
+                    font-family: Theme.font-sans;
+                    font-size: Theme.text-xs;
+                    font-weight: 600;
+                    letter-spacing: 0.6px;
                     color: Theme.amber;
-                    font-size: Theme.text-sm;
-                    font-weight: 700;
                 }
+
                 for sug in root.suggestions : HorizontalLayout {
-                    spacing: 8px;
+                    spacing: 10px;
                     alignment: space-between;
-                    Text {
-                        text: sug.phrase + "  →  " + sug.replacement;
-                        color: Theme.text-primary;
-                        font-size: Theme.text-sm;
-                        vertical-alignment: center;
-                        horizontal-stretch: 1;
-                    }
-                    ActionBtn {
-                        label: "Accept";
-                        height: 26px;
-                        primary: true;
-                        clicked => { root.accept-suggestion(sug.phrase, sug.replacement); }
-                    }
-                    ActionBtn {
-                        label: "Dismiss";
-                        height: 26px;
-                        clicked => { root.dismiss-suggestion(sug.phrase); }
-                    }
-                }
-            }
-        }
-
-        // Entries list
-        if root.entries.length == 0 : Card {
-            height: 110px;
-            VerticalLayout {
-                alignment: center;
-                Text {
-                    text: root.snippets-mode ? "No snippets configured yet." : "No custom dictionary entries yet.";
-                    color: Theme.text-muted;
-                    font-size: Theme.text-md;
-                    horizontal-alignment: center;
-                }
-            }
-        }
-
-        if root.entries.length > 0 : ListView {
-            vertical-stretch: 1;
-
-            for entry in root.entries : Rectangle {
-                height: 60px;
-                background: transparent;
-
-                Card {
-                    y: 3px;
-                    height: parent.height - 6px;
-                    width: parent.width;
 
                     HorizontalLayout {
-                        padding-left: Theme.space-md;
-                        padding-right: Theme.space-md;
-                        spacing: Theme.space-md;
-                        alignment: space-between;
+                        spacing: 8px;
+                        horizontal-stretch: 1;
+                        Text {
+                            text: sug.phrase;
+                            font-family: Theme.font-mono;
+                            font-size: Theme.text-sm;
+                            color: Theme.ink-secondary;
+                            vertical-alignment: center;
+                        }
+                        Text {
+                            text: "→";
+                            font-family: Theme.font-mono;
+                            font-size: Theme.text-sm;
+                            color: Theme.amber;
+                            vertical-alignment: center;
+                        }
+                        Text {
+                            text: sug.replacement;
+                            font-family: Theme.font-sans;
+                            font-size: Theme.text-base;
+                            font-weight: 600;
+                            color: Theme.ink-primary;
+                            vertical-alignment: center;
+                        }
+                    }
+
+                    HorizontalLayout {
+                        spacing: 6px;
+                        ActionBtn {
+                            label: "Accept";
+                            primary: true;
+                            height: 26px;
+                            clicked => { root.accept-suggestion(sug.phrase, sug.replacement); }
+                        }
+                        ActionBtn {
+                            label: "Dismiss";
+                            ghost: true;
+                            height: 26px;
+                            clicked => { root.dismiss-suggestion(sug.phrase); }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Column header
+        VerticalLayout {
+            spacing: 0px;
+            vertical-stretch: 1;
+
+            HorizontalLayout {
+                padding-left: 6px;
+                padding-right: 6px;
+                padding-bottom: 6px;
+
+                Text {
+                    text: root.snippets-mode ? "TRIGGER" : "PHRASE";
+                    font-family: Theme.font-sans;
+                    font-size: Theme.text-xs;
+                    font-weight: 600;
+                    letter-spacing: 0.6px;
+                    color: Theme.ink-muted;
+                    horizontal-stretch: 1;
+                }
+                Text {
+                    text: root.snippets-mode ? "EXPANSION" : "REPLACEMENT";
+                    font-family: Theme.font-sans;
+                    font-size: Theme.text-xs;
+                    font-weight: 600;
+                    letter-spacing: 0.6px;
+                    color: Theme.ink-muted;
+                    horizontal-stretch: 1.5;
+                }
+                Text {
+                    text: "USED";
+                    font-family: Theme.font-sans;
+                    font-size: Theme.text-xs;
+                    font-weight: 600;
+                    letter-spacing: 0.6px;
+                    color: Theme.ink-muted;
+                    width: 64px;
+                    horizontal-alignment: right;
+                }
+                Rectangle { width: 120px; }
+            }
+
+            HairlineDivider {}
+
+            if root.entries.length == 0 : EmptyState {
+                vertical-stretch: 1;
+                title: root.snippets-mode ? "No snippets yet." : "No custom dictionary entries yet.";
+                subtitle: root.snippets-mode
+                    ? "Add a spoken trigger above to expand common emails, links, or signatures."
+                    : "Add product names, jargon, or acronyms so Agam transcribes them accurately.";
+            }
+
+            if root.entries.length > 0 : ListView {
+                vertical-stretch: 1;
+
+                for entry in root.entries : Rectangle {
+                    height: 46px;
+                    background: row-touch.has-hover ? Theme.bg-subtle : transparent;
+
+                    animate background { duration: 100ms; }
+                    row-touch := TouchArea {}
+
+                    HorizontalLayout {
+                        padding-left: 6px;
+                        padding-right: 6px;
+                        spacing: 12px;
+
+                        Text {
+                            horizontal-stretch: 1;
+                            text: entry.phrase;
+                            font-family: Theme.font-mono;
+                            font-size: Theme.text-sm;
+                            font-weight: 500;
+                            color: Theme.accent;
+                            vertical-alignment: center;
+                            overflow: elide;
+                        }
+
+                        Text {
+                            horizontal-stretch: 1.5;
+                            text: entry.replacement;
+                            font-family: Theme.font-sans;
+                            font-size: Theme.text-base;
+                            color: Theme.ink-primary;
+                            vertical-alignment: center;
+                            overflow: elide;
+                        }
 
                         HorizontalLayout {
-                            spacing: 10px;
-                            horizontal-stretch: 1;
-                            Text {
-                                text: entry.phrase;
-                                color: Theme.accent;
-                                font-size: Theme.text-md;
-                                font-weight: 600;
-                                vertical-alignment: center;
-                            }
-                            Text {
-                                text: "→";
-                                color: Theme.text-muted;
-                                vertical-alignment: center;
-                            }
-                            Text {
-                                text: entry.replacement;
-                                color: Theme.text-primary;
-                                font-size: Theme.text-md;
-                                overflow: elide;
-                                horizontal-stretch: 1;
-                                vertical-alignment: center;
+                            width: 64px;
+                            alignment: end;
+                            VerticalLayout {
+                                alignment: center;
+                                TagChip {
+                                    label: entry.freq-used + "×";
+                                    fg: entry.freq-used > 0 ? Theme.success : Theme.ink-muted;
+                                    bg: entry.freq-used > 0 ? Theme.success-soft : Theme.bg-subtle;
+                                }
                             }
                         }
 
                         HorizontalLayout {
-                            spacing: 6px;
-                            PillBadge {
-                                label: "used " + entry.freq-used;
-                                tint: Theme.emerald;
-                                bg: Theme.emerald-soft;
-                            }
-                            PillBadge {
-                                label: "seen " + entry.freq-seen;
-                                tint: Theme.text-secondary;
-                                bg: Theme.bg-elevated;
-                            }
+                            width: 120px;
+                            spacing: 4px;
+                            alignment: end;
+
                             ActionBtn {
                                 label: "Edit";
+                                ghost: true;
                                 height: 26px;
                                 clicked => {
                                     root.form-phrase = entry.phrase;
                                     root.form-replacement = entry.replacement;
                                 }
                             }
-                            ActionBtn {
+                            DestructiveBtn {
                                 label: "Delete";
                                 height: 26px;
-                                danger: true;
                                 clicked => { root.delete-entry(entry.phrase); }
                             }
                         }
+                    }
+
+                    Rectangle {
+                        y: parent.height - 1px;
+                        width: parent.width;
+                        height: 1px;
+                        background: Theme.border-subtle;
                     }
                 }
             }

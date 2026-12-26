@@ -1,6 +1,11 @@
-import { LineEdit, ListView, TextEdit } from "std-widgets.slint";
+import { ListView } from "std-widgets.slint";
 import { Theme } from "theme.slint";
-import { ActionBtn, Card, SectionTitle } from "components.slint";
+import {
+    ActionBtn,
+    DestructiveBtn,
+    EmptyState,
+    HairlineDivider,
+} from "components.slint";
 import { NoteItem } from "types.slint";
 
 export component NotesView inherits Rectangle {
@@ -15,118 +20,205 @@ export component NotesView inherits Rectangle {
     callback save-note(string, string, string);
     callback delete-note(string);
 
-    background: transparent;
+    background: Theme.bg-canvas;
 
-    VerticalLayout {
-        padding: Theme.space-xl;
-        spacing: Theme.space-md;
+    HorizontalLayout {
+        spacing: 0px;
 
-        HorizontalLayout {
-            alignment: space-between;
-            SectionTitle {
-                title: "Notes";
-                subtitle: "Quick voice scratchpad for drafts, thoughts, and meeting prep.";
-            }
-            ActionBtn {
-                label: "+ New Note";
-                primary: true;
-                clicked => { root.new-note(); }
-            }
-        }
+        // Left note index (216px)
+        Rectangle {
+            width: 216px;
+            background: Theme.bg-canvas;
 
-        HorizontalLayout {
-            spacing: Theme.space-md;
-            vertical-stretch: 1;
+            VerticalLayout {
+                padding-top: 22px;
+                padding-bottom: 14px;
+                padding-left: 16px;
+                padding-right: 12px;
+                spacing: 12px;
 
-            // Left list
-            Card {
-                width: 240px;
-
-                VerticalLayout {
-                    padding: Theme.space-sm;
-                    spacing: 4px;
-
-                    if root.notes.length == 0 : Text {
-                        text: "No notes yet.";
-                        color: Theme.text-muted;
-                        font-size: Theme.text-sm;
-                        horizontal-alignment: center;
+                HorizontalLayout {
+                    alignment: space-between;
+                    Text {
+                        text: "Notes";
+                        font-family: Theme.font-serif;
+                        font-size: 22px;
+                        font-weight: 600;
+                        letter-spacing: -0.3px;
+                        color: Theme.ink-primary;
+                        vertical-alignment: center;
                     }
+                    ActionBtn {
+                        label: "New";
+                        height: 26px;
+                        clicked => { root.new-note(); }
+                    }
+                }
 
-                    if root.notes.length > 0 : ListView {
-                        vertical-stretch: 1;
-                        for note in root.notes : Rectangle {
-                            height: 54px;
-                            border-radius: Theme.radius-sm;
-                            background: note.id == root.selected-id ? Theme.accent-soft
-                                : (note-touch.has-hover ? Theme.bg-elevated : transparent);
-                            border-width: note.id == root.selected-id ? 1px : 0px;
-                            border-color: Theme.accent.with-alpha(0.4);
+                HairlineDivider {}
 
-                            VerticalLayout {
-                                padding: 8px;
-                                spacing: 2px;
-                                Text {
-                                    text: note.title == "" ? "Untitled Note" : note.title;
-                                    color: Theme.text-primary;
-                                    font-size: Theme.text-sm;
-                                    font-weight: 600;
-                                    overflow: elide;
-                                }
-                                Text {
-                                    text: note.modified;
-                                    color: Theme.text-muted;
-                                    font-size: Theme.text-xs;
-                                }
+                if root.notes.length == 0 : EmptyState {
+                    vertical-stretch: 1;
+                    title: "No notes yet.";
+                    subtitle: "Dictate into your scratchpad or click New.";
+                }
+
+                if root.notes.length > 0 : ListView {
+                    vertical-stretch: 1;
+
+                    for note in root.notes : Rectangle {
+                        height: 54px;
+                        border-radius: Theme.radius-sm;
+                        background: note.id == root.selected-id ? Theme.bg-nav-active
+                            : (ntouch.has-hover ? Theme.bg-hover : transparent);
+
+                        animate background { duration: 100ms; }
+
+                        VerticalLayout {
+                            padding-left: 10px;
+                            padding-right: 10px;
+                            padding-top: 8px;
+                            padding-bottom: 8px;
+                            spacing: 2px;
+
+                            Text {
+                                text: note.title == "" ? "Untitled Note" : note.title;
+                                font-family: Theme.font-sans;
+                                font-size: Theme.text-base;
+                                font-weight: note.id == root.selected-id ? 600 : 500;
+                                color: Theme.ink-primary;
+                                overflow: elide;
                             }
-
-                            note-touch := TouchArea {
-                                mouse-cursor: pointer;
-                                clicked => { root.select-note(note.id); }
+                            Text {
+                                text: note.modified;
+                                font-family: Theme.font-mono;
+                                font-size: 10.5px;
+                                color: Theme.ink-muted;
                             }
+                        }
+
+                        ntouch := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { root.select-note(note.id); }
                         }
                     }
                 }
             }
+        }
 
-            // Right editor
-            Card {
-                horizontal-stretch: 1;
+        // Crisp vertical hairline divider
+        Rectangle {
+            width: 1px;
+            background: Theme.border;
+        }
 
-                VerticalLayout {
-                    padding: Theme.space-md;
-                    spacing: Theme.space-sm;
+        // Right calm paper writing sheet
+        Rectangle {
+            horizontal-stretch: 1;
+            background: Theme.bg-surface;
 
-                    LineEdit {
-                        placeholder-text: "Note title...";
+            VerticalLayout {
+                padding-top: 26px;
+                padding-bottom: 16px;
+                padding-left: 32px;
+                padding-right: 32px;
+                spacing: 12px;
+
+                // Borderless Source Serif 4 title input
+                Rectangle {
+                    height: 36px;
+                    background: transparent;
+
+                    if root.editor-title == "" : Text {
+                        width: parent.width;
+                        height: parent.height;
+                        text: "Untitled note";
+                        font-family: Theme.font-serif;
+                        font-size: 22px;
+                        font-weight: 600;
+                        color: Theme.border-strong;
+                        vertical-alignment: center;
+                    }
+
+                    TextInput {
+                        width: parent.width;
+                        height: parent.height;
                         text <=> root.editor-title;
+                        single-line: true;
+                        font-family: Theme.font-serif;
+                        font-size: 22px;
+                        font-weight: 600;
+                        color: Theme.ink-primary;
+                        selection-background-color: Theme.accent-soft;
+                        selection-foreground-color: Theme.ink-primary;
+                        vertical-alignment: center;
                     }
-                    TextEdit {
-                        vertical-stretch: 1;
+                }
+
+                HairlineDivider {}
+
+                // Clean prose editor
+                Rectangle {
+                    vertical-stretch: 1;
+                    background: transparent;
+                    clip: true;
+
+                    if root.editor-content == "" : Text {
+                        x: 0px;
+                        y: 2px;
+                        width: parent.width;
+                        text: "Start writing or use your scratchpad shortcut to dictate freely…";
+                        font-family: Theme.font-sans;
+                        font-size: 14px;
+                        color: Theme.ink-muted;
+                        wrap: word-wrap;
+                    }
+
+                    TextInput {
+                        width: parent.width;
+                        height: parent.height;
                         text <=> root.editor-content;
+                        single-line: false;
+                        wrap: word-wrap;
+                        font-family: Theme.font-sans;
+                        font-size: 14px;
+                        color: Theme.ink-primary;
+                        selection-background-color: Theme.accent-soft;
+                        selection-foreground-color: Theme.ink-primary;
+                        vertical-alignment: top;
                     }
+                }
+
+                HairlineDivider {}
+
+                // Quiet sheet footer
+                HorizontalLayout {
+                    padding-top: 2px;
+                    alignment: space-between;
+
+                    Text {
+                        text: root.feedback;
+                        font-family: Theme.font-sans;
+                        font-size: Theme.text-xs;
+                        color: Theme.success;
+                        vertical-alignment: center;
+                    }
+
                     HorizontalLayout {
-                        alignment: space-between;
-                        Text {
-                            text: root.feedback;
-                            color: Theme.emerald;
-                            font-size: Theme.text-xs;
-                            vertical-alignment: center;
+                        spacing: 12px;
+                        alignment: end;
+
+                        DestructiveBtn {
+                            label: "Delete";
+                            enabled: root.selected-id != "";
+                            clicked => { root.delete-note(root.selected-id); }
                         }
-                        HorizontalLayout {
-                            spacing: 8px;
-                            ActionBtn {
-                                label: "Delete";
-                                danger: true;
-                                enabled: root.selected-id != "";
-                                clicked => { root.delete-note(root.selected-id); }
-                            }
-                            ActionBtn {
-                                label: "Save Note";
-                                primary: true;
-                                clicked => {
-                                    root.save-note(root.selected-id, root.editor-title, root.editor-content);
-                                }
+
+                        ActionBtn {
+                            label: "Save Note";
+                            primary: true;
+                            clicked => {
+                                root.save-note(root.selected-id, root.editor-title, root.editor-content);
                             }
                         }
                     }

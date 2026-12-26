@@ -4,8 +4,10 @@ export struct HistoryItem {
     asr-text: string,
     app-name: string,
     timestamp: string,
+    short-time: string,
     asr-engine: string,
     llm-engine: string,
+    engine-tag: string,
     latency-label: string,
     words: int,
     archived: bool,
@@ -39,6 +41,12 @@ export struct MeetingListItem {
     started: string,
     duration-label: string,
     summary-md: string,
+}
+
+export struct SpeakerChipItem {
+    id: int,
+    label: string,
+    color-index: int,
 }
 
 export struct MeetingSegmentItem {
