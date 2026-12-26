@@ -77,11 +77,8 @@ mod tests {
     fn from_roots_and_ensure_dirs() {
         let dir = tempfile::tempdir().expect("tempdir");
         let root = dir.path();
-        let paths = AppPaths::from_roots(
-            root.join("config"),
-            root.join("data"),
-            root.join("cache"),
-        );
+        let paths =
+            AppPaths::from_roots(root.join("config"), root.join("data"), root.join("cache"));
         paths.ensure_dirs().expect("ensure_dirs");
         assert!(paths.config_dir.is_dir());
         assert!(paths.data_dir.is_dir());

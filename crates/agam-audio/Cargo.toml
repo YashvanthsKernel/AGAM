@@ -7,9 +7,16 @@ license.workspace = true
 [features]
 default = []
 opus = ["dep:opus"]
+silero-vad = ["dep:ort"]
 
 [dependencies]
 agam-core.workspace = true
+cpal.workspace = true
+hound.workspace = true
+opus = { workspace = true, optional = true }
+ort = { workspace = true, optional = true }
+ringbuf.workspace = true
+rubato.workspace = true
 serde.workspace = true
 tokio.workspace = true
-opus = { workspace = true, optional = true }
+tracing.workspace = true

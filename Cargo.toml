@@ -84,7 +84,7 @@ similar = "3.3"
 whatlang = "0.18"
 
 # Storage & IDs & time
-rusqlite = { version = "0.44", features = ["bundled", "blob"] }
+rusqlite = { version = "0.43", features = ["bundled", "blob"] }
 rusqlite_migration = "2.9"
 uuid = { version = "1.30", features = ["v7", "serde"] }
 chrono = { version = "0.4", features = ["serde"] }

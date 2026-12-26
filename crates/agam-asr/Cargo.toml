@@ -6,15 +6,28 @@ license.workspace = true
 
 [features]
 default = ["asr-cloud"]
-asr-cloud = []
+asr-cloud = ["dep:reqwest", "dep:tokio-tungstenite", "dep:futures", "dep:serde_json", "dep:url"]
 asr-sherpa = ["dep:sherpa-rs"]
 asr-whisper = ["dep:whisper-rs"]
 asr-whisper-cuda = ["asr-whisper", "whisper-rs/cuda"]
+test-utils = []
 
 [dependencies]
 agam-core.workspace = true
+arc-swap.workspace = true
 async-trait.workspace = true
+futures = { workspace = true, optional = true }
+reqwest = { workspace = true, optional = true }
 serde.workspace = true
-tokio.workspace = true
+serde_json = { workspace = true, optional = true }
 sherpa-rs = { workspace = true, optional = true }
+tokio.workspace = true
+tokio-tungstenite = { workspace = true, optional = true }
+tracing.workspace = true
+url = { workspace = true, optional = true }
+whatlang.workspace = true
 whisper-rs = { workspace = true, optional = true }
+
+[dev-dependencies]
+serde_json.workspace = true
+wiremock.workspace = true

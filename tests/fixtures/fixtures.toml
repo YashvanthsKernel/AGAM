@@ -1,0 +1,32 @@
+﻿# Deterministic synthetic audio fixtures for Agam audio tests and CLI benchmarks.
+# Clean-room generated via sine/harmonic synthesis; no external recordings.
+
+[[fixtures]]
+id = "silence_1s"
+file = "silence_1s.wav"
+sample_rate = 16000
+channels = 1
+duration_ms = 1000
+contains_speech = false
+description = "1 second of zero-amplitude silence"
+sha256 = "643f8a8dc8bd9c19225afffad2becfec5426180b3749cb208abdf1a6c8354efc"
+
+[[fixtures]]
+id = "tone_440hz_1s"
+file = "tone_440hz_1s.wav"
+sample_rate = 16000
+channels = 1
+duration_ms = 1000
+contains_speech = true
+description = "1 second 440 Hz sine wave at 0.5 amplitude (tone / energy check)"
+sha256 = "a77280a67a216c56e50a13d37d2687fe6eed1701c077ef0e343494ee4f55714c"
+
+[[fixtures]]
+id = "speech_envelope_2s"
+file = "speech_envelope_2s.wav"
+sample_rate = 16000
+channels = 1
+duration_ms = 2000
+contains_speech = true
+description = "2 second silence + two voiced harmonic bursts (180/360/720 Hz) with syllable envelope"
+sha256 = "62e1322f8dcdb7124963a9028e0d661e9b545a6979c0c8bdb57a34e7a9a13f99"

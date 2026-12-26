@@ -1,6 +1,27 @@
+pub mod gemini;
+pub mod guardrails;
+mod http_client;
+pub mod off;
+pub mod ollama;
+pub mod openai_compat;
+pub mod prompts;
+pub mod registry;
+pub mod rules;
+pub mod secrets;
+
 use agam_core::{AppCategory, AppContext, PolishStatus, Result};
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
+
+pub use gemini::GeminiRefiner;
+pub use guardrails::{MAX_LENGTH_DEVIATION_RATIO, MAX_POLISH_CHARS, MIN_POLISH_CHARS};
+pub use off::OffRefiner;
+pub use ollama::OllamaRefiner;
+pub use openai_compat::OpenAiCompatRefiner;
+pub use prompts::{PromptRenderer, resolve_tone, truncate_tail};
+pub use registry::RefinerRegistry;
+pub use rules::RulesRefiner;
+pub use secrets::ApiKeyProvider;
 
 /// Desired writing register for text refinement.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]

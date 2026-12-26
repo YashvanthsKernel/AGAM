@@ -369,8 +369,10 @@ mod tests {
         assert!(!RetentionPolicy::Never.should_persist());
         assert_eq!(RetentionPolicy::Never.max_age_days(), None);
 
-        let mut bad = Config::default();
-        bad.retention = RetentionPolicy::Days(0);
+        let bad = Config {
+            retention: RetentionPolicy::Days(0),
+            ..Default::default()
+        };
         assert!(bad.validate().is_err());
     }
 

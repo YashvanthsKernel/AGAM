@@ -24,7 +24,10 @@ fn main() -> anyhow::Result<()> {
             println!("config: {}", paths.config_file.display());
             println!("data:   {}", paths.data_dir.display());
             println!("models: {}", paths.models_dir.display());
-            println!("asr:    {} (fallback: {})", config.asr.default, config.asr.fallback);
+            println!(
+                "asr:    {} (fallback: {})",
+                config.asr.default, config.asr.fallback
+            );
             println!("llm:    {}", config.llm.default);
         }
     }

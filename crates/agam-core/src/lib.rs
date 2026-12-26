@@ -9,7 +9,7 @@ pub use config::{
     LlmConfig, OllamaConfig, OpenAiCompatConfig, RetentionPolicy,
 };
 pub use error::{AgamError, Result};
-pub use logging::{init_tracing, LoggingGuard};
+pub use logging::{LoggingGuard, init_tracing};
 pub use paths::AppPaths;
 pub use types::{
     AgamEvent, AppContext, BackendKind, DictationMode, DictationState, PasteOutcome, PolishStatus,

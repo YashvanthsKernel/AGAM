@@ -1,6 +1,21 @@
+pub mod app_classifier;
+pub mod hotkey_parse;
+#[cfg(any(test, feature = "test-utils"))]
+pub mod mock;
+pub mod os;
+
 use agam_core::{AppContext, PasteOutcome, Result, TextBoxInfo};
 use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc;
+
+pub use app_classifier::{classify_app, infer_app_name};
+pub use hotkey_parse::{
+    DEFAULT_DOUBLE_TAP_WINDOW_MS, DEFAULT_HOLD_THRESHOLD_MS, HotkeyDecision, HotkeyStateMachine,
+    KeyCode, Modifiers, ParsedChord, parse_binding, parse_chord,
+};
+#[cfg(any(test, feature = "test-utils"))]
+pub use mock::MockPlatform;
+pub use os::create_platform;
 
 /// Logical kind of global hotkey action.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]

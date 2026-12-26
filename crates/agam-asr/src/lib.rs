@@ -1,3 +1,23 @@
+#[cfg(feature = "asr-cloud")]
+pub mod cloud;
+#[cfg(any(test, feature = "test-utils"))]
+pub mod mock;
+pub mod registry;
+#[cfg(feature = "asr-sherpa")]
+pub mod sherpa;
+#[cfg(feature = "asr-whisper")]
+pub mod whisper;
+
+#[cfg(feature = "asr-cloud")]
+pub use cloud::{ApiKeyProvider, DeepgramStreamEngine, OpenAiCompatCloudEngine};
+#[cfg(any(test, feature = "test-utils"))]
+pub use mock::MockSpeechEngine;
+pub use registry::{BackendRegistry, detect_iso639_1, supports_language};
+#[cfg(feature = "asr-sherpa")]
+pub use sherpa::{MoonshinePaths, ParakeetPaths, SherpaMoonshineEngine, SherpaParakeetEngine};
+#[cfg(feature = "asr-whisper")]
+pub use whisper::WhisperEngine;
+
 use agam_core::Result;
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
@@ -101,5 +121,163 @@ pub trait SpeechEngine: Send + Sync {
     /// Optional hint allowing idle local engines to release model weights from memory.
     async fn unload(&self) -> Result<()> {
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use agam_core::AsrConfig;
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    #[tokio::test]
+    async fn registry_hot_swap_and_per_app_routing() {
+        let primary = Arc::new(MockSpeechEngine::new("primary", "hello from primary"));
+        let secondary = Arc::new(MockSpeechEngine::new("secondary", "hello from secondary"));
+
+        let reg = BackendRegistry::new(primary);
+        reg.register(secondary);
+
+        assert_eq!(reg.active().id(), BackendId::from("primary"));
+        reg.set_active(&BackendId::from("secondary")).unwrap();
+        assert_eq!(reg.active().id(), BackendId::from("secondary"));
+
+        let mut cfg = AsrConfig {
+            default: "primary".into(),
+            fallback: "secondary".into(),
+            ..Default::default()
+        };
+        cfg.per_app.insert("Code".into(), "secondary".into());
+
+        let tx_code = reg
+            .transcribe_with_routing(
+                &cfg,
+                Some("code"),
+                &[0.0; 160],
+                16_000,
+                &AsrOptions::default(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(tx_code.engine, BackendId::from("secondary"));
+
+        let tx_other = reg
+            .transcribe_with_routing(
+                &cfg,
+                Some("Slack"),
+                &[0.0; 160],
+                16_000,
+                &AsrOptions::default(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(tx_other.engine, BackendId::from("primary"));
+    }
+
+    #[tokio::test]
+    async fn registry_falls_back_on_error_and_unsupported_language() {
+        let en_only = Arc::new(
+            MockSpeechEngine::new(
+                "en-only",
+                "Bonjour tout le monde, comment allez-vous aujourd'hui?",
+            )
+            .with_languages(vec!["en"]),
+        );
+        let multi = Arc::new(
+            MockSpeechEngine::new("multi", "Bonjour tout le monde")
+                .with_languages(vec!["mul"])
+                .with_response_language("fr"),
+        );
+
+        let reg = BackendRegistry::new(Arc::clone(&en_only) as Arc<dyn SpeechEngine>);
+        reg.register(Arc::clone(&multi) as Arc<dyn SpeechEngine>);
+        reg.set_fallback(&BackendId::from("multi")).unwrap();
+
+        let cfg = AsrConfig {
+            default: "en-only".into(),
+            fallback: "multi".into(),
+            ..Default::default()
+        };
+
+        // Pre-route when caller explicitly requests Spanish.
+        let opts_es = AsrOptions {
+            language: Some("es".into()),
+            ..Default::default()
+        };
+        let tx = reg
+            .transcribe_with_routing(&cfg, None, &[0.0; 160], 16_000, &opts_es)
+            .await
+            .unwrap();
+        assert_eq!(tx.engine, BackendId::from("multi"));
+
+        // Post-route when `whatlang` detects French on an English-only primary engine.
+        let tx_fr = reg
+            .transcribe_with_routing(&cfg, None, &[0.0; 160], 16_000, &AsrOptions::default())
+            .await
+            .unwrap();
+        assert_eq!(tx_fr.engine, BackendId::from("multi"));
+
+        // Error fallback.
+        en_only.set_fail(true);
+        let tx_err_fb = reg
+            .transcribe_with_routing(&cfg, None, &[0.0; 160], 16_000, &AsrOptions::default())
+            .await
+            .unwrap();
+        assert_eq!(tx_err_fb.engine, BackendId::from("multi"));
+    }
+
+    #[tokio::test]
+    async fn registry_idle_unload_calls_unload_hook() {
+        let engine = Arc::new(MockSpeechEngine::new("idle-test", "ok"));
+        let reg = BackendRegistry::new(Arc::clone(&engine) as Arc<dyn SpeechEngine>);
+        let unloaded = reg.unload_idle(Duration::ZERO).await;
+        assert_eq!(unloaded, vec![BackendId::from("idle-test")]);
+        assert_eq!(engine.unload_count(), 1);
+    }
+
+    #[cfg(feature = "asr-cloud")]
+    #[tokio::test]
+    async fn cloud_openai_compat_multipart_transcribe() {
+        use wiremock::matchers::{header, method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/v1/audio/transcriptions"))
+            .and(header("authorization", "Bearer test-secret-key"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "text": "hello from cloud",
+                "language": "en",
+                "segments": [
+                    {"start": 0.0, "end": 1.25, "text": "hello from cloud"}
+                ]
+            })))
+            .mount(&server)
+            .await;
+
+        let engine = OpenAiCompatCloudEngine::new(
+            "cloud-openai",
+            server.uri(),
+            "whisper-1",
+            Arc::new(|| Some("test-secret-key".into())),
+        )
+        .unwrap();
+
+        assert!(engine.is_available().await);
+        let opts = AsrOptions {
+            language: Some("en".into()),
+            hotwords: vec!["Agam".into(), "Slint".into()],
+            enable_timestamps: true,
+            ..Default::default()
+        };
+        let tx = engine
+            .transcribe(&[0.0f32; 1600], 16_000, &opts)
+            .await
+            .unwrap();
+        assert_eq!(tx.text, "hello from cloud");
+        assert_eq!(tx.language.as_deref(), Some("en"));
+        assert_eq!(tx.segments.len(), 1);
+        assert_eq!(tx.segments[0].end_ms, 1250);
     }
 }

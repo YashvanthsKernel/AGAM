@@ -4,7 +4,49 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 
+[features]
+default = []
+test-utils = []
+
 [dependencies]
 agam-core.workspace = true
+auto-launch.workspace = true
+keyring.workspace = true
 serde.workspace = true
+single-instance.workspace = true
 tokio.workspace = true
+tracing.workspace = true
+
+[target.'cfg(target_os = "windows")'.dependencies]
+windows = { version = "0.101", features = [
+    "Win32_Foundation",
+    "Win32_Media_Audio",
+    "Win32_Media_Audio_Endpoints",
+    "Win32_System_Com",
+    "Win32_System_Com_StructuredStorage",
+    "Win32_System_DataExchange",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Memory",
+    "Win32_System_Ole",
+    "Win32_System_ProcessStatus",
+    "Win32_System_Registry",
+    "Win32_System_Threading",
+    "Win32_System_Variant",
+    "Win32_UI_Accessibility",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+core-foundation = "0.10"
+core-graphics = "0.25"
+coreaudio-sys = "0.2"
+objc2 = "0.6"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+arboard.workspace = true
+ashpd = "0.14"
+atspi = "0.30"
+enigo.workspace = true
+evdev = "0.13"
+x11rb = "0.14"

@@ -6,4 +6,9 @@ license.workspace = true
 
 [dependencies]
 agam-core.workspace = true
+aho-corasick.workspace = true
 serde.workspace = true
+similar.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true

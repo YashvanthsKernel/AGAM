@@ -1,3 +1,9 @@
+pub mod catalog;
+pub mod manager;
+
+pub use catalog::ModelCatalog;
+pub use manager::{CancelToken, ModelManager, compute_sha256, sha256_hex};
+
 use serde::{Deserialize, Serialize};
 
 /// Category of downloadable local model asset.
@@ -20,10 +26,18 @@ pub struct ModelSpec {
     pub version: String,
     pub download_url: String,
     pub sha256: String,
+    #[serde(default)]
+    pub sha256_verified: bool,
     pub size_bytes: u64,
+    #[serde(default)]
+    pub min_vram_mb: u32,
     pub license: String,
     pub languages: Vec<String>,
     pub recommended: bool,
+    #[serde(default)]
+    pub filename: String,
+    #[serde(default)]
+    pub files: Vec<String>,
 }
 
 /// Lifecycle state of a model on local disk.
@@ -43,4 +57,245 @@ pub struct DownloadProgress {
     pub downloaded: u64,
     pub total: Option<u64>,
     pub bytes_per_sec: u64,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio::fs;
+    use tokio::sync::mpsc;
+    use wiremock::matchers::{header, method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    fn test_spec(url: String, sha256: String, verified: bool, size: u64) -> ModelSpec {
+        ModelSpec {
+            id: "test-model".into(),
+            display_name: "Test Model".into(),
+            kind: ModelKind::Asr,
+            version: "1.0".into(),
+            download_url: url,
+            sha256,
+            sha256_verified: verified,
+            size_bytes: size,
+            min_vram_mb: 0,
+            license: "MIT".into(),
+            languages: vec!["en".into()],
+            recommended: true,
+            filename: "model.bin".into(),
+            files: vec!["model.bin".into()],
+        }
+    }
+
+    #[test]
+    fn embedded_catalog_parses_and_contains_expected_models() {
+        let catalog = ModelCatalog::embedded().expect("embedded catalog should parse");
+        assert!(catalog.all().len() >= 8);
+
+        let silero = catalog.by_id("silero-vad-v5").expect("silero");
+        assert_eq!(silero.kind, ModelKind::Vad);
+        assert!(silero.sha256_verified);
+        assert_eq!(silero.sha256.len(), 64);
+
+        let parakeet = catalog.by_id("sherpa-parakeet").expect("parakeet");
+        assert_eq!(parakeet.kind, ModelKind::Asr);
+        assert!(parakeet.recommended);
+
+        assert!(catalog.by_id("sherpa-moonshine-base").is_some());
+        assert!(
+            catalog
+                .by_id("whisper-turbo")
+                .expect("turbo")
+                .sha256_verified
+        );
+        assert!(
+            catalog
+                .by_id("whisper-small")
+                .expect("small")
+                .sha256_verified
+        );
+        assert!(catalog.by_id("whisper-base").expect("base").sha256_verified);
+        assert!(catalog.by_id("pyannote-segmentation-3.0").is_some());
+
+        let wespeaker = catalog.by_id("wespeaker-resnet34").expect("wespeaker");
+        assert_eq!(wespeaker.license, "CC-BY-4.0");
+        assert!(wespeaker.download_url.contains("huggingface.co/Wespeaker/"));
+
+        assert_eq!(
+            catalog.recommended(ModelKind::Asr).unwrap().id,
+            "sherpa-parakeet"
+        );
+        assert_eq!(
+            catalog.recommended(ModelKind::Vad).unwrap().id,
+            "silero-vad-v5"
+        );
+        assert!(!catalog.by_kind(ModelKind::Diarization).is_empty());
+    }
+
+    #[test]
+    fn catalog_rejects_bad_verified_digest_and_duplicates() {
+        let bad_digest = r#"
+[[models]]
+id = "bad"
+display_name = "Bad"
+kind = "asr"
+version = "1"
+download_url = "https://example.com/a.bin"
+sha256 = "not-a-sha256"
+sha256_verified = true
+size_bytes = 10
+license = "MIT"
+languages = ["en"]
+recommended = false
+"#;
+        assert!(ModelCatalog::from_toml(bad_digest).is_err());
+
+        let dup = r#"
+[[models]]
+id = "dup"
+display_name = "A"
+kind = "asr"
+version = "1"
+download_url = "https://example.com/a.bin"
+sha256 = ""
+size_bytes = 10
+license = "MIT"
+languages = ["en"]
+recommended = false
+
+[[models]]
+id = "dup"
+display_name = "B"
+kind = "vad"
+version = "1"
+download_url = "https://example.com/b.bin"
+sha256 = ""
+size_bytes = 10
+license = "MIT"
+languages = ["en"]
+recommended = false
+"#;
+        assert!(ModelCatalog::from_toml(dup).is_err());
+    }
+
+    #[tokio::test]
+    async fn download_atomic_completion_and_status() {
+        let server = MockServer::start().await;
+        let payload = b"hello agam model weights v1";
+        let digest = sha256_hex(payload);
+
+        Mock::given(method("GET"))
+            .and(path("/model.bin"))
+            .respond_with(ResponseTemplate::new(200).set_body_bytes(payload.to_vec()))
+            .mount(&server)
+            .await;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let spec = test_spec(
+            format!("{}/model.bin", server.uri()),
+            digest,
+            true,
+            payload.len() as u64,
+        );
+        let mgr = ModelManager::new(
+            dir.path().to_path_buf(),
+            ModelCatalog::from_specs(vec![spec.clone()]),
+        )
+        .expect("manager");
+
+        assert_eq!(
+            mgr.status("test-model").await.unwrap(),
+            ModelStatus::NotInstalled
+        );
+
+        let (tx, mut rx) = mpsc::channel(16);
+        let out_path = mgr.download("test-model", Some(tx), None).await.unwrap();
+        assert!(out_path.exists());
+        assert!(!mgr.part_path(&spec).exists());
+        assert_eq!(fs::read(&out_path).await.unwrap(), payload);
+
+        let progress = rx.recv().await.expect("progress event");
+        assert_eq!(progress.downloaded, payload.len() as u64);
+
+        match mgr.status("test-model").await.unwrap() {
+            ModelStatus::Installed { size_bytes, .. } => {
+                assert_eq!(size_bytes, payload.len() as u64);
+            }
+            other => panic!("expected Installed, got {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn download_resumes_partial_with_range_header() {
+        let server = MockServer::start().await;
+        let full = b"0123456789ABCDEF";
+        let digest = sha256_hex(full);
+
+        Mock::given(method("GET"))
+            .and(path("/resume.bin"))
+            .and(header("range", "bytes=6-"))
+            .respond_with(
+                ResponseTemplate::new(206)
+                    .insert_header("content-range", "bytes 6-15/16")
+                    .set_body_bytes(full[6..].to_vec()),
+            )
+            .mount(&server)
+            .await;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let spec = test_spec(
+            format!("{}/resume.bin", server.uri()),
+            digest,
+            true,
+            full.len() as u64,
+        );
+        let mgr = ModelManager::new(
+            dir.path().to_path_buf(),
+            ModelCatalog::from_specs(vec![spec.clone()]),
+        )
+        .expect("manager");
+
+        let part = mgr.part_path(&spec);
+        fs::create_dir_all(part.parent().unwrap()).await.unwrap();
+        fs::write(&part, &full[..6]).await.unwrap();
+
+        match mgr.status("test-model").await.unwrap() {
+            ModelStatus::Downloading { downloaded, total } => {
+                assert_eq!(downloaded, 6);
+                assert_eq!(total, Some(16));
+            }
+            other => panic!("expected Downloading, got {other:?}"),
+        }
+
+        let out = mgr.download("test-model", None, None).await.unwrap();
+        assert_eq!(fs::read(&out).await.unwrap(), full);
+        assert!(!part.exists());
+    }
+
+    #[tokio::test]
+    async fn download_rejects_sha256_mismatch_even_if_unverified_flag_false() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/bad.bin"))
+            .respond_with(ResponseTemplate::new(200).set_body_bytes(b"tampered".to_vec()))
+            .mount(&server)
+            .await;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let spec = test_spec(
+            format!("{}/bad.bin", server.uri()),
+            sha256_hex(b"expected-good"),
+            false,
+            8,
+        );
+        let mgr = ModelManager::new(
+            dir.path().to_path_buf(),
+            ModelCatalog::from_specs(vec![spec.clone()]),
+        )
+        .expect("manager");
+
+        let err = mgr.download("test-model", None, None).await.unwrap_err();
+        assert!(err.to_string().contains("sha256 mismatch"), "got: {err}");
+        assert!(!mgr.model_path(&spec).exists());
+        assert!(!mgr.part_path(&spec).exists());
+    }
 }
