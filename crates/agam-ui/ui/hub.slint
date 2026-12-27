@@ -21,8 +21,8 @@ export component HubWindow inherits Window {
     title: "Agam";
     min-width: 820px;
     min-height: 560px;
-    preferred-width: 960px;
-    preferred-height: 640px;
+    preferred-width: 980px;
+    preferred-height: 660px;
     background: Theme.bg-canvas;
     default-font-family: Theme.font-body;
 
@@ -30,10 +30,10 @@ export component HubWindow inherits Window {
     in-out property <int> current-tab: 0;
     in-out property <int> settings-sub-tab: 0;
     in-out property <bool> dark-mode <=> Theme.dark-mode;
+    in-out property <string> user-name: "";
 
     // Global engine, greeting & dynamic shortcut state
-    in property <string> greeting: "Good afternoon";
-    in property <string> engine-summary: "parakeet · rules";
+    in property <string> greeting: "Good evening.";
     in property <[string]> shortcut-keycaps: ["Ctrl", "Win"];
     in property <string> shortcut-label: "Ctrl + Win";
     in property <bool> is-active: false;
@@ -42,19 +42,23 @@ export component HubWindow inherits Window {
     in property <bool> model-downloading: false;
     in property <float> model-download-progress: 0.0;
     in property <string> state-label: "Ready";
-    in property <string> active-asr: "sherpa-parakeet";
+    in property <string> active-asr: "whisper-base";
     in property <string> active-llm: "rules";
     in property <string> active-mic: "System Default";
     in property <float> mic-level: 0.0;
 
     // Home stats + merged History feed
     in property <string> words-today: "0";
+    in property <string> streak-label: "0 days";
+    in property <string> notes-count: "0";
     in property <string> avg-wpm: "0";
     in property <string> time-saved: "0s";
     in property <[HistoryItem]> history-items;
     in-out property <string> history-query: "";
     in-out property <bool> history-archived: false;
     in property <string> history-status: "";
+    in property <bool> undo-visible: false;
+    in property <string> undo-message: "Dictation removed";
 
     // Dictionary & Snippets
     in property <[DictItem]> dictionary-entries;
@@ -86,32 +90,39 @@ export component HubWindow inherits Window {
     in property <[string]> mic-devices: ["System Default"];
     in-out property <int> selected-mic-index: 0;
     in-out property <int> selected-retention-index: 1;
+    in property <[string]> shortcut-presets: ["Ctrl + Win", "Hold Caps Lock", "Hold Alt", "Custom"];
+    in-out property <int> shortcut-preset-index: 0;
     in-out property <string> hk-ptt: "Ctrl+Super";
     in-out property <string> hk-hands-free: "Ctrl+Super double-tap";
     in-out property <string> hk-polish: "Ctrl+Shift+Super";
     in-out property <string> hk-scratchpad: "Alt+Super+N";
     in-out property <string> hk-cancel: "Escape";
+    in property <[string]> hk-ptt-keycaps: ["Ctrl", "Win"];
+    in property <[string]> hk-hands-free-keycaps: ["Ctrl", "Win"];
+    in property <[string]> hk-polish-keycaps: ["Ctrl", "Shift", "Win"];
+    in property <[string]> hk-scratchpad-keycaps: ["Alt", "Win", "N"];
+    in property <[string]> hk-cancel-keycaps: ["Esc"];
     in-out property <bool> sound-cues: true;
     in-out property <bool> launch-at-login: false;
+    in property <bool> key-openai-saved: false;
+    in property <bool> key-gemini-saved: false;
+    in property <bool> key-cloud-asr-saved: false;
     in property <[ModelItem]> models;
     in property <string> settings-feedback: "";
 
     // Onboarding
-    in property <string> perm-mic: "Unknown";
-    in property <string> perm-accessibility: "Unknown";
-    in property <string> perm-screen-audio: "Unknown";
     in property <bool> mic-testing: false;
-    in property <string> mic-status: "Speak normally for a second to confirm your input meter responds.";
+    in property <string> mic-status: "Speak normally for a second to confirm your microphone responds.";
     in property <bool> step1-done: false;
     in property <bool> step2-done: false;
     in property <bool> step3-done: false;
+    in property <bool> step4-done: false;
 
     // Callbacks
     callback tab-changed(int);
     callback open-engines();
     callback download-recommended-model();
     callback toggle-dictation();
-    callback trigger-polish();
     callback toggle-dark-mode(bool);
     callback copy-text(string);
     callback play-audio(string);
@@ -121,6 +132,8 @@ export component HubWindow inherits Window {
     callback history-refresh();
     callback history-archive(string, bool);
     callback history-delete(string);
+    callback undo-delete();
+    callback dismiss-undo();
 
     callback dict-save(string, string, bool);
     callback dict-delete(string);
@@ -141,15 +154,19 @@ export component HubWindow inherits Window {
     callback select-llm-backend(string);
     callback select-mic-device(string);
     callback select-retention(int);
+    callback select-shortcut-preset(int);
     callback toggle-sound-cues(bool);
     callback toggle-autostart(bool);
     callback save-secret(string, string);
+    callback remove-secret(string);
     callback download-model(string);
     callback verify-model(string);
     callback save-settings();
 
-    callback check-permissions();
     callback test-mic();
+    callback copy-sample-prompt();
+    callback onboarding-skip();
+    callback onboarding-complete();
     callback quit-requested();
 
     FocusScope {
@@ -160,224 +177,280 @@ export component HubWindow inherits Window {
                 root.quit-requested();
                 return accept;
             }
+            if (ev.modifiers.control && (ev.text == "f" || ev.text == "F")) {
+                if (root.current-tab != 0) {
+                    root.current-tab = 0;
+                    root.tab-changed(0);
+                }
+                home-view.focus-search();
+                return accept;
+            }
+            if (ev.modifiers.control) {
+                if (ev.text == "1") { root.current-tab = 0; root.tab-changed(0); return accept; }
+                if (ev.text == "2") { root.current-tab = 1; root.tab-changed(1); return accept; }
+                if (ev.text == "3") { root.current-tab = 2; root.tab-changed(2); return accept; }
+                if (ev.text == "4") { root.current-tab = 3; root.tab-changed(3); return accept; }
+                if (ev.text == "5") { root.current-tab = 4; root.tab-changed(4); return accept; }
+                if (ev.text == "6") { root.current-tab = 5; root.tab-changed(5); return accept; }
+            }
+            if (ev.text == Key.Escape) {
+                if (root.undo-visible) {
+                    root.dismiss-undo();
+                    return accept;
+                }
+                if (root.current-tab == 0 && root.history-query != "") {
+                    root.history-query = "";
+                    root.history-search("");
+                    return accept;
+                }
+            }
             return reject;
         }
 
         HorizontalLayout {
             spacing: 0px;
 
-        // Left navigation rail (196px)
-        Rectangle {
-            width: 196px;
-            background: Theme.bg-sidebar;
+            // Left navigation rail (208px)
+            Rectangle {
+                width: 208px;
+                background: Theme.bg-sidebar;
 
-            VerticalLayout {
-                padding-top: 18px;
-                padding-bottom: 14px;
-                padding-left: 12px;
-                padding-right: 12px;
-                spacing: 2px;
+                VerticalLayout {
+                    padding-top: 18px;
+                    padding-bottom: 14px;
+                    padding-left: 12px;
+                    padding-right: 12px;
+                    spacing: 2px;
 
-                // Approved Agam spiral tile + lowercase `agam` wordmark
-                HorizontalLayout {
-                    padding-left: 8px;
-                    padding-right: 8px;
-                    padding-bottom: 16px;
-                    alignment: start;
-                    BrandLockup {}
-                }
+                    // Approved Agam spiral tile + lowercase `agam` wordmark
+                    HorizontalLayout {
+                        padding-left: 10px;
+                        padding-right: 8px;
+                        padding-bottom: 16px;
+                        alignment: start;
+                        BrandLockup {}
+                    }
 
-                NavRailItem {
-                    label: "Home";
-                    icon: @image-url("icons/home.svg");
-                    active: root.current-tab == 0;
-                    clicked => { root.current-tab = 0; root.tab-changed(0); }
-                }
-                NavRailItem {
-                    label: "Dictionary";
-                    icon: @image-url("icons/book.svg");
-                    active: root.current-tab == 1;
-                    clicked => { root.current-tab = 1; root.tab-changed(1); }
-                }
-                NavRailItem {
-                    label: "Snippets";
-                    icon: @image-url("icons/code.svg");
-                    active: root.current-tab == 2;
-                    clicked => { root.current-tab = 2; root.tab-changed(2); }
-                }
-                NavRailItem {
-                    label: "Notes";
-                    icon: @image-url("icons/note.svg");
-                    active: root.current-tab == 3;
-                    clicked => { root.current-tab = 3; root.tab-changed(3); }
-                }
-                NavRailItem {
-                    label: "Meetings";
-                    icon: @image-url("icons/clock.svg");
-                    active: root.current-tab == 4;
-                    clicked => { root.current-tab = 4; root.tab-changed(4); }
-                }
+                    NavRailItem {
+                        label: "Home";
+                        icon: @image-url("icons/home.svg");
+                        active: root.current-tab == 0;
+                        clicked => { root.current-tab = 0; root.tab-changed(0); }
+                    }
+                    NavRailItem {
+                        label: "Dictionary";
+                        icon: @image-url("icons/book.svg");
+                        active: root.current-tab == 1;
+                        clicked => { root.current-tab = 1; root.tab-changed(1); }
+                    }
+                    NavRailItem {
+                        label: "Snippets";
+                        icon: @image-url("icons/code.svg");
+                        active: root.current-tab == 2;
+                        clicked => { root.current-tab = 2; root.tab-changed(2); }
+                    }
+                    NavRailItem {
+                        label: "Notes";
+                        icon: @image-url("icons/note.svg");
+                        active: root.current-tab == 3;
+                        clicked => { root.current-tab = 3; root.tab-changed(3); }
+                    }
+                    NavRailItem {
+                        label: "Meetings";
+                        icon: @image-url("icons/clock.svg");
+                        active: root.current-tab == 4;
+                        clicked => { root.current-tab = 4; root.tab-changed(4); }
+                    }
 
-                Rectangle { vertical-stretch: 1; }
+                    Rectangle { vertical-stretch: 1; }
 
-                Rectangle {
-                    height: 1px;
-                    background: Theme.border;
-                }
-                Rectangle { height: 8px; background: transparent; }
+                    Rectangle {
+                        height: 1px;
+                        background: Theme.border;
+                    }
+                    Rectangle { height: 8px; background: transparent; }
 
-                NavRailItem {
-                    label: "Settings";
-                    icon: @image-url("icons/settings.svg");
-                    active: root.current-tab == 5;
-                    clicked => { root.current-tab = 5; root.tab-changed(5); }
-                }
-                NavRailItem {
-                    label: "Get Started";
-                    icon: @image-url("icons/check-circle.svg");
-                    active: root.current-tab == 6;
-                    clicked => { root.current-tab = 6; root.tab-changed(6); }
+                    NavRailItem {
+                        label: "Settings";
+                        icon: @image-url("icons/settings.svg");
+                        active: root.current-tab == 5;
+                        clicked => { root.current-tab = 5; root.tab-changed(5); }
+                    }
+                    NavRailItem {
+                        label: "Get Started";
+                        icon: @image-url("icons/check-circle.svg");
+                        active: root.current-tab == 6;
+                        clicked => { root.current-tab = 6; root.tab-changed(6); }
+                    }
                 }
             }
-        }
 
-        // Crisp 1px vertical rail seam
-        Rectangle {
-            width: 1px;
-            background: Theme.border;
-        }
-
-        // Main workspace pane
-        Rectangle {
-            horizontal-stretch: 1;
-            background: Theme.bg-canvas;
-
-            if root.current-tab == 0 : HomeView {
-                greeting: root.greeting;
-                engine-summary: root.engine-summary;
-                shortcut-keycaps: root.shortcut-keycaps;
-                shortcut-label: root.shortcut-label;
-                words-today: root.words-today;
-                avg-wpm: root.avg-wpm;
-                time-saved: root.time-saved;
-                is-active: root.is-active;
-                asr-ready: root.asr-ready;
-                asr-setup-message: root.asr-setup-message;
-                model-downloading: root.model-downloading;
-                model-download-progress: root.model-download-progress;
-                state-label: root.state-label;
-                items: root.history-items;
-                search-query <=> root.history-query;
-                show-archived <=> root.history-archived;
-                status-note: root.history-status;
-                toggle-dictation => { root.toggle-dictation(); }
-                trigger-polish => { root.trigger-polish(); }
-                open-engines => { root.open-engines(); }
-                download-recommended-model => { root.download-recommended-model(); }
-                search-changed(q) => { root.history-search(q); }
-                toggle-archived(v) => { root.history-toggle-archived(v); }
-                copy-item(t) => { root.copy-text(t); }
-                play-audio(id) => { root.play-audio(id); }
-                archive-item(id, a) => { root.history-archive(id, a); }
-                delete-item(id) => { root.history-delete(id); }
+            // Crisp 1px vertical rail seam
+            Rectangle {
+                width: 1px;
+                background: Theme.border;
             }
 
-            if root.current-tab == 1 : DictionaryView {
-                snippets-mode: false;
-                entries: root.dictionary-entries;
-                suggestions: root.suggestions;
-                feedback: root.dict-feedback;
-                save-entry(p, r, s) => { root.dict-save(p, r, s); }
-                delete-entry(p) => { root.dict-delete(p); }
-                accept-suggestion(p, r) => { root.suggestion-accept(p, r); }
-                dismiss-suggestion(p) => { root.suggestion-dismiss(p); }
-            }
+            // Main workspace pane
+            Rectangle {
+                horizontal-stretch: 1;
+                background: Theme.bg-canvas;
 
-            if root.current-tab == 2 : DictionaryView {
-                snippets-mode: true;
-                entries: root.snippet-entries;
-                feedback: root.dict-feedback;
-                save-entry(p, r, s) => { root.dict-save(p, r, s); }
-                delete-entry(p) => { root.dict-delete(p); }
-            }
+                // Kept mounted with `visible` so Ctrl+F can always focus search directly
+                home-view := HomeView {
+                    visible: root.current-tab == 0;
+                    wide-layout: root.width >= 960px;
+                    greeting: root.greeting;
+                    shortcut-keycaps: root.shortcut-keycaps;
+                    shortcut-label: root.shortcut-label;
+                    words-today: root.words-today;
+                    streak-label: root.streak-label;
+                    notes-count: root.notes-count;
+                    time-saved: root.time-saved;
+                    is-active: root.is-active;
+                    asr-ready: root.asr-ready;
+                    asr-setup-message: root.asr-setup-message;
+                    model-downloading: root.model-downloading;
+                    model-download-progress: root.model-download-progress;
+                    state-label: root.state-label;
+                    items: root.history-items;
+                    search-query <=> root.history-query;
+                    show-archived <=> root.history-archived;
+                    status-note: root.history-status;
+                    undo-visible: root.undo-visible;
+                    undo-message: root.undo-message;
+                    toggle-dictation => { root.toggle-dictation(); }
+                    open-engines => { root.open-engines(); }
+                    open-onboarding => { root.current-tab = 6; root.tab-changed(6); }
+                    download-recommended-model => { root.download-recommended-model(); }
+                    search-changed(q) => { root.history-search(q); }
+                    toggle-archived(v) => { root.history-toggle-archived(v); }
+                    copy-item(t) => { root.copy-text(t); }
+                    play-audio(id) => { root.play-audio(id); }
+                    archive-item(id, a) => { root.history-archive(id, a); }
+                    delete-item(id) => { root.history-delete(id); }
+                    undo-delete => { root.undo-delete(); }
+                }
 
-            if root.current-tab == 3 : NotesView {
-                notes: root.notes;
-                selected-id <=> root.selected-note-id;
-                editor-title <=> root.note-title;
-                editor-content <=> root.note-content;
-                feedback: root.note-feedback;
-                new-note => { root.note-new(); }
-                select-note(id) => { root.note-select(id); }
-                save-note(id, t, c) => { root.note-save(id, t, c); }
-                delete-note(id) => { root.note-delete(id); }
-            }
+                if root.current-tab == 1 : DictionaryView {
+                    snippets-mode: false;
+                    entries: root.dictionary-entries;
+                    suggestions: root.suggestions;
+                    feedback: root.dict-feedback;
+                    save-entry(p, r, s) => { root.dict-save(p, r, s); }
+                    delete-entry(p) => { root.dict-delete(p); }
+                    accept-suggestion(p, r) => { root.suggestion-accept(p, r); }
+                    dismiss-suggestion(p) => { root.suggestion-dismiss(p); }
+                }
 
-            if root.current-tab == 4 : MeetingsView {
-                meetings: root.meetings;
-                speakers: root.meeting-speakers;
-                segments: root.meeting-segments;
-                selected-id <=> root.selected-meeting-id;
-                selected-title: root.selected-meeting-title;
-                selected-summary: root.selected-meeting-summary;
-                feedback: root.meeting-feedback;
-                select-meeting(id) => { root.meeting-select(id); }
-                rename-speaker(id, name) => { root.meeting-rename-speaker(id, name); }
-                export-markdown(id) => { root.meeting-export(id); }
-                refresh => { root.meeting-refresh(); }
-            }
+                if root.current-tab == 2 : DictionaryView {
+                    snippets-mode: true;
+                    entries: root.snippet-entries;
+                    feedback: root.dict-feedback;
+                    save-entry(p, r, s) => { root.dict-save(p, r, s); }
+                    delete-entry(p) => { root.dict-delete(p); }
+                }
 
-            if root.current-tab == 5 : SettingsView {
-                active-sub-tab <=> root.settings-sub-tab;
-                dark-mode <=> root.dark-mode;
-                shortcut-keycaps: root.shortcut-keycaps;
-                asr-backends: root.asr-backends;
-                selected-asr-index <=> root.selected-asr-index;
-                llm-backends: root.llm-backends;
-                selected-llm-index <=> root.selected-llm-index;
-                mic-devices: root.mic-devices;
-                selected-mic-index <=> root.selected-mic-index;
-                mic-level: root.mic-level;
-                selected-retention-index <=> root.selected-retention-index;
-                hk-ptt <=> root.hk-ptt;
-                hk-hands-free <=> root.hk-hands-free;
-                hk-polish <=> root.hk-polish;
-                hk-scratchpad <=> root.hk-scratchpad;
-                hk-cancel <=> root.hk-cancel;
-                sound-cues <=> root.sound-cues;
-                launch-at-login <=> root.launch-at-login;
-                models: root.models;
-                feedback: root.settings-feedback;
-                toggle-dark-mode(v) => { root.toggle-dark-mode(v); }
-                select-asr-backend(id) => { root.select-asr-backend(id); }
-                select-llm-backend(id) => { root.select-llm-backend(id); }
-                select-mic-device(d) => { root.select-mic-device(d); }
-                select-retention(i) => { root.select-retention(i); }
-                toggle-sound-cues(v) => { root.toggle-sound-cues(v); }
-                toggle-autostart(v) => { root.toggle-autostart(v); }
-                save-secret(k, v) => { root.save-secret(k, v); }
-                download-model(id) => { root.download-model(id); }
-                verify-model(id) => { root.verify-model(id); }
-                save-settings => { root.save-settings(); }
-            }
+                if root.current-tab == 3 : NotesView {
+                    notes: root.notes;
+                    selected-id <=> root.selected-note-id;
+                    editor-title <=> root.note-title;
+                    editor-content <=> root.note-content;
+                    feedback: root.note-feedback;
+                    new-note => { root.note-new(); }
+                    select-note(id) => { root.note-select(id); }
+                    save-note(id, t, c) => { root.note-save(id, t, c); }
+                    delete-note(id) => { root.note-delete(id); }
+                }
 
-            if root.current-tab == 6 : OnboardingView {
-                shortcut-keycaps: root.shortcut-keycaps;
-                perm-mic: root.perm-mic;
-                perm-accessibility: root.perm-accessibility;
-                perm-screen-audio: root.perm-screen-audio;
-                mic-level: root.mic-level;
-                mic-testing: root.mic-testing;
-                mic-status: root.mic-status;
-                step1-done: root.step1-done;
-                step2-done: root.step2-done;
-                step3-done: root.step3-done;
-                check-permissions => { root.check-permissions(); }
-                test-mic => { root.test-mic(); }
-                run-first-dictation => { root.toggle-dictation(); }
-                finish-onboarding => { root.current-tab = 0; root.tab-changed(0); }
+                if root.current-tab == 4 : MeetingsView {
+                    meetings: root.meetings;
+                    speakers: root.meeting-speakers;
+                    segments: root.meeting-segments;
+                    selected-id <=> root.selected-meeting-id;
+                    selected-title: root.selected-meeting-title;
+                    selected-summary: root.selected-meeting-summary;
+                    feedback: root.meeting-feedback;
+                    select-meeting(id) => { root.meeting-select(id); }
+                    rename-speaker(id, name) => { root.meeting-rename-speaker(id, name); }
+                    export-markdown(id) => { root.meeting-export(id); }
+                    refresh => { root.meeting-refresh(); }
+                }
+
+                if root.current-tab == 5 : SettingsView {
+                    active-sub-tab <=> root.settings-sub-tab;
+                    dark-mode <=> root.dark-mode;
+                    user-name <=> root.user-name;
+                    asr-backends: root.asr-backends;
+                    selected-asr-index <=> root.selected-asr-index;
+                    llm-backends: root.llm-backends;
+                    selected-llm-index <=> root.selected-llm-index;
+                    active-asr: root.active-asr;
+                    active-llm: root.active-llm;
+                    avg-wpm: root.avg-wpm;
+                    time-saved: root.time-saved;
+                    asr-ready: root.asr-ready;
+                    mic-devices: root.mic-devices;
+                    selected-mic-index <=> root.selected-mic-index;
+                    mic-level: root.mic-level;
+                    selected-retention-index <=> root.selected-retention-index;
+                    shortcut-presets: root.shortcut-presets;
+                    shortcut-preset-index <=> root.shortcut-preset-index;
+                    hk-ptt <=> root.hk-ptt;
+                    hk-hands-free <=> root.hk-hands-free;
+                    hk-polish <=> root.hk-polish;
+                    hk-scratchpad <=> root.hk-scratchpad;
+                    hk-cancel <=> root.hk-cancel;
+                    hk-ptt-keycaps: root.hk-ptt-keycaps;
+                    hk-hands-free-keycaps: root.hk-hands-free-keycaps;
+                    hk-polish-keycaps: root.hk-polish-keycaps;
+                    hk-scratchpad-keycaps: root.hk-scratchpad-keycaps;
+                    hk-cancel-keycaps: root.hk-cancel-keycaps;
+                    sound-cues <=> root.sound-cues;
+                    launch-at-login <=> root.launch-at-login;
+                    key-openai-saved: root.key-openai-saved;
+                    key-gemini-saved: root.key-gemini-saved;
+                    key-cloud-asr-saved: root.key-cloud-asr-saved;
+                    models: root.models;
+                    feedback: root.settings-feedback;
+                    toggle-dark-mode(v) => { root.toggle-dark-mode(v); }
+                    select-asr-backend(id) => { root.select-asr-backend(id); }
+                    select-llm-backend(id) => { root.select-llm-backend(id); }
+                    select-mic-device(d) => { root.select-mic-device(d); }
+                    select-retention(i) => { root.select-retention(i); }
+                    select-shortcut-preset(i) => { root.select-shortcut-preset(i); }
+                    toggle-sound-cues(v) => { root.toggle-sound-cues(v); }
+                    toggle-autostart(v) => { root.toggle-autostart(v); }
+                    save-secret(k, v) => { root.save-secret(k, v); }
+                    remove-secret(k) => { root.remove-secret(k); }
+                    download-model(id) => { root.download-model(id); }
+                    verify-model(id) => { root.verify-model(id); }
+                    save-settings => { root.save-settings(); }
+                }
+
+                if root.current-tab == 6 : OnboardingView {
+                    shortcut-keycaps: root.shortcut-keycaps;
+                    shortcut-label: root.shortcut-label;
+                    asr-ready: root.asr-ready;
+                    model-downloading: root.model-downloading;
+                    model-download-progress: root.model-download-progress;
+                    asr-setup-message: root.asr-setup-message;
+                    mic-level: root.mic-level;
+                    mic-testing: root.mic-testing;
+                    mic-status: root.mic-status;
+                    step1-done: root.step1-done;
+                    step2-done: root.step2-done;
+                    step3-done: root.step3-done;
+                    step4-done: root.step4-done;
+                    download-recommended-model => { root.download-recommended-model(); }
+                    open-models => { root.open-engines(); }
+                    test-mic => { root.test-mic(); }
+                    run-first-dictation => { root.toggle-dictation(); }
+                    copy-sample-prompt => { root.copy-sample-prompt(); }
+                    skip-onboarding => { root.onboarding-skip(); }
+                    finish-onboarding => { root.onboarding-complete(); }
+                }
             }
-        }
         }
     }
 }

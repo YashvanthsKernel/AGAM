@@ -5,8 +5,8 @@ export component OverlayWindow inherits Window {
     no-frame: true;
     always-on-top: true;
     background: transparent;
-    width: 248px;
-    height: 48px;
+    width: 296px;
+    height: 50px;
     default-font-family: Theme.font-body;
 
     in property <string> pill-state: "idle"; // "idle" | "listening" | "processing" | "done" | "error"
@@ -28,7 +28,7 @@ export component OverlayWindow inherits Window {
 
     property <length> target-width: root.is-idle
         ? (pill-touch.has-hover ? 124px : 72px)
-        : (root.partial-text != "" ? 240px : 196px);
+        : (root.partial-text != "" ? min(280px, max(184px, 120px + root.partial-text.character-count * 6.5px)) : 188px);
     property <length> target-height: root.is-idle
         ? (pill-touch.has-hover ? 24px : 12px)
         : 36px;
@@ -42,6 +42,8 @@ export component OverlayWindow inherits Window {
         background: root.is-idle
             ? (pill-touch.has-hover ? #101010F5 : #101010CC)
             : #101010F5;
+        border-width: 1px;
+        border-color: #FFFFFF1F;
         drop-shadow-blur: root.is-idle ? 4px : 16px;
         drop-shadow-offset-y: root.is-idle ? 2px : 4px;
         drop-shadow-color: root.is-idle ? #1010101E : #10101038;

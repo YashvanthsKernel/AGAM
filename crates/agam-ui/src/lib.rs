@@ -28,11 +28,11 @@ use tracing::{debug, info, warn};
 
 use crate::icons::TrayVisualState;
 use crate::models_vm::{
-    DEFAULT_ASR_BACKENDS, DEFAULT_LLM_BACKENDS, compute_wave_bars, current_greeting, format_bytes,
-    format_count, format_duration_ms, format_engine_tag, format_short_time_ms,
-    format_shortcut_display, format_time_saved, format_timestamp_ms, index_to_retention,
-    map_dictation_state, model_kind_label, model_status_info, parse_shortcut_keycaps,
-    permission_label, retention_to_index,
+    DEFAULT_ASR_BACKENDS, DEFAULT_LLM_BACKENDS, SHORTCUT_PRESETS, binding_to_preset_index,
+    compute_wave_bars, current_personalized_greeting, format_bytes, format_count,
+    format_duration_ms, format_short_time_ms, format_shortcut_display, format_time_saved,
+    format_timestamp_ms, index_to_retention, map_dictation_state, model_kind_label,
+    model_status_info, parse_shortcut_keycaps, preset_to_binding, retention_to_index,
 };
 use crate::sounds::{SoundCue, SoundPlayer};
 use crate::tray::{SystemTray, TrayAction};
@@ -46,8 +46,10 @@ pub use agam_store;
 slint::include_modules!();
 
 const OVERLAY_TITLE: &str = "Agam Overlay";
-const OVERLAY_LOGICAL_W: f32 = 248.0;
-const OVERLAY_LOGICAL_H: f32 = 48.0;
+const OVERLAY_LOGICAL_W: f32 = 296.0;
+const OVERLAY_LOGICAL_H: f32 = 50.0;
+const SAMPLE_DICTATION_PROMPT: &str = "Agam keeps my notes private on this PC.";
+const UNDO_DELETE_WINDOW_SECS: u64 = 6;
 
 thread_local! {
     /// Main-thread hook invoked via `slint::invoke_from_event_loop` whenever engine
@@ -114,6 +116,10 @@ pub struct UiState {
     pub first_dictation_done: bool,
     pub dark_mode: bool,
     pub hydrated_tabs: HashSet<i32>,
+    pub playing_clip_id: Option<String>,
+    pub pending_delete: Option<(String, u64)>,
+    pub delete_gen: u64,
+    pub onboarding_checked: bool,
 }
 
 impl UiState {
@@ -137,12 +143,11 @@ impl UiState {
             first_dictation_done: false,
             dark_mode: false,
             hydrated_tabs,
+            playing_clip_id: None,
+            pending_delete: None,
+            delete_gen: 0,
+            onboarding_checked: false,
         }
-    }
-
-    pub fn engine_summary(&self) -> String {
-        let asr_short = format_engine_tag(&self.active_asr, None);
-        format!("{asr_short} · {}", self.active_llm)
     }
 }
 
@@ -250,16 +255,18 @@ impl UiApp {
             .unwrap_or(0) as i32;
 
         self.hub
-            .set_greeting(SharedString::from(current_greeting()));
+            .set_greeting(SharedString::from(current_personalized_greeting(
+                cfg.user_name.as_deref(),
+            )));
         self.hub
-            .set_engine_summary(SharedString::from(st.engine_summary()));
-        let keycaps = parse_shortcut_keycaps(&cfg.hotkeys.push_to_talk);
-        let shortcut_label = format_shortcut_display(&cfg.hotkeys.push_to_talk);
-        self.hub.set_shortcut_keycaps(strings_model(&keycaps));
-        self.hub
-            .set_shortcut_label(SharedString::from(&shortcut_label));
-        self.overlay
-            .set_shortcut_label(SharedString::from(&shortcut_label));
+            .set_user_name(SharedString::from(cfg.user_name.as_deref().unwrap_or("")));
+        self.hub.set_shortcut_presets(strings_model(
+            &SHORTCUT_PRESETS
+                .iter()
+                .map(|s| (*s).to_string())
+                .collect::<Vec<_>>(),
+        ));
+        apply_hotkey_keycaps(&self.hub, Some(&self.overlay), &cfg.hotkeys);
         self.hub.set_dark_mode(st.dark_mode);
         self.hub
             .set_active_asr(SharedString::from(&cfg.asr.default));
@@ -287,24 +294,11 @@ impl UiApp {
         self.hub.set_sound_cues(cfg.audio.sound_cues);
         self.hub.set_launch_at_login(cfg.launch_at_login);
 
+        refresh_keychain_flags(self.platform.as_deref(), &self.hub);
+
         self.overlay.set_pill_state(SharedString::from("idle"));
         self.overlay.set_status_text(SharedString::from("Ready"));
         self.overlay.set_show_cancel(false);
-
-        if let Some(plat) = &self.platform
-            && let Ok(perms) = plat.permissions()
-        {
-            self.hub
-                .set_perm_mic(SharedString::from(permission_label(perms.microphone)));
-            self.hub
-                .set_perm_accessibility(SharedString::from(permission_label(perms.accessibility)));
-            self.hub
-                .set_perm_screen_audio(SharedString::from(permission_label(
-                    perms.screen_audio_capture,
-                )));
-            self.hub
-                .set_step1_done(perms.microphone == agam_platform::PermissionStatus::Granted);
-        }
 
         let bar_model = VecModel::from(compute_wave_bars(0.0, 0.0, 9));
         self.overlay.set_wave_bars(ModelRc::new(bar_model));
@@ -474,6 +468,31 @@ impl UiApp {
             });
         }
 
+        // Clear active `playing` icon when a clip finishes naturally on the audio thread
+        {
+            let state = Arc::clone(&self.state);
+            let hub_weak = self.hub.as_weak();
+            self.sounds.set_on_clip_finished(move |finished_id| {
+                let clear_ui = {
+                    let mut st = state.lock().expect("state");
+                    if st.playing_clip_id.as_deref() == Some(finished_id.as_str()) {
+                        st.playing_clip_id = None;
+                        true
+                    } else {
+                        false
+                    }
+                };
+                if clear_ui {
+                    let hb = hub_weak.clone();
+                    let _ = slint::invoke_from_event_loop(move || {
+                        if let Some(hub) = hb.upgrade() {
+                            set_playing_clip_on_model(&hub, None);
+                        }
+                    });
+                }
+            });
+        }
+
         // Toggle dictation
         {
             let state = Arc::clone(&self.state);
@@ -495,22 +514,6 @@ impl UiApp {
             });
         }
 
-        // Polish trigger
-        {
-            let engine = self.engine.clone();
-            let rt = self.runtime.clone();
-            self.hub.on_trigger_polish(move || {
-                let engine = engine.clone();
-                rt.spawn(async move {
-                    let _ = engine
-                        .send(EngineCommand::StartCapture {
-                            mode: DictationMode::Polish,
-                        })
-                        .await;
-                });
-            });
-        }
-
         // Copy text to clipboard
         {
             let hub_weak = self.hub.as_weak();
@@ -527,15 +530,54 @@ impl UiApp {
             });
         }
 
-        // Play audio placeholder notice
+        // Real `rodio` playback of stored PCM16 WAV clip bytes (with Stop toggle)
         {
+            let store = self.store.clone();
+            let sounds = self.sounds.clone();
+            let state = Arc::clone(&self.state);
             let hub_weak = self.hub.as_weak();
+            let rt = self.runtime.clone();
             self.hub.on_play_audio(move |id| {
-                if let Some(hub) = hub_weak.upgrade() {
-                    hub.set_history_status(SharedString::from(format!(
-                        "Audio clip queued for {id}"
-                    )));
+                let id_s = id.to_string();
+                let already_playing = {
+                    let st = state.lock().expect("state");
+                    st.playing_clip_id.as_deref() == Some(id_s.as_str())
+                };
+                if already_playing {
+                    sounds.stop_clip();
+                    state.lock().expect("state").playing_clip_id = None;
+                    if let Some(hub) = hub_weak.upgrade() {
+                        set_playing_clip_on_model(&hub, None);
+                        hub.set_history_status(SharedString::from("Playback stopped."));
+                    }
+                    return;
                 }
+
+                let store = store.clone();
+                let sounds = sounds.clone();
+                let state = Arc::clone(&state);
+                let hub_w = hub_weak.clone();
+                rt.spawn(async move {
+                    let (msg, playing_now) = match store.get_history(id_s.clone(), true).await {
+                        Ok(Some(rec)) => match rec.audio_opus {
+                            Some(bytes) => match sounds.play_wav_bytes(id_s.clone(), bytes) {
+                                Ok(()) => ("Playing recording…".to_string(), Some(id_s)),
+                                Err(err) => (err, None),
+                            },
+                            None => ("No recording stored for this dictation.".to_string(), None),
+                        },
+                        Ok(None) => ("Dictation record not found.".to_string(), None),
+                        Err(e) => (format!("Could not load recording: {e}"), None),
+                    };
+                    state.lock().expect("state").playing_clip_id = playing_now.clone();
+                    let hb = hub_w.clone();
+                    let _ = slint::invoke_from_event_loop(move || {
+                        if let Some(hub) = hb.upgrade() {
+                            set_playing_clip_on_model(&hub, playing_now.as_deref());
+                            hub.set_history_status(SharedString::from(msg));
+                        }
+                    });
+                });
             });
         }
 
@@ -545,6 +587,7 @@ impl UiApp {
             let store = self.store.clone();
             let catalog = self.catalog.clone();
             let mgr = self.model_manager.clone();
+            let platform = self.platform.clone();
             let state = Arc::clone(&self.state);
             let hub_weak = self.hub.as_weak();
             let rt = self.runtime.clone();
@@ -555,6 +598,11 @@ impl UiApp {
                 };
                 if !first_visit && tab != 0 {
                     return;
+                }
+                if tab == 5
+                    && let Some(hub) = hub_weak.upgrade()
+                {
+                    refresh_keychain_flags(platform.as_deref(), &hub);
                 }
                 let (query, archived) = hub_weak
                     .upgrade()
@@ -573,8 +621,8 @@ impl UiApp {
                 rt.spawn(async move {
                     match tab {
                         0 => {
-                            refresh_home(&store, &hub_w).await;
-                            refresh_history(&store, &hub_w, q_opt, archived).await;
+                            refresh_home(&store, &state, &hub_w).await;
+                            refresh_history(&store, &state, &hub_w, q_opt, archived).await;
                         }
                         1 | 2 => refresh_dictionary(&store, &state, &hub_w).await,
                         3 => refresh_notes(&store, &hub_w).await,
@@ -589,6 +637,7 @@ impl UiApp {
         // History callbacks (merged inside Home view)
         {
             let store = self.store.clone();
+            let state = Arc::clone(&self.state);
             let hub_weak = self.hub.as_weak();
             let rt = self.runtime.clone();
             self.hub.on_history_search(move |q| {
@@ -602,14 +651,16 @@ impl UiApp {
                     Some(q.to_string())
                 };
                 let store = store.clone();
+                let state = Arc::clone(&state);
                 let hub_w = hub_weak.clone();
                 rt.spawn(async move {
-                    refresh_history(&store, &hub_w, q_opt, archived).await;
+                    refresh_history(&store, &state, &hub_w, q_opt, archived).await;
                 });
             });
         }
         {
             let store = self.store.clone();
+            let state = Arc::clone(&self.state);
             let hub_weak = self.hub.as_weak();
             let rt = self.runtime.clone();
             self.hub.on_history_toggle_archived(move |archived| {
@@ -623,14 +674,16 @@ impl UiApp {
                     Some(query)
                 };
                 let store = store.clone();
+                let state = Arc::clone(&state);
                 let hub_w = hub_weak.clone();
                 rt.spawn(async move {
-                    refresh_history(&store, &hub_w, q_opt, archived).await;
+                    refresh_history(&store, &state, &hub_w, q_opt, archived).await;
                 });
             });
         }
         {
             let store = self.store.clone();
+            let state = Arc::clone(&self.state);
             let hub_weak = self.hub.as_weak();
             let rt = self.runtime.clone();
             self.hub.on_history_refresh(move || {
@@ -644,43 +697,178 @@ impl UiApp {
                     Some(query)
                 };
                 let store = store.clone();
+                let state = Arc::clone(&state);
                 let hub_w = hub_weak.clone();
                 rt.spawn(async move {
-                    refresh_history(&store, &hub_w, q_opt, archived).await;
+                    refresh_history(&store, &state, &hub_w, q_opt, archived).await;
                 });
             });
         }
         {
             let store = self.store.clone();
+            let state = Arc::clone(&self.state);
             let hub_weak = self.hub.as_weak();
             let rt = self.runtime.clone();
             self.hub.on_history_archive(move |id, archive| {
                 let store = store.clone();
+                let state = Arc::clone(&state);
                 let hub_w = hub_weak.clone();
                 let id_s = id.to_string();
+                let archived_view = hub_weak
+                    .upgrade()
+                    .map(|h| h.get_history_archived())
+                    .unwrap_or(false);
+                let q_opt = hub_weak
+                    .upgrade()
+                    .map(|h| h.get_history_query().to_string())
+                    .filter(|q| !q.trim().is_empty());
                 rt.spawn(async move {
                     if let Err(e) = store.set_history_archived(id_s, archive).await {
                         warn!(error = %e, "failed to toggle history archive state");
                     }
-                    refresh_history(&store, &hub_w, None, !archive).await;
+                    refresh_history(&store, &state, &hub_w, q_opt, archived_view).await;
+                });
+            });
+        }
+        // Soft delete with 6-second Undo toast window
+        {
+            let store = self.store.clone();
+            let state = Arc::clone(&self.state);
+            let sounds = self.sounds.clone();
+            let hub_weak = self.hub.as_weak();
+            let rt = self.runtime.clone();
+            self.hub.on_history_delete(move |id| {
+                let id_s = id.to_string();
+                let (prev_to_flush, delete_gen) = {
+                    let mut st = state.lock().expect("state");
+                    if st.playing_clip_id.as_deref() == Some(id_s.as_str()) {
+                        sounds.stop_clip();
+                        st.playing_clip_id = None;
+                    }
+                    st.delete_gen = st.delete_gen.wrapping_add(1);
+                    let g = st.delete_gen;
+                    let prev = st.pending_delete.replace((id_s.clone(), g));
+                    (prev.map(|(pid, _)| pid), g)
+                };
+
+                if let Some(hub) = hub_weak.upgrade() {
+                    hub.set_undo_visible(true);
+                    hub.set_undo_message(SharedString::from("Dictation removed"));
+                }
+
+                let (q_opt, archived_view) = hub_weak
+                    .upgrade()
+                    .map(|h| {
+                        let q = h.get_history_query().to_string();
+                        (
+                            if q.trim().is_empty() { None } else { Some(q) },
+                            h.get_history_archived(),
+                        )
+                    })
+                    .unwrap_or((None, false));
+
+                let store_now = store.clone();
+                let state_now = Arc::clone(&state);
+                let hub_now = hub_weak.clone();
+                rt.spawn(async move {
+                    if let Some(prev_id) = prev_to_flush
+                        && let Err(e) = store_now.delete_history(prev_id).await
+                    {
+                        warn!(error = %e, "failed to flush previous pending history delete");
+                    }
+                    refresh_history(&store_now, &state_now, &hub_now, q_opt, archived_view).await;
+                });
+
+                let store_later = store.clone();
+                let state_later = Arc::clone(&state);
+                let hub_later = hub_weak.clone();
+                let rt_later = rt.clone();
+                Timer::single_shot(Duration::from_secs(UNDO_DELETE_WINDOW_SECS), move || {
+                    let commit_id = {
+                        let mut st = state_later.lock().expect("state");
+                        match st.pending_delete.as_ref() {
+                            Some((pid, g)) if *g == delete_gen && pid == &id_s => {
+                                st.pending_delete.take().map(|(p, _)| p)
+                            }
+                            _ => None,
+                        }
+                    };
+                    if let Some(cid) = commit_id {
+                        if let Some(hub) = hub_later.upgrade() {
+                            hub.set_undo_visible(false);
+                        }
+                        let st_c = store_later.clone();
+                        let state_c = Arc::clone(&state_later);
+                        let hb_c = hub_later.clone();
+                        rt_later.spawn(async move {
+                            if let Err(e) = st_c.delete_history(cid).await {
+                                warn!(error = %e, "failed to delete history record");
+                            }
+                            refresh_home(&st_c, &state_c, &hb_c).await;
+                        });
+                    }
                 });
             });
         }
         {
             let store = self.store.clone();
+            let state = Arc::clone(&self.state);
             let hub_weak = self.hub.as_weak();
             let rt = self.runtime.clone();
-            self.hub.on_history_delete(move |id| {
-                let store = store.clone();
-                let hub_w = hub_weak.clone();
-                let id_s = id.to_string();
-                rt.spawn(async move {
-                    if let Err(e) = store.delete_history(id_s).await {
-                        warn!(error = %e, "failed to delete history record");
+            self.hub.on_undo_delete(move || {
+                let restored = state.lock().expect("state").pending_delete.take().is_some();
+                if let Some(hub) = hub_weak.upgrade() {
+                    hub.set_undo_visible(false);
+                    if restored {
+                        hub.set_history_status(SharedString::from("Dictation restored."));
                     }
-                    refresh_history(&store, &hub_w, None, false).await;
-                    refresh_home(&store, &hub_w).await;
-                });
+                }
+                if restored {
+                    let (q_opt, archived_view) = hub_weak
+                        .upgrade()
+                        .map(|h| {
+                            let q = h.get_history_query().to_string();
+                            (
+                                if q.trim().is_empty() { None } else { Some(q) },
+                                h.get_history_archived(),
+                            )
+                        })
+                        .unwrap_or((None, false));
+                    let store = store.clone();
+                    let state = Arc::clone(&state);
+                    let hub_w = hub_weak.clone();
+                    rt.spawn(async move {
+                        refresh_history(&store, &state, &hub_w, q_opt, archived_view).await;
+                    });
+                }
+            });
+        }
+        {
+            let store = self.store.clone();
+            let state = Arc::clone(&self.state);
+            let hub_weak = self.hub.as_weak();
+            let rt = self.runtime.clone();
+            self.hub.on_dismiss_undo(move || {
+                let commit_id = state
+                    .lock()
+                    .expect("state")
+                    .pending_delete
+                    .take()
+                    .map(|(id, _)| id);
+                if let Some(hub) = hub_weak.upgrade() {
+                    hub.set_undo_visible(false);
+                }
+                if let Some(cid) = commit_id {
+                    let store = store.clone();
+                    let state = Arc::clone(&state);
+                    let hub_w = hub_weak.clone();
+                    rt.spawn(async move {
+                        if let Err(e) = store.delete_history(cid).await {
+                            warn!(error = %e, "failed to commit dismissed history delete");
+                        }
+                        refresh_home(&store, &state, &hub_w).await;
+                    });
+                }
             });
         }
 
@@ -1007,6 +1195,52 @@ impl UiApp {
         }
         {
             let state = Arc::clone(&self.state);
+            let paths = self.paths.clone();
+            let engine = self.engine.clone();
+            let hub_weak = self.hub.as_weak();
+            let overlay_weak = self.overlay.as_weak();
+            let rt = self.runtime.clone();
+            self.hub.on_select_shortcut_preset(move |idx| {
+                let Some(binding) = preset_to_binding(idx) else {
+                    return;
+                };
+                let cfg = {
+                    let mut st = state.lock().expect("state");
+                    st.config.hotkeys.push_to_talk = binding.to_string();
+                    if let Some(hub) = hub_weak.upgrade() {
+                        hub.set_hk_ptt(SharedString::from(binding));
+                        apply_hotkey_keycaps(
+                            &hub,
+                            overlay_weak.upgrade().as_ref(),
+                            &st.config.hotkeys,
+                        );
+                    }
+                    st.config.clone()
+                };
+                let path = paths.config_file.clone();
+                let engine = engine.clone();
+                let hub_w = hub_weak.clone();
+                let label = format_shortcut_display(binding);
+                rt.spawn(async move {
+                    let msg = match cfg.save(&path) {
+                        Ok(()) => {
+                            let _ = engine
+                                .send(EngineCommand::ReloadConfig(Box::new(cfg)))
+                                .await;
+                            format!("Push-to-talk set to {label}.")
+                        }
+                        Err(e) => format!("Failed to save shortcut: {e}"),
+                    };
+                    let _ = slint::invoke_from_event_loop(move || {
+                        if let Some(hub) = hub_w.upgrade() {
+                            hub.set_settings_feedback(SharedString::from(msg));
+                        }
+                    });
+                });
+            });
+        }
+        {
+            let state = Arc::clone(&self.state);
             let sounds = self.sounds.clone();
             self.hub.on_toggle_sound_cues(move |enabled| {
                 sounds.set_enabled(enabled);
@@ -1056,6 +1290,24 @@ impl UiApp {
                     None => "OS keychain unavailable in this mode.".into(),
                 };
                 if let Some(hub) = hub_weak.upgrade() {
+                    refresh_keychain_flags(platform.as_deref(), &hub);
+                    hub.set_settings_feedback(SharedString::from(msg));
+                }
+            });
+        }
+        {
+            let platform = self.platform.clone();
+            let hub_weak = self.hub.as_weak();
+            self.hub.on_remove_secret(move |key| {
+                let msg = match platform.as_ref() {
+                    Some(plat) => match plat.keychain().delete_secret(key.as_str()) {
+                        Ok(()) => format!("Removed '{key}' from OS keychain."),
+                        Err(e) => format!("Keychain error: {e}"),
+                    },
+                    None => "OS keychain unavailable in this mode.".into(),
+                };
+                if let Some(hub) = hub_weak.upgrade() {
+                    refresh_keychain_flags(platform.as_deref(), &hub);
                     hub.set_settings_feedback(SharedString::from(msg));
                 }
             });
@@ -1175,6 +1427,16 @@ impl UiApp {
                 let cfg = {
                     let mut st = state.lock().expect("state");
                     if let Some(hub) = hub_weak.upgrade() {
+                        let raw_name = hub.get_user_name().to_string();
+                        let trimmed = raw_name.trim();
+                        st.config.user_name = if trimmed.is_empty() {
+                            None
+                        } else {
+                            Some(trimmed.to_string())
+                        };
+                        hub.set_greeting(SharedString::from(current_personalized_greeting(
+                            st.config.user_name.as_deref(),
+                        )));
                         st.config.hotkeys.push_to_talk = hub.get_hk_ptt().to_string();
                         st.config.hotkeys.hands_free = hub.get_hk_hands_free().to_string();
                         st.config.hotkeys.polish = hub.get_hk_polish().to_string();
@@ -1184,13 +1446,11 @@ impl UiApp {
                         st.config.launch_at_login = hub.get_launch_at_login();
                         st.config.retention =
                             index_to_retention(hub.get_selected_retention_index());
-                        let keycaps = parse_shortcut_keycaps(&st.config.hotkeys.push_to_talk);
-                        let label = format_shortcut_display(&st.config.hotkeys.push_to_talk);
-                        hub.set_shortcut_keycaps(strings_model(&keycaps));
-                        hub.set_shortcut_label(SharedString::from(&label));
-                        if let Some(ov) = overlay_weak.upgrade() {
-                            ov.set_shortcut_label(SharedString::from(&label));
-                        }
+                        apply_hotkey_keycaps(
+                            &hub,
+                            overlay_weak.upgrade().as_ref(),
+                            &st.config.hotkeys,
+                        );
                     }
                     st.config.clone()
                 };
@@ -1218,23 +1478,36 @@ impl UiApp {
 
         // Onboarding callbacks
         {
-            let platform = self.platform.clone();
             let hub_weak = self.hub.as_weak();
-            self.hub.on_check_permissions(move || {
-                if let (Some(plat), Some(hub)) = (&platform, hub_weak.upgrade())
-                    && let Ok(perms) = plat.permissions()
+            self.hub.on_copy_sample_prompt(move || {
+                let ok = arboard::Clipboard::new()
+                    .and_then(|mut cb| cb.set_text(SAMPLE_DICTATION_PROMPT))
+                    .is_ok();
+                if let Some(hub) = hub_weak.upgrade()
+                    && ok
                 {
-                    hub.set_perm_mic(SharedString::from(permission_label(perms.microphone)));
-                    hub.set_perm_accessibility(SharedString::from(permission_label(
-                        perms.accessibility,
-                    )));
-                    hub.set_perm_screen_audio(SharedString::from(permission_label(
-                        perms.screen_audio_capture,
-                    )));
-                    hub.set_step1_done(
-                        perms.microphone == agam_platform::PermissionStatus::Granted,
-                    );
+                    hub.set_step4_done(true);
                 }
+            });
+        }
+        {
+            let state = Arc::clone(&self.state);
+            let paths = self.paths.clone();
+            let store = self.store.clone();
+            let hub_weak = self.hub.as_weak();
+            let rt = self.runtime.clone();
+            self.hub.on_onboarding_skip(move || {
+                persist_onboarding_completed(&state, &paths, &store, &hub_weak, &rt);
+            });
+        }
+        {
+            let state = Arc::clone(&self.state);
+            let paths = self.paths.clone();
+            let store = self.store.clone();
+            let hub_weak = self.hub.as_weak();
+            let rt = self.runtime.clone();
+            self.hub.on_onboarding_complete(move || {
+                persist_onboarding_completed(&state, &paths, &store, &hub_weak, &rt);
             });
         }
         // Real non-blocking microphone probe (up to 5 s on a dedicated worker thread)
@@ -1354,10 +1627,28 @@ impl UiApp {
         }
         if self.ui_config.open_hub_on_start {
             let store = self.store.clone();
+            let state = Arc::clone(&self.state);
             let hub_w = self.hub.as_weak();
             self.runtime.spawn(async move {
-                refresh_home(&store, &hub_w).await;
-                refresh_history(&store, &hub_w, None, false).await;
+                refresh_home(&store, &state, &hub_w).await;
+                let total_history = refresh_history(&store, &state, &hub_w, None, false).await;
+                let should_onboard = {
+                    let mut st = state.lock().expect("state");
+                    if !st.onboarding_checked {
+                        st.onboarding_checked = true;
+                        total_history == 0 && !st.config.onboarding_completed
+                    } else {
+                        false
+                    }
+                };
+                if should_onboard {
+                    let hb = hub_w.clone();
+                    let _ = slint::invoke_from_event_loop(move || {
+                        if let Some(hub) = hb.upgrade() {
+                            hub.set_current_tab(6);
+                        }
+                    });
+                }
             });
         }
 
@@ -1378,15 +1669,19 @@ impl UiApp {
                             let dark = state_l.lock().expect("state").dark_mode;
                             let hb = hub_l.clone();
                             let st_clone = store_l.clone();
+                            let st_r_outer = Arc::clone(&state_l);
                             let rt_ref = rt_l.clone();
                             let _ = slint::invoke_from_event_loop(move || {
                                 if let Some(hub) = hb.upgrade() {
                                     let _ = hub.show();
                                     let _ = overlay_pos::restore_and_focus_hub("Agam", dark);
                                     let hb_r = hb.clone();
+                                    let st_r = Arc::clone(&st_r_outer);
                                     rt_ref.spawn(async move {
-                                        refresh_home(&st_clone, &hb_r).await;
-                                        refresh_history(&st_clone, &hb_r, None, false).await;
+                                        refresh_home(&st_clone, &st_r, &hb_r).await;
+                                        let _ =
+                                            refresh_history(&st_clone, &st_r, &hb_r, None, false)
+                                                .await;
                                     });
                                 }
                             });
@@ -1519,9 +1814,10 @@ impl UiApp {
                             let _ = overlay_pos::style_hub_window_themed("Agam", dark);
                             let hb = hub_ev.clone();
                             let st_clone = store_ev.clone();
+                            let st_r = Arc::clone(&state_ev);
                             rt_ev.spawn(async move {
-                                refresh_home(&st_clone, &hb).await;
-                                refresh_history(&st_clone, &hb, None, false).await;
+                                refresh_home(&st_clone, &st_r, &hb).await;
+                                let _ = refresh_history(&st_clone, &st_r, &hb, None, false).await;
                             });
                         }
                     }
@@ -1787,10 +2083,11 @@ fn handle_engine_event(
         AgamEvent::Final { final_text, .. } => {
             let ov_w = overlay_w.clone();
             let store = store.clone();
+            let state = Arc::clone(state);
             let hb_w = hub_w.clone();
             rt.spawn(async move {
-                refresh_home(&store, &hb_w).await;
-                refresh_history(&store, &hb_w, None, false).await;
+                refresh_home(&store, &state, &hb_w).await;
+                let _ = refresh_history(&store, &state, &hb_w, None, false).await;
             });
             let _ = slint::invoke_from_event_loop(move || {
                 if let Some(ov) = ov_w.upgrade() {
@@ -1831,7 +2128,7 @@ fn handle_engine_event(
             });
         }
         AgamEvent::BackendSwitched { kind, id } => {
-            let summary = {
+            {
                 let mut st = state.lock().expect("state");
                 match kind {
                     BackendKind::Asr => {
@@ -1844,8 +2141,7 @@ fn handle_engine_event(
                     }
                     BackendKind::Vad => {}
                 }
-                st.engine_summary()
-            };
+            }
             let hb_w = hub_w.clone();
             let _ = slint::invoke_from_event_loop(move || {
                 trigger_main_thread_sync();
@@ -1855,7 +2151,6 @@ fn handle_engine_event(
                         BackendKind::Llm => hub.set_active_llm(SharedString::from(&id)),
                         BackendKind::Vad => {}
                     }
-                    hub.set_engine_summary(SharedString::from(summary));
                 }
             });
         }
@@ -1898,7 +2193,7 @@ fn handle_engine_event(
     }
 }
 
-async fn refresh_home(store: &Store, hub_w: &Weak<HubWindow>) {
+async fn refresh_home(store: &Store, state: &Arc<Mutex<UiState>>, hub_w: &Weak<HubWindow>) {
     let today = day_string_from_ms(now_ms());
     let from_30 = day_string_from_ms(now_ms() - 30 * 24 * 60 * 60 * 1000);
     let today_words = store
@@ -1908,13 +2203,25 @@ async fn refresh_home(store: &Store, hub_w: &Weak<HubWindow>) {
         .and_then(|v| v.first().map(|d| d.words))
         .unwrap_or(0);
     let totals = store.stats_totals(from_30, today).await.ok();
-    let greeting = current_greeting();
+    let streak_days = store.stats_streak_days().await.unwrap_or(0);
+    let notes_count = store.count_notes().await.unwrap_or(0);
+    let greeting = {
+        let st = state.lock().expect("state");
+        current_personalized_greeting(st.config.user_name.as_deref())
+    };
+    let streak_label = if streak_days == 1 {
+        "1 day".to_string()
+    } else {
+        format!("{streak_days} days")
+    };
 
     let hb_w = hub_w.clone();
     let _ = slint::invoke_from_event_loop(move || {
         if let Some(hub) = hb_w.upgrade() {
             hub.set_greeting(SharedString::from(greeting));
             hub.set_words_today(SharedString::from(format_count(today_words)));
+            hub.set_streak_label(SharedString::from(streak_label));
+            hub.set_notes_count(SharedString::from(format_count(notes_count as i64)));
             if let Some(t) = totals {
                 let wpm = if t.avg_wpm.is_finite() && t.avg_wpm > 0.0 {
                     format!("{:.0}", t.avg_wpm.round())
@@ -1930,10 +2237,11 @@ async fn refresh_home(store: &Store, hub_w: &Weak<HubWindow>) {
 
 async fn refresh_history(
     store: &Store,
+    state: &Arc<Mutex<UiState>>,
     hub_w: &Weak<HubWindow>,
     query: Option<String>,
     archived: bool,
-) {
+) -> usize {
     let page = store
         .list_history(HistoryFilter {
             query,
@@ -1943,13 +2251,29 @@ async fn refresh_history(
         })
         .await;
     if let Ok(page) = page {
-        let items: Vec<HistoryItem> = page.items.into_iter().map(to_history_item).collect();
+        let (pending_id, playing_id) = {
+            let st = state.lock().expect("state");
+            (
+                st.pending_delete.as_ref().map(|(id, _)| id.clone()),
+                st.playing_clip_id.clone(),
+            )
+        };
+        let items: Vec<HistoryItem> = page
+            .items
+            .into_iter()
+            .filter(|r| pending_id.as_deref() != Some(r.id.as_str()))
+            .map(|r| to_history_item(r, playing_id.as_deref()))
+            .collect();
+        let count = items.len();
         let hb_w = hub_w.clone();
         let _ = slint::invoke_from_event_loop(move || {
             if let Some(hub) = hb_w.upgrade() {
                 hub.set_history_items(ModelRc::new(VecModel::from(items)));
             }
         });
+        count
+    } else {
+        0
     }
 }
 
@@ -2175,9 +2499,9 @@ async fn refresh_models(
     });
 }
 
-fn to_history_item(r: HistoryRecord) -> HistoryItem {
+fn to_history_item(r: HistoryRecord, playing_id: Option<&str>) -> HistoryItem {
+    let playing = playing_id == Some(r.id.as_str());
     let display = r.edited_text.unwrap_or(r.final_text);
-    let engine_tag = format_engine_tag(&r.asr_engine, Some(r.lat_total_ms));
     HistoryItem {
         id: SharedString::from(r.id),
         text: SharedString::from(display),
@@ -2187,12 +2511,87 @@ fn to_history_item(r: HistoryRecord) -> HistoryItem {
         short_time: SharedString::from(format_short_time_ms(r.created_at)),
         asr_engine: SharedString::from(r.asr_engine),
         llm_engine: SharedString::from(r.llm_engine),
-        engine_tag: SharedString::from(engine_tag),
+        engine_tag: SharedString::from(""),
         latency_label: SharedString::from(format!("{} ms", r.lat_total_ms)),
         words: r.words as i32,
         archived: r.archived,
         has_audio: r.audio_opus.is_some(),
+        playing,
     }
+}
+
+fn set_playing_clip_on_model(hub: &HubWindow, playing_id: Option<&str>) {
+    use slint::Model;
+    let model = hub.get_history_items();
+    let count = model.row_count();
+    let mut updated = Vec::with_capacity(count);
+    for i in 0..count {
+        if let Some(mut item) = model.row_data(i) {
+            item.playing = playing_id == Some(item.id.as_str());
+            updated.push(item);
+        }
+    }
+    hub.set_history_items(ModelRc::new(VecModel::from(updated)));
+}
+
+fn apply_hotkey_keycaps(
+    hub: &HubWindow,
+    overlay: Option<&OverlayWindow>,
+    hotkeys: &agam_core::HotkeyConfig,
+) {
+    let ptt_caps = parse_shortcut_keycaps(&hotkeys.push_to_talk);
+    let label = format_shortcut_display(&hotkeys.push_to_talk);
+    hub.set_shortcut_keycaps(strings_model(&ptt_caps));
+    hub.set_shortcut_label(SharedString::from(&label));
+    hub.set_shortcut_preset_index(binding_to_preset_index(&hotkeys.push_to_talk));
+    hub.set_hk_ptt_keycaps(strings_model(&ptt_caps));
+    hub.set_hk_hands_free_keycaps(strings_model(&parse_shortcut_keycaps(&hotkeys.hands_free)));
+    hub.set_hk_polish_keycaps(strings_model(&parse_shortcut_keycaps(&hotkeys.polish)));
+    hub.set_hk_scratchpad_keycaps(strings_model(&parse_shortcut_keycaps(&hotkeys.scratchpad)));
+    hub.set_hk_cancel_keycaps(strings_model(&parse_shortcut_keycaps(&hotkeys.cancel)));
+    if let Some(ov) = overlay {
+        ov.set_shortcut_label(SharedString::from(&label));
+    }
+}
+
+/// Check only boolean presence of API keys in OS keychain — never read or expose secret values.
+fn refresh_keychain_flags(platform: Option<&dyn Platform>, hub: &HubWindow) {
+    let has_key = |name: &str| -> bool {
+        platform
+            .and_then(|p| p.keychain().get_secret(name).ok().flatten())
+            .is_some()
+    };
+    hub.set_key_openai_saved(has_key("openai_compat_api_key"));
+    hub.set_key_gemini_saved(has_key("gemini_api_key"));
+    hub.set_key_cloud_asr_saved(has_key("cloud_asr_api_key"));
+}
+
+fn persist_onboarding_completed(
+    state: &Arc<Mutex<UiState>>,
+    paths: &AppPaths,
+    store: &Store,
+    hub_w: &Weak<HubWindow>,
+    rt: &tokio::runtime::Handle,
+) {
+    let cfg = {
+        let mut st = state.lock().expect("state");
+        st.config.onboarding_completed = true;
+        st.config.clone()
+    };
+    if let Some(hub) = hub_w.upgrade() {
+        hub.set_current_tab(0);
+    }
+    let path = paths.config_file.clone();
+    let store = store.clone();
+    let state = Arc::clone(state);
+    let hb = hub_w.clone();
+    rt.spawn(async move {
+        if let Err(e) = cfg.save(&path) {
+            warn!(error = %e, "failed to persist onboarding_completed flag");
+        }
+        refresh_home(&store, &state, &hb).await;
+        let _ = refresh_history(&store, &state, &hb, None, false).await;
+    });
 }
 
 fn set_dict_feedback(hub_w: &Weak<HubWindow>, msg: &str) {
@@ -2231,12 +2630,11 @@ async fn refresh_engine_readiness(
     let Ok(status) = engine.status().await else {
         return;
     };
-    let summary = {
+    {
         let mut st = state.lock().expect("state");
         st.active_asr = status.active_asr.clone();
         st.active_llm = status.active_llm.clone();
-        st.engine_summary()
-    };
+    }
     let ready = status.asr_available;
     let asr = status.active_asr;
     let llm = status.active_llm;
@@ -2251,8 +2649,8 @@ async fn refresh_engine_readiness(
         if let Some(hub) = hb_w.upgrade() {
             hub.set_active_asr(SharedString::from(asr));
             hub.set_active_llm(SharedString::from(llm));
-            hub.set_engine_summary(SharedString::from(summary));
             hub.set_asr_ready(ready);
+            hub.set_step1_done(ready);
             hub.set_asr_setup_message(SharedString::from(msg));
         }
     });

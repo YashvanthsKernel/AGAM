@@ -62,7 +62,7 @@ export component DictionaryView inherits Rectangle {
                     text: "→";
                     font-family: Theme.font-mono;
                     font-size: 13px;
-                    color: Theme.ink-muted;
+                    color: Theme.ink-secondary;
                     vertical-alignment: center;
                 }
 
@@ -86,7 +86,7 @@ export component DictionaryView inherits Rectangle {
 
         if root.feedback != "" : Text {
             text: root.feedback;
-            font-family: Theme.font-sans;
+            font-family: Theme.font-body;
             font-size: Theme.text-xs;
             color: Theme.success;
         }
@@ -104,7 +104,7 @@ export component DictionaryView inherits Rectangle {
 
                 Text {
                     text: "SUGGESTED FROM YOUR EDITS";
-                    font-family: Theme.font-sans;
+                    font-family: Theme.font-body;
                     font-size: Theme.text-xs;
                     font-weight: 600;
                     letter-spacing: 0.6px;
@@ -134,7 +134,7 @@ export component DictionaryView inherits Rectangle {
                         }
                         Text {
                             text: sug.replacement;
-                            font-family: Theme.font-sans;
+                            font-family: Theme.font-body;
                             font-size: Theme.text-base;
                             font-weight: 600;
                             color: Theme.ink-primary;
@@ -173,29 +173,29 @@ export component DictionaryView inherits Rectangle {
 
                 Text {
                     text: root.snippets-mode ? "TRIGGER" : "PHRASE";
-                    font-family: Theme.font-sans;
+                    font-family: Theme.font-body;
                     font-size: Theme.text-xs;
                     font-weight: 600;
                     letter-spacing: 0.6px;
-                    color: Theme.ink-muted;
+                    color: Theme.ink-secondary;
                     horizontal-stretch: 1;
                 }
                 Text {
                     text: root.snippets-mode ? "EXPANSION" : "REPLACEMENT";
-                    font-family: Theme.font-sans;
+                    font-family: Theme.font-body;
                     font-size: Theme.text-xs;
                     font-weight: 600;
                     letter-spacing: 0.6px;
-                    color: Theme.ink-muted;
+                    color: Theme.ink-secondary;
                     horizontal-stretch: 1.5;
                 }
                 Text {
                     text: "USED";
-                    font-family: Theme.font-sans;
+                    font-family: Theme.font-body;
                     font-size: Theme.text-xs;
                     font-weight: 600;
                     letter-spacing: 0.6px;
-                    color: Theme.ink-muted;
+                    color: Theme.ink-secondary;
                     width: 64px;
                     horizontal-alignment: right;
                 }
@@ -241,7 +241,7 @@ export component DictionaryView inherits Rectangle {
                         Text {
                             horizontal-stretch: 1.5;
                             text: entry.replacement;
-                            font-family: Theme.font-sans;
+                            font-family: Theme.font-body;
                             font-size: Theme.text-base;
                             color: Theme.ink-primary;
                             vertical-alignment: center;
@@ -255,7 +255,7 @@ export component DictionaryView inherits Rectangle {
                                 alignment: center;
                                 TagChip {
                                     label: entry.freq-used + "×";
-                                    fg: entry.freq-used > 0 ? Theme.success : Theme.ink-muted;
+                                    fg: entry.freq-used > 0 ? Theme.success : Theme.ink-secondary;
                                     bg: entry.freq-used > 0 ? Theme.success-soft : Theme.bg-subtle;
                                 }
                             }

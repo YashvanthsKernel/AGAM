@@ -22,9 +22,14 @@ pub fn ms_to_dt(ms: i64) -> DateTime<Utc> {
         .unwrap_or(DateTime::<Utc>::UNIX_EPOCH)
 }
 
-/// Format a Unix epoch millisecond timestamp as a UTC calendar day (`YYYY-MM-DD`).
+/// Format a Unix epoch millisecond timestamp as a local calendar day (`YYYY-MM-DD`).
+///
+/// Matches `stats_streak_days` and `stats_totals` so local midnight transitions stay consistent.
 pub fn day_string_from_ms(ms: i64) -> String {
-    ms_to_dt(ms).format("%Y-%m-%d").to_string()
+    ms_to_dt(ms)
+        .with_timezone(&chrono::Local)
+        .format("%Y-%m-%d")
+        .to_string()
 }
 
 /// Count whitespace-delimited words in text.

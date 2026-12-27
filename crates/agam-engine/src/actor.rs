@@ -1344,7 +1344,8 @@ impl AgamEngine {
         };
 
         // 5. Persist history (+ optional encoded audio honoring retention policy)
-        if self.config.retention.should_persist() {
+        // Never persist empty/whitespace-only dictations into history.
+        if self.config.retention.should_persist() && !final_text.trim().is_empty() {
             let audio_bytes = if !samples.is_empty() {
                 agam_audio::encode_wav(&samples, sample_rate)
                     .ok()
@@ -1468,7 +1469,7 @@ impl AgamEngine {
         let lat_total_ms = total_started.elapsed().as_millis() as u64;
         let id = Uuid::now_v7().to_string();
 
-        if self.config.retention.should_persist() {
+        if self.config.retention.should_persist() && !final_text.trim().is_empty() {
             let audio_bytes = if !samples.is_empty() {
                 agam_audio::encode_wav(&samples, sample_rate)
                     .ok()
@@ -1716,7 +1717,7 @@ impl AgamEngine {
         let lat_total_ms = total_started.elapsed().as_millis() as u64;
         let id = Uuid::now_v7().to_string();
 
-        if self.config.retention.should_persist() {
+        if self.config.retention.should_persist() && !final_text.trim().is_empty() {
             let audio_bytes = if !samples.is_empty() {
                 agam_audio::encode_wav(&samples, sample_rate)
                     .ok()

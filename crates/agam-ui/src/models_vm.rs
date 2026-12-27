@@ -22,6 +22,36 @@ pub const DEFAULT_ASR_BACKENDS: &[&str] = &[
 /// Default selectable LLM refiner backend IDs surfaced in Settings and the system tray submenu.
 pub const DEFAULT_LLM_BACKENDS: &[&str] = &["rules", "off", "ollama", "openai_compat", "gemini"];
 
+/// One-click push-to-talk presets surfaced in Settings and Onboarding.
+/// Order matches [`preset_to_binding`] and [`binding_to_preset_index`].
+pub const SHORTCUT_PRESETS: &[&str] = &["Ctrl + Win", "Hold Caps Lock", "Hold Alt", "Custom"];
+
+/// Map a preset selector index to its canonical hotkey binding string.
+/// Returns `None` for the `Custom` option (`3` or out of range).
+pub fn preset_to_binding(idx: i32) -> Option<&'static str> {
+    match idx {
+        0 => Some("Ctrl+Super"),
+        1 => Some("CapsLock"),
+        2 => Some("Alt"),
+        _ => None,
+    }
+}
+
+/// Map a hotkey binding string back to its preset index (`3` = `Custom`).
+pub fn binding_to_preset_index(binding: &str) -> i32 {
+    let norm: String = binding
+        .chars()
+        .filter(|c| !c.is_whitespace())
+        .map(|c| c.to_ascii_lowercase())
+        .collect();
+    match norm.as_str() {
+        "ctrl+super" | "ctrl+win" | "control+super" | "control+win" => 0,
+        "capslock" => 1,
+        "alt" | "altright" | "rightalt" => 2,
+        _ => 3,
+    }
+}
+
 /// Format a byte count into a compact human-readable label (e.g. `464.0 MB`).
 pub fn format_bytes(bytes: u64) -> String {
     const KB: f64 = 1024.0;
@@ -112,6 +142,20 @@ pub fn current_greeting() -> &'static str {
     greeting_for_hour(Local::now().hour())
 }
 
+/// Return a personalized greeting such as `"Good evening, Yash."` or `"Good evening."`.
+pub fn personalized_greeting(hour_24: u32, user_name: Option<&str>) -> String {
+    let base = greeting_for_hour(hour_24);
+    match user_name.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(name) => format!("{base}, {name}."),
+        None => format!("{base}."),
+    }
+}
+
+/// Return the current local personalized greeting.
+pub fn current_personalized_greeting(user_name: Option<&str>) -> String {
+    personalized_greeting(Local::now().hour(), user_name)
+}
+
 /// Format a Unix epoch millisecond timestamp as local `HH:MM` for tabular history rows.
 pub fn format_short_time_ms(ts_ms: i64) -> String {
     let dt = DateTime::<Utc>::from_timestamp_millis(ts_ms).unwrap_or(DateTime::<Utc>::UNIX_EPOCH);
@@ -142,6 +186,8 @@ pub fn parse_shortcut_keycaps(binding: &str) -> Vec<String> {
             "shift" => "Shift".to_string(),
             "escape" | "esc" => "Esc".to_string(),
             "space" => "Space".to_string(),
+            "capslock" => "Caps Lock".to_string(),
+            "altright" | "rightalt" => "Right Alt".to_string(),
             _ => part.to_string(),
         })
         .collect()
@@ -417,5 +463,37 @@ mod tests {
         );
         assert_eq!(format_engine_tag("custom-asr", Some(-1)), "custom-asr");
         assert_eq!(format_engine_tag("custom-asr", Some(0)), "custom-asr · 0ms");
+    }
+
+    #[test]
+    fn personalized_greeting_trims_and_omits_blank_name() {
+        assert_eq!(
+            personalized_greeting(9, Some("Yash")),
+            "Good morning, Yash."
+        );
+        assert_eq!(
+            personalized_greeting(14, Some("  Maya  ")),
+            "Good afternoon, Maya."
+        );
+        assert_eq!(personalized_greeting(20, Some("   ")), "Good evening.");
+        assert_eq!(personalized_greeting(20, None), "Good evening.");
+    }
+
+    #[test]
+    fn shortcut_presets_roundtrip_cleanly() {
+        assert_eq!(SHORTCUT_PRESETS.len(), 4);
+        assert_eq!(preset_to_binding(0), Some("Ctrl+Super"));
+        assert_eq!(preset_to_binding(1), Some("CapsLock"));
+        assert_eq!(preset_to_binding(2), Some("Alt"));
+        assert_eq!(preset_to_binding(3), None);
+
+        assert_eq!(binding_to_preset_index("Ctrl+Super"), 0);
+        assert_eq!(binding_to_preset_index("ctrl + win"), 0);
+        assert_eq!(binding_to_preset_index("CapsLock"), 1);
+        assert_eq!(binding_to_preset_index("Alt"), 2);
+        assert_eq!(binding_to_preset_index("AltRight"), 2);
+        assert_eq!(binding_to_preset_index("Ctrl+Shift+Space"), 3);
+        assert_eq!(parse_shortcut_keycaps("CapsLock"), vec!["Caps Lock"]);
+        assert_eq!(parse_shortcut_keycaps("AltRight"), vec!["Right Alt"]);
     }
 }

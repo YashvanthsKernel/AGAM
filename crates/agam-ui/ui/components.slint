@@ -46,7 +46,7 @@ export component NavRailItem inherits Rectangle {
     in property <bool> active: false;
     callback clicked();
 
-    height: 34px;
+    height: 38px;
     border-radius: Theme.radius-sm;
     background: root.active ? Theme.bg-nav-active
         : (touch.has-hover ? Theme.bg-hover : transparent);
@@ -54,17 +54,17 @@ export component NavRailItem inherits Rectangle {
     animate background { duration: 110ms; }
 
     HorizontalLayout {
-        padding-left: 10px;
-        padding-right: 10px;
-        spacing: 9px;
+        padding-left: 11px;
+        padding-right: 11px;
+        spacing: 10px;
         alignment: start;
 
         VerticalLayout {
             alignment: center;
             Image {
                 source: root.icon;
-                width: 15px;
-                height: 15px;
+                width: 17px;
+                height: 17px;
                 colorize: root.active ? Theme.ink-primary : Theme.ink-secondary;
             }
         }
@@ -72,7 +72,7 @@ export component NavRailItem inherits Rectangle {
         Text {
             text: root.label;
             font-family: Theme.font-body;
-            font-size: Theme.text-base;
+            font-size: 14px;
             font-weight: root.active ? 600 : 500;
             color: root.active ? Theme.ink-primary : Theme.ink-secondary;
             vertical-alignment: center;
@@ -257,8 +257,12 @@ export component VellumSearch inherits Rectangle {
     callback edited(string);
     callback accepted(string);
 
+    public function focus-input() {
+        input.focus();
+    }
+
     height: 30px;
-    min-width: 180px;
+    min-width: 130px;
     border-radius: Theme.radius-sm;
     background: Theme.bg-input;
     border-width: input.has-focus ? 1.5px : 1px;
@@ -626,6 +630,44 @@ export component SegmentedTabs inherits Rectangle {
                 }
             }
         }
+    }
+}
+
+export component RowIconBtn inherits Rectangle {
+    in property <image> icon;
+    in property <bool> danger: false;
+    in property <bool> active: false;
+    in property <bool> enabled: true;
+    callback clicked();
+
+    width: 28px;
+    height: 28px;
+    border-radius: Theme.radius-xs;
+    background: !root.enabled ? transparent
+        : root.active ? Theme.bg-nav-active
+        : touch.has-hover ? (root.danger ? Theme.danger-soft : Theme.bg-hover)
+        : transparent;
+    border-width: root.active ? 1px : 0px;
+    border-color: Theme.border;
+
+    animate background { duration: 100ms; }
+
+    Image {
+        width: 15px;
+        height: 15px;
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        source: root.icon;
+        colorize: !root.enabled ? Theme.ink-secondary.with-alpha(0.4)
+            : (root.danger && touch.has-hover) ? Theme.danger
+            : root.active ? Theme.ink-primary
+            : Theme.ink-secondary;
+    }
+
+    touch := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: root.enabled ? pointer : default;
+        clicked => { root.clicked(); }
     }
 }
 

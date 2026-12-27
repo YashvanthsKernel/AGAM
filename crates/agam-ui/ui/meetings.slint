@@ -46,7 +46,7 @@ export component MeetingsView inherits Rectangle {
                     alignment: space-between;
                     Text {
                         text: "Meetings";
-                        font-family: Theme.font-serif;
+                        font-family: Theme.font-heading;
                         font-size: 22px;
                         font-weight: 600;
                         letter-spacing: -0.3px;
@@ -89,7 +89,7 @@ export component MeetingsView inherits Rectangle {
 
                             Text {
                                 text: m.title;
-                                font-family: Theme.font-sans;
+                                font-family: Theme.font-body;
                                 font-size: Theme.text-base;
                                 font-weight: m.id == root.selected-id ? 600 : 500;
                                 color: Theme.ink-primary;
@@ -99,7 +99,7 @@ export component MeetingsView inherits Rectangle {
                                 text: m.started + " · " + m.duration-label;
                                 font-family: Theme.font-mono;
                                 font-size: 10.5px;
-                                color: Theme.ink-muted;
+                                color: Theme.ink-secondary;
                                 overflow: elide;
                             }
                         }
@@ -148,7 +148,7 @@ export component MeetingsView inherits Rectangle {
 
                     Text {
                         text: root.selected-title;
-                        font-family: Theme.font-serif;
+                        font-family: Theme.font-heading;
                         font-size: 22px;
                         font-weight: 600;
                         letter-spacing: -0.3px;
@@ -167,7 +167,7 @@ export component MeetingsView inherits Rectangle {
 
                 if root.feedback != "" : Text {
                     text: root.feedback;
-                    font-family: Theme.font-sans;
+                    font-family: Theme.font-body;
                     font-size: Theme.text-xs;
                     color: Theme.success;
                 }
@@ -179,11 +179,11 @@ export component MeetingsView inherits Rectangle {
 
                     Text {
                         text: "SUMMARY";
-                        font-family: Theme.font-sans;
+                        font-family: Theme.font-body;
                         font-size: Theme.text-xs;
                         font-weight: 600;
                         letter-spacing: 0.7px;
-                        color: Theme.ink-muted;
+                        color: Theme.ink-secondary;
                     }
 
                     Rectangle {
@@ -198,7 +198,7 @@ export component MeetingsView inherits Rectangle {
                                 padding: 12px;
                                 Text {
                                     text: root.selected-summary;
-                                    font-family: Theme.font-sans;
+                                    font-family: Theme.font-body;
                                     font-size: Theme.text-base;
                                     color: Theme.ink-secondary;
                                     wrap: word-wrap;
@@ -218,11 +218,11 @@ export component MeetingsView inherits Rectangle {
 
                         Text {
                             text: "SPEAKERS";
-                            font-family: Theme.font-sans;
+                            font-family: Theme.font-body;
                             font-size: Theme.text-xs;
                             font-weight: 600;
                             letter-spacing: 0.7px;
-                            color: Theme.ink-muted;
+                            color: Theme.ink-secondary;
                             vertical-alignment: center;
                         }
 
@@ -264,7 +264,7 @@ export component MeetingsView inherits Rectangle {
 
                                 Text {
                                     text: sp.label;
-                                    font-family: Theme.font-sans;
+                                    font-family: Theme.font-body;
                                     font-size: Theme.text-xs;
                                     font-weight: 600;
                                     color: Theme.ink-primary;
@@ -295,7 +295,7 @@ export component MeetingsView inherits Rectangle {
 
                             Text {
                                 text: "Rename speaker:";
-                                font-family: Theme.font-sans;
+                                font-family: Theme.font-body;
                                 font-size: Theme.text-sm;
                                 color: Theme.ink-secondary;
                                 vertical-alignment: center;
@@ -338,11 +338,11 @@ export component MeetingsView inherits Rectangle {
                 // Transcript rows
                 Text {
                     text: "TRANSCRIPT";
-                    font-family: Theme.font-sans;
+                    font-family: Theme.font-body;
                     font-size: Theme.text-xs;
                     font-weight: 600;
                     letter-spacing: 0.7px;
-                    color: Theme.ink-muted;
+                    color: Theme.ink-secondary;
                 }
 
                 if root.segments.length == 0 : EmptyState {
@@ -367,7 +367,7 @@ export component MeetingsView inherits Rectangle {
                                 text: seg.timestamp;
                                 font-family: Theme.font-mono;
                                 font-size: Theme.text-xs;
-                                color: Theme.ink-muted;
+                                color: Theme.ink-secondary;
                                 vertical-alignment: top;
                             }
 
@@ -377,7 +377,7 @@ export component MeetingsView inherits Rectangle {
 
                                 Text {
                                     text: seg.speaker-label;
-                                    font-family: Theme.font-sans;
+                                    font-family: Theme.font-body;
                                     font-size: Theme.text-xs;
                                     font-weight: 600;
                                     color: seg.color-index == 0 ? Theme.speaker-0
@@ -387,7 +387,7 @@ export component MeetingsView inherits Rectangle {
                                 }
                                 Text {
                                     text: seg.text;
-                                    font-family: Theme.font-sans;
+                                    font-family: Theme.font-body;
                                     font-size: Theme.text-md;
                                     color: Theme.ink-primary;
                                     wrap: word-wrap;

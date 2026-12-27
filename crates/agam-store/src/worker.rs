@@ -86,6 +86,10 @@ pub(crate) enum Command {
         to_day: String,
         reply: oneshot::Sender<Result<StatsSummary>>,
     },
+    StatsStreakDays {
+        now_ms: i64,
+        reply: oneshot::Sender<Result<u64>>,
+    },
     UpsertDictionary {
         entry: DictionaryEntry,
         reply: oneshot::Sender<Result<()>>,
@@ -136,6 +140,9 @@ pub(crate) enum Command {
     GetNote {
         id: String,
         reply: oneshot::Sender<Result<Option<NoteRecord>>>,
+    },
+    CountNotes {
+        reply: oneshot::Sender<Result<u64>>,
     },
     InsertPolish {
         record: PolishRecord,
@@ -361,6 +368,9 @@ pub(crate) fn run_worker(
             } => {
                 let _ = reply.send(stats_totals(&conn, &from_day, &to_day));
             }
+            Command::StatsStreakDays { now_ms, reply } => {
+                let _ = reply.send(stats_streak_days_at(&conn, now_ms));
+            }
             Command::UpsertDictionary { entry, reply } => {
                 let _ = reply.send(upsert_dictionary(&conn, &entry));
             }
@@ -456,6 +466,9 @@ pub(crate) fn run_worker(
             }
             Command::GetNote { id, reply } => {
                 let _ = reply.send(get_note(&conn, &id));
+            }
+            Command::CountNotes { reply } => {
+                let _ = reply.send(count_notes(&conn));
             }
             Command::InsertPolish { record, reply } => {
                 let _ = reply.send(insert_polish(&conn, record));
@@ -855,16 +868,16 @@ fn query_stats_range(conn: &Connection, from_day: &str, to_day: &str) -> Result<
     Ok(out)
 }
 
-fn utc_day_start_ms(day: &str) -> Option<i64> {
+fn parse_local_day_start_ms(day: &str) -> Option<i64> {
     let date = chrono::NaiveDate::parse_from_str(day, "%Y-%m-%d").ok()?;
-    Some(date.and_hms_opt(0, 0, 0)?.and_utc().timestamp_millis())
+    local_day_start_ms(date)
 }
 
-fn utc_day_end_exclusive_ms(day: &str) -> Option<i64> {
+fn parse_local_day_end_exclusive_ms(day: &str) -> Option<i64> {
     let date = chrono::NaiveDate::parse_from_str(day, "%Y-%m-%d")
         .ok()?
         .succ_opt()?;
-    Some(date.and_hms_opt(0, 0, 0)?.and_utc().timestamp_millis())
+    local_day_start_ms(date)
 }
 
 fn explain_query_plans(conn: &Connection) -> Result<Vec<(String, String)>> {
@@ -915,11 +928,11 @@ fn stats_totals(conn: &Connection, from_day: &str, to_day: &str) -> Result<Stats
         )
         .map_err(db_err)?;
 
-    // Use integer UTC epoch millisecond bounds so SQLite executes an index range scan
-    // on `idx_history_created_at` instead of a full table scan via `strftime(...)`.
+    // Use integer local-day epoch millisecond bounds so SQLite executes an index range scan
+    // on `idx_history_created_at` and agrees with `day_string_from_ms` and `stats_streak_days`.
     let (hist_words, total_duration_ms): (i64, i64) = match (
-        utc_day_start_ms(from_day),
-        utc_day_end_exclusive_ms(to_day),
+        parse_local_day_start_ms(from_day),
+        parse_local_day_end_exclusive_ms(to_day),
     ) {
         (Some(start_ms), Some(end_ms)) => conn
             .query_row(
@@ -1097,6 +1110,82 @@ fn list_notes(conn: &Connection, include_deleted: bool, limit: u64) -> Result<Ve
         out.push(row.map_err(db_err)?);
     }
     Ok(out)
+}
+
+fn local_day_start_ms(date: chrono::NaiveDate) -> Option<i64> {
+    use chrono::TimeZone;
+    let naive = date.and_hms_opt(0, 0, 0)?;
+    chrono::Local
+        .from_local_datetime(&naive)
+        .earliest()
+        .or_else(|| chrono::Local.from_local_datetime(&naive).latest())
+        .map(|dt| dt.timestamp_millis())
+        .or_else(|| Some(naive.and_utc().timestamp_millis()))
+}
+
+fn has_history_in_range(conn: &Connection, start_ms: i64, end_ms: i64) -> Result<bool> {
+    let exists: i64 = conn
+        .query_row(
+            "SELECT EXISTS(
+                SELECT 1 FROM history
+                WHERE created_at >= ?1 AND created_at < ?2
+                LIMIT 1
+            )",
+            params![start_ms, end_ms],
+            |r| r.get(0),
+        )
+        .map_err(db_err)?;
+    Ok(exists != 0)
+}
+
+fn stats_streak_days_at(conn: &Connection, at_ms: i64) -> Result<u64> {
+    let Some(utc_dt) = chrono::DateTime::<chrono::Utc>::from_timestamp_millis(at_ms) else {
+        return Ok(0);
+    };
+    let today = utc_dt.with_timezone(&chrono::Local).date_naive();
+    let Some(yesterday) = today.pred_opt() else {
+        return Ok(0);
+    };
+
+    let day_has_entry = |day: chrono::NaiveDate| -> Result<bool> {
+        let (Some(next), Some(start_ms)) = (day.succ_opt(), local_day_start_ms(day)) else {
+            return Ok(false);
+        };
+        let Some(end_ms) = local_day_start_ms(next) else {
+            return Ok(false);
+        };
+        has_history_in_range(conn, start_ms, end_ms)
+    };
+
+    let mut cursor = if day_has_entry(today)? {
+        today
+    } else if day_has_entry(yesterday)? {
+        yesterday
+    } else {
+        return Ok(0);
+    };
+
+    let mut streak = 0_u64;
+    for _ in 0..3_650 {
+        if !day_has_entry(cursor)? {
+            break;
+        }
+        streak += 1;
+        match cursor.pred_opt() {
+            Some(prev) => cursor = prev,
+            None => break,
+        }
+    }
+    Ok(streak)
+}
+
+fn count_notes(conn: &Connection) -> Result<u64> {
+    let count: i64 = conn
+        .query_row("SELECT COUNT(*) FROM notes WHERE deleted = 0", [], |r| {
+            r.get(0)
+        })
+        .map_err(db_err)?;
+    Ok(count.max(0) as u64)
 }
 
 fn get_note(conn: &Connection, id: &str) -> Result<Option<NoteRecord>> {

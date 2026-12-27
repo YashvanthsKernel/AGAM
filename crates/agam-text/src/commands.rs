@@ -191,12 +191,30 @@ fn apply_inline_commands_segment(
                 out.push_str("- ");
                 last = skip_leading_hspaces(segment, last);
             }
-            "period" => push_punctuation(&mut out, '.'),
-            "comma" => push_punctuation(&mut out, ','),
-            "question_mark" => push_punctuation(&mut out, '?'),
-            "exclamation_mark" => push_punctuation(&mut out, '!'),
-            "colon" => push_punctuation(&mut out, ':'),
-            "semicolon" => push_punctuation(&mut out, ';'),
+            "period" => {
+                push_punctuation(&mut out, '.');
+                last = skip_redundant_trailing_punct(segment, last, '.');
+            }
+            "comma" => {
+                push_punctuation(&mut out, ',');
+                last = skip_redundant_trailing_punct(segment, last, ',');
+            }
+            "question_mark" => {
+                push_punctuation(&mut out, '?');
+                last = skip_redundant_trailing_punct(segment, last, '?');
+            }
+            "exclamation_mark" => {
+                push_punctuation(&mut out, '!');
+                last = skip_redundant_trailing_punct(segment, last, '!');
+            }
+            "colon" => {
+                push_punctuation(&mut out, ':');
+                last = skip_redundant_trailing_punct(segment, last, ':');
+            }
+            "semicolon" => {
+                push_punctuation(&mut out, ';');
+                last = skip_redundant_trailing_punct(segment, last, ';');
+            }
             "open_quote" => {
                 out.push('"');
                 last = skip_leading_hspaces(segment, last);
@@ -251,6 +269,23 @@ fn push_punctuation(out: &mut String, punct: char) {
     out.push(punct);
 }
 
+/// Skip a single redundant punctuation mark emitted by ASR immediately after a spoken
+/// punctuation command (e.g. `"patch period."` -> `"patch."`, `"wait period..."` -> `"wait..."`),
+/// while leaving attached tokens like `".5"` intact.
+fn skip_redundant_trailing_punct(segment: &str, mut idx: usize, punct: char) -> usize {
+    let rest = &segment[idx..];
+    if let Some(ch) = rest.chars().next()
+        && matches!(ch, '.' | ',' | '?' | '!' | ':' | ';')
+    {
+        let after = &rest[ch.len_utf8()..];
+        let is_attached_token = after.chars().next().is_some_and(|c| c.is_alphanumeric());
+        if (ch == punct || matches!(ch, '.' | ',')) && !is_attached_token {
+            idx += ch.len_utf8();
+        }
+    }
+    idx
+}
+
 fn scratch_last_clause(out: &mut String) {
     // Trim trailing spaces and soft punctuation right before "scratch that".
     while let Some(ch) = out.chars().next_back() {
@@ -288,8 +323,14 @@ mod tests {
         let cases = [
             ("hello world period", "hello world."),
             ("hello world. period", "hello world."),
+            (
+                "ship the single-writer SQ Lite patch period.",
+                "ship the single-writer SQ Lite patch.",
+            ),
+            ("wait period...", "wait..."),
             ("one comma two comma three", "one, two, three"),
             ("really question mark", "really?"),
+            ("really question mark?", "really?"),
             ("awesome exclamation point", "awesome!"),
             ("wow exclamation mark", "wow!"),
             ("note colon remember this", "note: remember this"),

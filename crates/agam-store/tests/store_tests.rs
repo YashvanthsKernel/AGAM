@@ -510,3 +510,123 @@ async fn query_plans_use_indexes_instead_of_full_table_scans() {
         "expected prune_audio_blobs to use idx_history_audio_created, got: {prune_plan}"
     );
 }
+
+fn local_noon_ms(days_ago: i64) -> i64 {
+    use chrono::TimeZone;
+    let date = chrono::Local::now().date_naive() - chrono::Duration::days(days_ago);
+    let naive = date.and_hms_opt(12, 0, 0).expect("valid noon");
+    chrono::Local
+        .from_local_datetime(&naive)
+        .earliest()
+        .expect("local datetime")
+        .timestamp_millis()
+}
+
+fn make_entry_at(id: &str, created_at: i64, text: &str) -> HistoryRecord {
+    let mut rec = HistoryRecord::new(text, text);
+    rec.id = id.to_string();
+    rec.created_at = created_at;
+    rec.app = "Test".to_string();
+    rec.asr_engine = "whisper-base".to_string();
+    rec.llm_engine = "rules".to_string();
+    rec.status = "inserted".to_string();
+    rec
+}
+
+#[tokio::test]
+async fn streak_days_handles_empty_consecutive_yesterday_and_gaps() {
+    let store = Store::open_in_memory().await.expect("open");
+    assert_eq!(store.stats_streak_days().await.expect("empty streak"), 0);
+
+    // Entry 3 days ago only -> streak is 0 (broken).
+    store
+        .insert_history(make_entry_at("d3", local_noon_ms(3), "old note"))
+        .await
+        .expect("insert d3");
+    assert_eq!(store.stats_streak_days().await.expect("stale streak"), 0);
+
+    // Entries yesterday, 2 days ago, and 3 days ago (d3 above) -> streak stays alive at 3!
+    store
+        .insert_history(make_entry_at("d1", local_noon_ms(1), "yesterday"))
+        .await
+        .expect("insert d1");
+    store
+        .insert_history(make_entry_at("d2", local_noon_ms(2), "two days ago"))
+        .await
+        .expect("insert d2");
+    assert_eq!(
+        store.stats_streak_days().await.expect("yesterday streak"),
+        3
+    );
+
+    // Add today -> consecutive days {0, 1, 2, 3} => streak = 4.
+    store
+        .insert_history(make_entry_at("d0", local_noon_ms(0), "today"))
+        .await
+        .expect("insert d0");
+    assert_eq!(store.stats_streak_days().await.expect("4-day streak"), 4);
+
+    // Day 6 far behind a gap (day 4, 5 missing) must not extend the streak.
+    store
+        .insert_history(make_entry_at("d6", local_noon_ms(6), "across gap"))
+        .await
+        .expect("insert d6");
+    assert_eq!(store.stats_streak_days().await.expect("gap-bounded"), 4);
+}
+
+#[tokio::test]
+async fn count_notes_excludes_soft_deleted_records() {
+    let store = Store::open_in_memory().await.expect("open");
+    assert_eq!(store.count_notes().await.expect("empty count"), 0);
+
+    let id1 = store
+        .create_note(NoteRecord {
+            id: String::new(),
+            title: "First".into(),
+            content: "hello".into(),
+            created_at: 0,
+            modified_at: 0,
+            deleted: false,
+        })
+        .await
+        .expect("create note 1");
+    let _id2 = store
+        .create_note(NoteRecord {
+            id: String::new(),
+            title: "Second".into(),
+            content: "world".into(),
+            created_at: 0,
+            modified_at: 0,
+            deleted: false,
+        })
+        .await
+        .expect("create note 2");
+    assert_eq!(store.count_notes().await.expect("count 2"), 2);
+
+    assert!(store.soft_delete_note(&id1).await.expect("soft delete"));
+    assert_eq!(store.count_notes().await.expect("count 1"), 1);
+}
+
+#[tokio::test]
+async fn stats_totals_aligns_with_local_calendar_day() {
+    use chrono::TimeZone;
+    let store = Store::open_in_memory().await.expect("open");
+    // 00:30 local time (would fall on previous UTC day in positive-offset zones like IST).
+    let date = chrono::Local::now().date_naive();
+    let naive = date.and_hms_opt(0, 30, 0).expect("valid 00:30");
+    let ts_ms = chrono::Local
+        .from_local_datetime(&naive)
+        .earliest()
+        .expect("local datetime")
+        .timestamp_millis();
+    let day = day_string_from_ms(ts_ms);
+    let mut rec = make_entry_at("local-midnight", ts_ms, "one two three four");
+    rec.duration_ms = 2_000;
+    store.insert_history(rec).await.expect("insert");
+
+    let totals = store.stats_totals(&day, &day).await.expect("totals");
+    assert_eq!(totals.total_words, 4);
+    assert_eq!(totals.total_dictations, 1);
+    assert!(totals.total_duration_ms >= 2_000);
+    assert_eq!(store.stats_streak_days().await.expect("streak"), 1);
+}

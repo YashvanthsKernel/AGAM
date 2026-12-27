@@ -230,6 +230,10 @@ pub struct Config {
     pub retention: RetentionPolicy,
     pub launch_at_login: bool,
     pub telemetry_enabled: bool,
+    /// Optional user display name used for calm Home greeting (`"Good evening, {name}."`).
+    pub user_name: Option<String>,
+    /// Whether the user has completed or dismissed first-run onboarding.
+    pub onboarding_completed: bool,
 }
 
 impl Config {
@@ -330,6 +334,30 @@ mod tests {
         assert_eq!(cfg.audio.sample_rate, 16_000);
         assert!(cfg.audio.sound_cues);
         assert_eq!(cfg.retention, RetentionPolicy::Days(30));
+        assert_eq!(cfg.user_name, None);
+        assert!(!cfg.onboarding_completed);
+    }
+
+    #[test]
+    fn config_backwards_compat_and_profile_fields() {
+        let legacy_toml = r#"
+launch_at_login = false
+"#;
+        let loaded: Config = toml::from_str(legacy_toml).expect("legacy config parses");
+        assert_eq!(loaded.user_name, None);
+        assert!(!loaded.onboarding_completed);
+
+        let mut cfg = Config {
+            user_name: Some("Asha".to_string()),
+            onboarding_completed: true,
+            ..Default::default()
+        };
+        let encoded = toml::to_string_pretty(&cfg).expect("serialize");
+        let roundtrip: Config = toml::from_str(&encoded).expect("deserialize");
+        assert_eq!(roundtrip.user_name.as_deref(), Some("Asha"));
+        assert!(roundtrip.onboarding_completed);
+        cfg.user_name = None;
+        assert!(cfg.validate().is_ok());
     }
 
     #[test]

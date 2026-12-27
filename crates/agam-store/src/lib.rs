@@ -230,6 +230,17 @@ impl Store {
         .await
     }
 
+    /// Return the active consecutive local-day dictation streak ending today (or yesterday).
+    ///
+    /// Uses indexed range checks on `idx_history_created_at` so cost scales with streak length.
+    pub async fn stats_streak_days(&self) -> Result<u64> {
+        self.call(|reply| Command::StatsStreakDays {
+            now_ms: now_ms(),
+            reply,
+        })
+        .await
+    }
+
     // -----------------------------------------------------------------------
     // Dictionary & snippets
     // -----------------------------------------------------------------------
@@ -327,6 +338,11 @@ impl Store {
     pub async fn get_note(&self, id: impl Into<String>) -> Result<Option<NoteRecord>> {
         let id = id.into();
         self.call(|reply| Command::GetNote { id, reply }).await
+    }
+
+    /// Count active (non-deleted) notes.
+    pub async fn count_notes(&self) -> Result<u64> {
+        self.call(|reply| Command::CountNotes { reply }).await
     }
 
     // -----------------------------------------------------------------------
