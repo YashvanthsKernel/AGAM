@@ -39,9 +39,15 @@ When using built-in rules refinement and local models, Agam makes **zero** outbo
 
 Audio sent to a third-party cloud provider is governed by that provider's privacy policy.
 
-## Retention Controls
+### Model Download Integrity Policy
+- **Default catalog models (`experimental = false`):** All 7 default entries (`silero-vad-v5`, `whisper-tiny-en`, `whisper-tiny`, `whisper-base-en`, `whisper-base`, `whisper-small`, `whisper-turbo`) carry verified upstream SHA-256 digests (`sha256_verified = true`) and are strictly verified before atomic promotion from `.part` to final path.
+- **Experimental models (`experimental = true`):** `sherpa-parakeet`, `sherpa-moonshine-base`, `pyannote-segmentation-3.0`, and `wespeaker-resnet34` are quarantined as experimental (`sha256_verified = false`) because immutable upstream digests are not yet pinned.
+
+## Retention Controls & Local Audio Format
 
 Audio stored with dictation history respects `[retention]` in `config.toml` (`Forever`, `Days(N)` — default `30` days, or `Never`). You can also delete individual history entries, archive rows, or delete the database directly.
+
+> **Storage note:** The SQLite `history.audio_opus` column currently stores **uncompressed 16-bit mono PCM WAV bytes** (not Opus-compressed audio). Compressed Opus storage remains optional behind the `opus` feature flag.
 
 ## Complete Removal (Windows PowerShell)
 

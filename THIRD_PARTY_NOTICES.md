@@ -4,20 +4,26 @@ Agam is dual-licensed under **MIT OR Apache-2.0** (LICENSE-MIT, LICENSE-APACHE).
 This file documents bundled non-Rust assets, optional model attributions, and resolved crates.io dependencies from `Cargo.lock`.
 
 ## Bundled UI Typography (SIL Open Font License 1.1)
-- **Source Serif 4** — Copyright Adobe, SIL OFL-1.1 (crates/agam-ui/ui/fonts/SourceSerif4-*.ttf)
-- **Manrope** — Copyright Mikhail Sharanda, SIL OFL-1.1 (crates/agam-ui/ui/fonts/Manrope-*.ttf)
-- **JetBrains Mono** — Copyright JetBrains s.r.o., SIL OFL-1.1 (crates/agam-ui/ui/fonts/JetBrainsMono-*.ttf)
+Full license text: [OFL.txt](OFL.txt) (also installed alongside binaries).
+- **Inter** — Copyright The Inter Project Authors, SIL OFL-1.1 (`crates/agam-ui/ui/fonts/Inter-{Regular,Medium,SemiBold}.ttf`)
+- **Manrope** — Copyright Mikhail Sharanda, SIL OFL-1.1 (`crates/agam-ui/ui/fonts/Manrope-{SemiBold,Bold}.ttf`)
+- **JetBrains Mono** — Copyright JetBrains s.r.o., SIL OFL-1.1 (`crates/agam-ui/ui/fonts/JetBrainsMono-{Regular,Medium}.ttf`)
+- **Noto Sans Tamil** — Copyright The Noto Project Authors, SIL OFL-1.1 (`crates/agam-ui/ui/fonts/NotoSansTamil-Regular.ttf`)
 
-## Notable Framework Licensing
-- **Slint** — Used under the **Slint Royalty-free License 2.0** (LicenseRef-Slint-Royalty-free-2.0) or GPLv3.
+## Agam Brand Kit Assets (Separate Brand Terms)
+The Agam inward spiral emblem, wordmark, lockup artwork, and `assets/icons/agam.ico` (`Agam-Brand-Kit/`) are **not** licensed under `MIT OR Apache-2.0`. Brand and trademark usage terms are governed separately from the source-code license prior to public redistribution.
+
+## Notable Runtime & Framework Dependencies
+- **Slint** — Used under the **Slint Royalty-free License 2.0** (`LicenseRef-Slint-Royalty-free-2.0`) or GPLv3.
+- **Microsoft Visual C++ Runtime (Windows)** — `agam.exe` and `agam-cli.exe` dynamically link `MSVCP140.dll`, `VCRUNTIME140.dll`, and `VCRUNTIME140_1.dll`. Bare Windows machines without the **Microsoft Visual C++ 2015–2022 Redistributable (x64)** must install it before running Agam.
 
 ## Optional Local Models (Not Bundled)
-Downloaded only on user request via `agam-cli models pull` or Hub Settings:
-- `silero-vad-v5` — MIT
-- `whisper-turbo`, `whisper-small`, `whisper-base` — MIT
-- `sherpa-moonshine-base`, `pyannote-segmentation-3.0` — MIT
-- `sherpa-parakeet` — CC-BY-4.0 (preserve upstream attribution)
-- `wespeaker-resnet34` — CC-BY-4.0 (preserve upstream attribution)
+Downloaded only on user request via `agam-cli models pull` or Hub Settings. Entries with `experimental = true` have not yet been pinned to verified upstream SHA-256 digests:
+- `silero-vad-v5` — MIT (`sha256_verified = true`)
+- `whisper-tiny-en`, `whisper-tiny`, `whisper-base-en`, `whisper-base`, `whisper-small`, `whisper-turbo` — MIT (`sha256_verified = true`)
+- `sherpa-moonshine-base`, `pyannote-segmentation-3.0` — MIT (`experimental = true`, `sha256_verified = false`)
+- `sherpa-parakeet` — CC-BY-4.0 (`experimental = true`, `sha256_verified = false`; preserve upstream attribution)
+- `wespeaker-resnet34` — CC-BY-4.0 (`experimental = true`, `sha256_verified = false`; preserve upstream attribution)
 
 ## Rust Crates.io Dependencies (882 packages, 0 git sources)
 Full machine-readable CycloneDX 1.5 SBOM with SHA-256 digests: [docs/SBOM.json](docs/SBOM.json).

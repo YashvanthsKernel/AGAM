@@ -3,7 +3,7 @@
 ;   makensis /DVERSION=0.1.0 /DSTAGE_DIR=target\release-stage\0.1.0 /DOUT_FILE=target\release-dist\0.1.0\Agam-0.1.0-win64-setup.exe packaging\windows\agam.nsi
 
 !ifndef VERSION
-  !define VERSION "1.2.0"
+  !define VERSION "1.3.0"
 !endif
 !ifndef STAGE_DIR
   !error "STAGE_DIR must be defined"
@@ -75,6 +75,7 @@ Section "Agam Desktop & CLI" SecMain
   File "${STAGE_DIR}\agam.ico"
   File "${STAGE_DIR}\LICENSE-MIT"
   File "${STAGE_DIR}\LICENSE-APACHE"
+  File "${STAGE_DIR}\OFL.txt"
   File "${STAGE_DIR}\THIRD_PARTY_NOTICES.md"
   File "${STAGE_DIR}\PRIVACY.md"
 
@@ -113,6 +114,7 @@ Section "Uninstall"
   Delete "$INSTDIR\agam.ico"
   Delete "$INSTDIR\LICENSE-MIT"
   Delete "$INSTDIR\LICENSE-APACHE"
+  Delete "$INSTDIR\OFL.txt"
   Delete "$INSTDIR\THIRD_PARTY_NOTICES.md"
   Delete "$INSTDIR\PRIVACY.md"
   Delete "$INSTDIR\uninstall.exe"

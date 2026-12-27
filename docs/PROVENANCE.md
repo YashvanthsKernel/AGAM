@@ -1,22 +1,23 @@
 # Agam Open-Source, Security & Provenance Audit
 
-> **Status:** Draft (read-only audit against `HEAD` `9a133ecd3411bfff1049bdeda0e2a704306520e4`).  
+> **Status:** Updated for **`v1.3.0`** (repository: `https://github.com/YashvanthsKernel/AGAM`).  
 > **Policy:** No personal usernames, secrets, recordings, or private transcripts are printed in this document.
 
 ## Summary
 
 | Check | Result | Notes |
 | --- | --- | --- |
-| Secrets / API keys / private keys (`git ls-files` + `git log --all`) | **PASS (0 hits)** | Scanned 186 tracked text files and all 5 commits for `sk-`, `AIza`, `gsk_`, `ghp_`, `xoxb-`, `AKIA`, and PEM keys. |
-| Tracked `.db` / `.log` / `.env` / model weights / binaries | **PASS (0 unexpected)** | Only 4 procedural WAV cues (`assets/sounds/*.wav`) and 3 synthetic WAV fixtures (`tests/fixtures/*.wav`). |
-| Clean-room Wispr Flow audit (tracked files, history, release binaries) | **PASS (0 copied assets/URLs)** | Zero hits for `wisprflow`, `api.wispr`, or `wispr.ai`. Only 2 policy-statement mentions exist (`PRODUCT.md:35`, `.impeccable/surfaces/crates-agam-ui-ui-hub-slint.md:13`). |
-| Personal paths in tracked files & git history | **ACTION NEEDED** | `docs/TOOLCHAIN.md:17` contains `C:\Users\<USER>\AppData\Local\Programs\Ollama\ollama.exe` (also present in initial commit `93c83a5`). `crates/agam-platform/src/app_classifier.rs:394` is a benign unit test (`C:\Users\me\...`). |
-| Personal build paths in local release binaries | **ACTION NEEDED (before release)** | Local `target\release\agam.exe` embeds `1,621` occurrences and `agam-cli.exe` embeds `633` occurrences of `C:\Users\<USER>\...` (Cargo registry/rustup paths in panic/location strings). Use `--remap-path-prefix` or clean CI builders for published binaries. |
-| `Cargo.lock` supply-chain sources | **PASS** | `895` resolved packages, `0` git sources (100% crates.io). `deny.toml` enforces allowlist and denies wildcards/unknown registries. |
-| `cargo-deny` automated license/advisory check | **PENDING** | `cargo-deny` is not installed locally; run in CI before public release. |
-| Placeholder repo URLs & commit identity | **ACTION NEEDED (before release)** | `Cargo.toml:24` and `Packager.toml:16` use `https://github.com/example/agam`. Local commits use `Agam Bootstrap <bootstrap@agam.local>`. |
-| Local model SHA-256 verification | **ACTION NEEDED** | 4 of 8 entries in `crates/agam-models/src/catalog.toml` have `sha256_verified = false` (`sha256 = ""`). |
-| Brand kit terms & code signing | **ACTION NEEDED (before release)** | `Agam-Brand-Kit/README.md` notes brand usage terms must be decided separately from the code license; Windows Authenticode signing is not configured yet. |
+| Secrets / API keys / private keys (`git ls-files` + `git log --all`) | **PASS (0 hits)** | Scanned tracked text files and commit history for `sk-`, `AIza`, `gsk_`, `ghp_`, `xoxb-`, `AKIA`, and PEM keys. |
+| Tracked `.db` / `.log` / `.env` / model weights / binaries | **PASS (0 unexpected)** | Only 4 procedural WAV cues (`assets/sounds/*.wav`) and synthetic WAV fixtures (`tests/fixtures/*.wav`). |
+| Clean-room Wispr Flow audit (tracked files, history, release binaries) | **PASS (0 copied assets/URLs)** | Zero hits for `wisprflow`, `api.wispr`, or `wispr.ai`. Clean-room behavioural comparison relied strictly on static bundle inspection; runtime details not directly observed (e.g., native helper pre-roll/VAD thresholds and exact `pasteDelayMs` defaults) are treated as **hypotheses/unknowns**, never copied. |
+| Personal paths in tracked docs | **FIXED** | `docs/TOOLCHAIN.md:17` updated to `%LOCALAPPDATA%\Programs\Ollama\ollama.exe`. `crates/agam-platform/src/app_classifier.rs:394` is a benign unit test (`C:\Users\me\...`). |
+| Personal build paths in local release binaries | **MITIGATED (-87% to -95%)** | `scripts/release-windows.ps1` passes `--remap-path-prefix`, reducing Rust source path leaks by ~95% (`1,621 -> 82`). Remaining hits come from compiled C deps; clean CI runners eliminate them for public releases. |
+| `Cargo.lock` supply-chain sources | **PASS** | 100% crates.io (`0` git sources). `deny.toml` enforces allowlist and denies wildcards/unknown registries. |
+| `cargo-deny` & `cargo-cyclonedx` automated checks | **PENDING** | Neither tool is installed locally; run in CI before public release. |
+| Repository URL | **FIXED** | `Cargo.toml` and `Packager.toml` now point to `https://github.com/YashvanthsKernel/AGAM`. |
+| Local model SHA-256 verification | **QUARANTINED** | All 7 default catalog models (`experimental = false`) have `sha256_verified = true`. The 4 unverified non-Whisper entries are explicitly marked `experimental = true` (`sha256_verified = false`). |
+| Bundled OFL-1.1 license text (`OFL.txt`) | **FIXED** | Root `OFL.txt` added and staged in NSIS installer alongside `LICENSE-MIT` and `LICENSE-APACHE`. |
+| Brand kit terms & code signing | **ACTION NEEDED (before release)** | `Agam-Brand-Kit/` terms must stay separate from `MIT OR Apache-2.0`; Windows Authenticode signing is not configured yet. |
 
 ---
 
@@ -26,13 +27,14 @@
 - **License:** `MIT OR Apache-2.0` (`[workspace.package]` in root `Cargo.toml`; all 13 member crates inherit `license.workspace = true`).
 - **Origin:** 100% original clean-room Rust implementation. No external git dependencies in `Cargo.lock`.
 
-### 2. Bundled Typography (`crates/agam-ui/ui/fonts/`)
-Static TrueType (`.ttf`) faces embedded into `agam-ui` under **SIL Open Font License 1.1 (OFL-1.1)** (see `assets/README.md`):
-- **Source Serif 4** (Adobe, OFL-1.1): `SourceSerif4-Regular.ttf` (194,464 B), `SourceSerif4-SemiBold.ttf` (194,800 B)
-- **Manrope** (Mikhail Sharanda, OFL-1.1): `Manrope-Regular.ttf` (96,200 B), `Manrope-Medium.ttf` (96,300 B), `Manrope-SemiBold.ttf` (96,348 B)
-- **JetBrains Mono** (JetBrains, OFL-1.1): `JetBrainsMono-Regular.ttf` (112,172 B), `JetBrainsMono-Medium.ttf` (112,204 B)
+### 2. Bundled Typography (`crates/agam-ui/ui/fonts/` — SIL OFL-1.1)
+Static TrueType (`.ttf`) faces embedded into `agam-ui` under **SIL Open Font License 1.1 (OFL-1.1)** (`OFL.txt` included at repo root and in the NSIS installer):
+- **Inter** (The Inter Project Authors, OFL-1.1): `Inter-Regular.ttf` (324,820 B), `Inter-Medium.ttf` (325,304 B), `Inter-SemiBold.ttf` (326,048 B)
+- **Manrope** (Mikhail Sharanda, OFL-1.1): `Manrope-SemiBold.ttf` (96,348 B), `Manrope-Bold.ttf` (96,188 B)
+- **JetBrains Mono** (JetBrains s.r.o., OFL-1.1): `JetBrainsMono-Regular.ttf` (112,172 B), `JetBrainsMono-Medium.ttf` (112,204 B)
+- **Noto Sans Tamil** (The Noto Project Authors, OFL-1.1): `NotoSansTamil-Regular.ttf` (77,724 B)
 
-> **OFL-1.1 compliance reminder:** Include the full OFL-1.1 license text (`OFL.txt`) alongside distributed source/packages if required by downstream packagers.
+*(Note: `SourceSerif4-*.ttf`, `Manrope-Regular.ttf`, `Manrope-Medium.ttf`, and `NotoSansTamil-Medium.ttf` were removed in earlier releases.)*
 
 ### 3. Procedural Audio Cues & Tray Icons (`assets/`)
 Generated deterministically via `assets/generate_assets.py` (Python standard library only; original clean-room assets, safe under `MIT OR Apache-2.0`):
@@ -64,16 +66,19 @@ Clean-room synthetic 16 kHz mono PCM16 WAV files (`silence_1s.wav`, `tone_440hz_
 ### 6. Optional Local Models (`crates/agam-models/src/catalog.toml`)
 Agam does **not** bundle model weights in the repository or installer. Optional user-initiated downloads have the following upstream licenses and verification status:
 
-| Model ID | Upstream License | SHA-256 Status |
-| --- | --- | --- |
-| `silero-vad-v5` | MIT | **Verified** (`1a153a22...8788e3`) |
-| `whisper-turbo` | MIT | **Verified** (`39422170...ffa7e2`) |
-| `whisper-small` | MIT | **Verified** (`1be3a9b2...fea987b`) |
-| `whisper-base` | MIT | **Verified** (`60ed5bc3...ba2efe`) |
-| `sherpa-parakeet` | CC-BY-4.0 | **Unverified** (`sha256_verified = false`, `sha256 = ""`) |
-| `sherpa-moonshine-base` | MIT | **Unverified** (`sha256_verified = false`, `sha256 = ""`) |
-| `pyannote-segmentation-3.0` | MIT | **Unverified** (`sha256_verified = false`, `sha256 = ""`) |
-| `wespeaker-resnet34` | CC-BY-4.0 | **Unverified** (`sha256_verified = false`, `sha256 = ""`) |
+| Model ID | Upstream License | Catalog Tier | SHA-256 Status |
+| --- | --- | --- | --- |
+| `silero-vad-v5` | MIT | Default | **Verified** (`1a153a22...8788e3`) |
+| `whisper-tiny-en` | MIT | Default | **Verified** (`921e4cf8...920b1f`) |
+| `whisper-tiny` | MIT | Default | **Verified** (`be07e048...6e1b21`) |
+| `whisper-base-en` | MIT | Default | **Verified** (`a03779c8...6d002`) |
+| `whisper-base` | MIT | Default (recommended) | **Verified** (`60ed5bc3...ba2efe`) |
+| `whisper-small` | MIT | Default | **Verified** (`1be3a9b2...fea987b`) |
+| `whisper-turbo` | MIT | Default | **Verified** (`39422170...ffa7e2`) |
+| `sherpa-parakeet` | CC-BY-4.0 | Experimental | **Unverified** (`experimental = true`, `sha256_verified = false`) |
+| `sherpa-moonshine-base` | MIT | Experimental | **Unverified** (`experimental = true`, `sha256_verified = false`) |
+| `pyannote-segmentation-3.0` | MIT | Experimental | **Unverified** (`experimental = true`, `sha256_verified = false`) |
+| `wespeaker-resnet34` | CC-BY-4.0 | Experimental | **Unverified** (`experimental = true`, `sha256_verified = false`) |
 
 > **Attribution:** Users/distributors referencing CC-BY-4.0 models (`sherpa-parakeet`, `wespeaker-resnet34`) should preserve upstream attribution notices.
 

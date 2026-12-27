@@ -34,6 +34,9 @@ pub struct ModelSpec {
     pub license: String,
     pub languages: Vec<String>,
     pub recommended: bool,
+    /// Quarantined experimental models (e.g. unverified SHA-256 or non-default runtimes).
+    #[serde(default)]
+    pub experimental: bool,
     #[serde(default)]
     pub filename: String,
     #[serde(default)]
@@ -81,6 +84,7 @@ mod tests {
             license: "MIT".into(),
             languages: vec!["en".into()],
             recommended: true,
+            experimental: false,
             filename: "model.bin".into(),
             files: vec!["model.bin".into()],
         }
@@ -98,9 +102,15 @@ mod tests {
 
         let parakeet = catalog.by_id("sherpa-parakeet").expect("parakeet");
         assert_eq!(parakeet.kind, ModelKind::Asr);
-        assert!(parakeet.recommended);
+        assert!(parakeet.experimental);
+        assert!(!parakeet.recommended);
 
-        assert!(catalog.by_id("sherpa-moonshine-base").is_some());
+        assert!(
+            catalog
+                .by_id("sherpa-moonshine-base")
+                .expect("moonshine")
+                .experimental
+        );
         assert!(
             catalog
                 .by_id("whisper-turbo")
@@ -114,21 +124,70 @@ mod tests {
                 .sha256_verified
         );
         assert!(catalog.by_id("whisper-base").expect("base").sha256_verified);
-        assert!(catalog.by_id("pyannote-segmentation-3.0").is_some());
+        assert!(
+            catalog
+                .by_id("pyannote-segmentation-3.0")
+                .expect("pyannote")
+                .experimental
+        );
 
         let wespeaker = catalog.by_id("wespeaker-resnet34").expect("wespeaker");
         assert_eq!(wespeaker.license, "CC-BY-4.0");
+        assert!(wespeaker.experimental);
         assert!(wespeaker.download_url.contains("huggingface.co/Wespeaker/"));
 
         assert_eq!(
             catalog.recommended(ModelKind::Asr).unwrap().id,
-            "sherpa-parakeet"
+            "whisper-base"
         );
         assert_eq!(
             catalog.recommended(ModelKind::Vad).unwrap().id,
             "silero-vad-v5"
         );
         assert!(!catalog.by_kind(ModelKind::Diarization).is_empty());
+    }
+
+    #[test]
+    fn default_catalog_models_are_all_sha256_verified() {
+        let catalog = ModelCatalog::embedded().expect("embedded catalog should parse");
+        let defaults: Vec<_> = catalog.all().iter().filter(|m| !m.experimental).collect();
+        assert_eq!(
+            defaults.len(),
+            7,
+            "expected 7 non-experimental default catalog models (silero + 6 whisper)"
+        );
+        for spec in defaults {
+            assert!(
+                spec.sha256_verified && !spec.sha256.trim().is_empty(),
+                "non-experimental model '{}' must have sha256_verified=true and non-empty sha256",
+                spec.id
+            );
+            assert_eq!(
+                spec.sha256.trim().len(),
+                64,
+                "model '{}' sha256 must be 64 hex chars",
+                spec.id
+            );
+        }
+
+        let experimental: Vec<_> = catalog.all().iter().filter(|m| m.experimental).collect();
+        assert_eq!(
+            experimental.len(),
+            4,
+            "expected 4 experimental unverified non-whisper models"
+        );
+        for spec in experimental {
+            assert!(
+                !spec.sha256_verified,
+                "experimental model '{}' should remain sha256_verified=false until pinned",
+                spec.id
+            );
+            assert!(
+                !spec.recommended,
+                "experimental model '{}' must not be marked recommended",
+                spec.id
+            );
+        }
     }
 
     #[test]

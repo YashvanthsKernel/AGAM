@@ -17,17 +17,20 @@ This runbook covers building, verifying, drafting, rolling back, and hotfixing p
 ## Building a Local Windows Release Bundle
 
 ```powershell
-pwsh -File scripts/release-windows.ps1 -Version 0.1.0
+powershell -ExecutionPolicy Bypass -File scripts/release-windows.ps1 -Version 1.3.0
 ```
-(Compatible with Windows PowerShell 5.1: `powershell -ExecutionPolicy Bypass -File scripts/release-windows.ps1 -Version 0.1.0`.)
+(Also compatible with `pwsh`. Outputs staged under `dist/v<version>/`.)
 
 Outputs staged under `dist/v<version>/`:
 - `Agam-Setup.exe` (canonical unversioned alias)
-- `Agam-<version>-win64-setup.exe` (per-user NSIS installer targeting `$LOCALAPPDATA\Programs\Agam`)
+- `Agam-<version>-win64-setup.exe` (per-user NSIS installer targeting `$LOCALAPPDATA\Programs\Agam`, bundles `OFL.txt`, `LICENSE-MIT`, `LICENSE-APACHE`, `THIRD_PARTY_NOTICES.md`, `PRIVACY.md`)
 - `SHA256SUMS.txt`
 - `RELEASE_NOTES.md`
 - `THIRD_PARTY_NOTICES.md`
 - `release-manifest.json` (version, git commit, dirty flag, signing status, SHA-256 digests, byte sizes)
+
+> **Build optimization note:** `scripts/release-windows.ps1` sets `CMAKE_C_FLAGS_RELEASE="/O2 /Ob2 /DNDEBUG"`, `CMAKE_CXX_FLAGS_RELEASE="/O2 /Ob2 /DNDEBUG"`, and `GGML_NATIVE="OFF"`, and verifies `/O2` inside `CL.command.1.tlog`.
+> **Runtime prerequisite:** End-user Windows VMs without dev tools need the **Microsoft Visual C++ 2015–2022 Redistributable (x64)** (`MSVCP140.dll`, `VCRUNTIME140.dll`, `VCRUNTIME140_1.dll`).
 
 ### Path Redaction
 `scripts/release-windows.ps1` sets `RUSTFLAGS` with `--remap-path-prefix` for the repo root, `$env:CARGO_HOME`, and `$env:USERPROFILE` so published binaries do not leak local builder paths.

@@ -5,6 +5,41 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Sem
 
 ## [Unreleased]
 
+## [1.3.0] - 2026-12-27
+
+### Added
+- Root `OFL.txt` (SIL Open Font License 1.1) bundled in the Windows NSIS installer and `scripts/release-windows.ps1` staging allowlist.
+- Quarantined the 4 unverified non-Whisper catalog entries (`sherpa-parakeet`, `sherpa-moonshine-base`, `pyannote-segmentation-3.0`, `wespeaker-resnet34`) behind `experimental = true` with a unit test enforcing verified SHA-256 digests on all 7 default models.
+
+### Changed
+- Updated `THIRD_PARTY_NOTICES.md`, `PRIVACY.md`, `docs/PROVENANCE.md`, `docs/SBOM.json`, `docs/RELEASE_RUNBOOK.md`, and `README.md` to accurately reflect bundled fonts (`Inter`, `Manrope`, `JetBrains Mono`, `Noto Sans Tamil`), dynamic VC++ Redistributable runtime requirements, uncompressed PCM16 WAV storage in `history.audio_opus`, separate Agam Brand Kit terms, and `https://github.com/YashvanthsKernel/AGAM`.
+- Hardened `.github/workflows/release-windows.yml` by splitting `contents: write` into a dedicated `publish-draft` job so the build job runs strictly with `contents: read`.
+
+## [1.2.0] - 2026-12-27
+
+### Added
+- Responsive 2-column elevated-sheet Home view (`980×660` default, `1080px` max width, clean 1-col collapse at `840×580`), dynamic-height dictation rows with hover/focus monochrome action buttons + 6s Undo delete toast, and clean-room `spiral-empty.svg`.
+- 4-step interactive onboarding (speech model, real `cpal` mic check with 20-bar meter, guided first dictation, try-in-another-app) with persistent `onboarding_completed` flag.
+- Real `rodio` WAV playback toggle on history rows, personalized `Config::user_name` greeting, local calendar-day `stats_streak_days()` / `stats_totals()` / `count_notes()`, non-empty transcript persistence guard, shortcut presets (`Ctrl+Win`, `Hold Caps Lock`, `Right Alt`, `Custom`), Hub keyboard shortcuts (`Ctrl+F`, `Ctrl+1..6`, `Esc`), and keychain `Saved`/`Remove` indicator.
+
+### Fixed
+- Eliminated redundant double trailing period after spoken punctuation voice commands (`agam-text`).
+- Fixed right-edge horizontal clipping on narrow (`840px`) and default (`980px`) Home layouts and aligned `stats_totals` day boundary to local time.
+
+## [1.1.0] - 2026-12-27
+
+### Fixed
+- **8.9× faster CPU Whisper:** Fixed `whisper-rs-sys 0.15.0` Windows Release builds defaulting to `/Od` by setting `CMAKE_C_FLAGS_RELEASE` / `CMAKE_CXX_FLAGS_RELEASE` to `"/O2 /Ob2 /DNDEBUG"` in `scripts/release-windows.ps1` and CI workflows (plus `CL.command.1.tlog` verification).
+- Enabled portable `GGML_NATIVE="OFF"` for non-AVX2 x64 compatibility and preserved `no_timestamps = false` so multi-window (`>30s`) decoding remains intact (`note_30s` `0.092` WER in `2.96s`, `passage_5m` `0.048` WER in `17.6s`).
+- Removed 3 unused static TTF fonts (`-270 KB`, `-15.5%` font payload) and enabled VAD silence short-circuit (`silence_2s` in `0 ms`, zero hallucinations) plus `(logical/2).clamp(2, 8)` thread scaling.
+
+## [1.0.1] - 2026-12-26
+
+### Added
+- Windows GUI subsystem (`WINDOWS_GUI(2)`) with conditional `AttachConsole` for CLI flags, `--data-dir` profile isolation, and stderr ANSI gating.
+- Hidden top-level unowned `AgamLifecycleWindow` handling sleep/resume, session lock/unlock, display change, second-instance Hub restore (`Agam.ShowHub`), and graceful NSIS upgrade quit (`WM_CLOSE` -> `ExplicitQuit`).
+- Default local Whisper registration (`whisper-base` + `whisper-tiny-en`/`whisper-tiny`/`whisper-base-en` with verified HF SHA-256s), legacy config auto-fallback, blocked dictation when unavailable, actionable Home download banner, focus guards on all 5 insertion paths, abortable Whisper cancellation, live `WM_SETICON` title-bar icon, close-to-tray persistence, `--tray-only` autostart, and real `cpal` mic testing.
+
 ## [1.0.0] - 2026-12-26
 
 ### Changed

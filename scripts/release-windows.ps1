@@ -131,6 +131,7 @@ try {
         @{ Src = $iconSrc; Name = "agam.ico" },
         @{ Src = (Join-Path $RepoRoot "LICENSE-MIT"); Name = "LICENSE-MIT" },
         @{ Src = (Join-Path $RepoRoot "LICENSE-APACHE"); Name = "LICENSE-APACHE" },
+        @{ Src = (Join-Path $RepoRoot "OFL.txt"); Name = "OFL.txt" },
         @{ Src = (Join-Path $RepoRoot "THIRD_PARTY_NOTICES.md"); Name = "THIRD_PARTY_NOTICES.md" },
         @{ Src = (Join-Path $RepoRoot "PRIVACY.md"); Name = "PRIVACY.md" }
     )

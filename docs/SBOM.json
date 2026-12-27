@@ -3,11 +3,18 @@
     "specVersion":  "1.5",
     "version":  1,
     "metadata":  {
-                     "timestamp":  "2026-12-26T12:40:09.0135503Z",
+                     "timestamp":  "2026-12-27T03:22:39.8112596Z",
+                     "tools":  [
+                                   {
+                                       "name":  "cargo-lock-sbom-script",
+                                       "version":  "1.0",
+                                       "note":  "cargo-cyclonedx not installed locally"
+                                   }
+                               ],
                      "component":  {
                                        "type":  "application",
                                        "name":  "agam",
-                                       "version":  "0.1.0",
+                                       "version":  "1.3.0",
                                        "licenses":  [
                                                         {
                                                             "expression":  "MIT OR Apache-2.0"

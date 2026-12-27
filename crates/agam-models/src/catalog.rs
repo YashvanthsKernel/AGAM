@@ -76,11 +76,17 @@ impl ModelCatalog {
         self.models.iter().filter(|m| m.kind == kind).collect()
     }
 
-    /// Return the default recommended model for a category, falling back to the first entry.
+    /// Return the default recommended non-experimental model for a category,
+    /// falling back to the first non-experimental entry, then the first entry overall.
     pub fn recommended(&self, kind: ModelKind) -> Option<&ModelSpec> {
         self.models
             .iter()
-            .find(|m| m.kind == kind && m.recommended)
+            .find(|m| m.kind == kind && !m.experimental && m.recommended)
+            .or_else(|| {
+                self.models
+                    .iter()
+                    .find(|m| m.kind == kind && !m.experimental)
+            })
             .or_else(|| self.models.iter().find(|m| m.kind == kind))
     }
 }
