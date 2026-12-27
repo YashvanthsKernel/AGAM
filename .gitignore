@@ -30,3 +30,6 @@ Desktop.ini
 .impeccable/mocks/
 .impeccable/review/
 .impeccable/config.local.json
+
+# Heavy website source art (keep local, never commit or publish)
+Agam-Website/art/

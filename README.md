@@ -2,6 +2,8 @@
 
 ![Agam — On-device dictation for Windows](docs/assets/readme-banner.png)
 
+**Website:** [www.agam.tech](https://www.agam.tech) · **Latest Windows Release:** [Agam v1.3.2 (Unsigned)](https://github.com/YashvanthsKernel/AGAM/releases/latest)
+
 Agam (அகம்) is a local-first, clean-room voice dictation, text-polish, and meeting-transcription desktop app built in pure Rust with a Slint UI. Your voice, transcripts, dictionary, notes, and meetings stay on your computer by default — with zero telemetry and zero account required.
 
 ## Highlights
