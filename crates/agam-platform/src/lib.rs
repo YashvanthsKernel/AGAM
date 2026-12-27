@@ -88,6 +88,9 @@ pub trait HotkeyService: Send + Sync {
     fn hold_already_enforced(&self) -> bool {
         false
     }
+
+    /// Update the hold threshold (ms) used for modifier-only push-to-talk chords.
+    fn set_hold_threshold_ms(&self, _hold_threshold_ms: u64) {}
 }
 
 /// Foreground app and focused text-box inspection service.

@@ -17,7 +17,7 @@ use agam_meeting::{
     AcousticEmbedder, AudioChannel, ChunkedRecorder, DiarizationConfig, Diarizer, MeetingDetector,
     ProcessObservation, RecorderConfig, finalize_meeting,
 };
-use agam_platform::{HotkeyEvent, HotkeyKind, InsertStrategy, Platform};
+use agam_platform::{HotkeyBinding, HotkeyEvent, HotkeyKind, InsertStrategy, Platform};
 use agam_store::{
     DictionaryEntry as StoreDictionaryEntry, HistoryRecord, NoteRecord, PolishRecord, Store,
     count_words, now_ms,
@@ -318,6 +318,9 @@ impl AgamEngine {
         // (e.g. legacy "sherpa-parakeet" config auto-falls back to installed local Whisper).
         self.reconcile_asr_backend().await;
 
+        // Register OS global hotkeys so push-to-talk / hands-free / polish / cancel fire live.
+        self.register_hotkeys();
+
         let mut maintenance_tick = tokio::time::interval(
             self.options
                 .maintenance_interval
@@ -471,6 +474,29 @@ impl AgamEngine {
         let _ = self.event_tx.send(event);
     }
 
+    fn register_hotkeys(&self) {
+        self.platform
+            .hotkeys()
+            .set_hold_threshold_ms(self.config.hotkeys.hold_threshold_ms);
+        let bindings = build_hotkey_bindings(&self.config.hotkeys);
+        match self.platform.hotkeys().register(&bindings) {
+            Ok(()) => {
+                tracing::info!(
+                    count = bindings.len(),
+                    ptt = %self.config.hotkeys.push_to_talk,
+                    "registered global hotkeys"
+                );
+            }
+            Err(e) => {
+                tracing::warn!(error = %e, "failed to register global hotkeys");
+                self.emit(AgamEvent::Error {
+                    stage: "hotkeys".into(),
+                    message: format!("failed to register global hotkeys: {e}"),
+                });
+            }
+        }
+    }
+
     fn set_state(&mut self, next: DictationState) {
         self.platform.hotkeys().set_cancel_active(next.is_active());
         self.state = next.clone();
@@ -595,7 +621,11 @@ impl AgamEngine {
                     });
                     return;
                 }
+                let hotkeys_changed = self.config.hotkeys != new_cfg.hotkeys;
                 self.config = *new_cfg;
+                if hotkeys_changed {
+                    self.register_hotkeys();
+                }
                 if self
                     .asr_registry
                     .set_active(&BackendId::from(self.config.asr.default.as_str()))
@@ -2089,4 +2119,37 @@ impl AgamEngine {
             });
         }
     }
+}
+
+fn build_hotkey_bindings(cfg: &agam_core::HotkeyConfig) -> Vec<HotkeyBinding> {
+    let mut bindings = Vec::with_capacity(5);
+    let push_binding = |out: &mut Vec<HotkeyBinding>, kind: HotkeyKind, raw: &str| {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            return;
+        }
+        let lower = trimmed.to_ascii_lowercase();
+        let (accelerator, double_tap) = if let Some(pos) = lower.find("double-tap") {
+            let mut acc = String::with_capacity(trimmed.len());
+            acc.push_str(&trimmed[..pos]);
+            acc.push_str(&trimmed[pos + "double-tap".len()..]);
+            (acc.trim().to_string(), true)
+        } else {
+            (trimmed.to_string(), false)
+        };
+        if !accelerator.is_empty() {
+            out.push(HotkeyBinding {
+                kind,
+                accelerator,
+                double_tap,
+            });
+        }
+    };
+
+    push_binding(&mut bindings, HotkeyKind::PushToTalk, &cfg.push_to_talk);
+    push_binding(&mut bindings, HotkeyKind::HandsFree, &cfg.hands_free);
+    push_binding(&mut bindings, HotkeyKind::Polish, &cfg.polish);
+    push_binding(&mut bindings, HotkeyKind::Scratchpad, &cfg.scratchpad);
+    push_binding(&mut bindings, HotkeyKind::Cancel, &cfg.cancel);
+    bindings
 }

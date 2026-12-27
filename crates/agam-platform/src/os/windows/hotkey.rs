@@ -15,9 +15,9 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     VK_UP,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CallNextHookEx, DispatchMessageW, GetMessageW, HHOOK, KBDLLHOOKSTRUCT, MSG, PostThreadMessageW,
-    SetWindowsHookExW, TranslateMessage, UnhookWindowsHookEx, WH_KEYBOARD_LL, WM_KEYDOWN, WM_KEYUP,
-    WM_QUIT, WM_SYSKEYDOWN, WM_SYSKEYUP, WM_USER,
+    CallNextHookEx, DispatchMessageW, GetMessageW, HHOOK, KBDLLHOOKSTRUCT, LLKHF_EXTENDED, MSG,
+    PostThreadMessageW, SetWindowsHookExW, TranslateMessage, UnhookWindowsHookEx, WH_KEYBOARD_LL,
+    WM_KEYDOWN, WM_KEYUP, WM_QUIT, WM_SYSKEYDOWN, WM_SYSKEYUP, WM_USER,
 };
 
 use crate::hotkey_parse::{
@@ -44,6 +44,7 @@ struct HookSharedState {
     subscribers: Mutex<Vec<mpsc::Sender<HotkeyEvent>>>,
     ticker_lock: Mutex<TickerWakeState>,
     ticker_cv: Condvar,
+    last_lctrl_down: Mutex<Option<(u32, Instant)>>,
 }
 
 impl HookSharedState {
@@ -104,6 +105,7 @@ impl WindowsHotkeyService {
                     subscribers: Mutex::new(Vec::new()),
                     ticker_lock: Mutex::new(TickerWakeState::default()),
                     ticker_cv: Condvar::new(),
+                    last_lctrl_down: Mutex::new(None),
                 })
             })
             .clone();
@@ -366,6 +368,10 @@ impl HotkeyService for WindowsHotkeyService {
     fn hold_already_enforced(&self) -> bool {
         true
     }
+
+    fn set_hold_threshold_ms(&self, hold_threshold_ms: u64) {
+        WindowsHotkeyService::set_hold_threshold_ms(self, hold_threshold_ms);
+    }
 }
 
 fn run_hook_loop(ready_tx: std::sync::mpsc::Sender<Result<u32>>) {
@@ -436,11 +442,35 @@ unsafe extern "system" fn ll_keyboard_proc(
             let now = Instant::now();
             let vk = VIRTUAL_KEY(kb.vkCode as u16);
 
+            // Track VK_LCONTROL down timestamps so synthetic Ctrl injected right before VK_RMENU
+            // (AltGr on Indian English / International layouts) can be stripped cleanly.
+            if vk == VK_LCONTROL
+                && is_down
+                && let Ok(mut lc) = shared.last_lctrl_down.lock()
+            {
+                *lc = Some((kb.time, now));
+            }
+            let is_altgr = is_down
+                && vk == VK_RMENU
+                && (kb.flags.0 & LLKHF_EXTENDED.0 != 0)
+                && shared
+                    .last_lctrl_down
+                    .lock()
+                    .ok()
+                    .and_then(|mut g| g.take())
+                    .is_some_and(|(t_ms, inst)| {
+                        kb.time.wrapping_sub(t_ms) <= 15
+                            || now.duration_since(inst) <= Duration::from_millis(15)
+                    });
+
             let (decision, has_pending) = {
                 let mut sm = match shared.machine.lock() {
                     Ok(g) => g,
                     Err(p) => p.into_inner(),
                 };
+                if is_altgr {
+                    sm.strip_synthetic_ctrl_for_altgr();
+                }
                 let dec = if let Some(mod_flag) = vk_to_modifier(vk) {
                     if is_down {
                         sm.on_modifier_down(mod_flag, now)

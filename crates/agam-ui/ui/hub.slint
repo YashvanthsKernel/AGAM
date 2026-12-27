@@ -109,6 +109,7 @@ export component HubWindow inherits Window {
     in property <bool> key-cloud-asr-saved: false;
     in property <[ModelItem]> models;
     in property <string> settings-feedback: "";
+    in property <bool> settings-feedback-error: false;
 
     // Onboarding
     in property <bool> mic-testing: false;
@@ -413,6 +414,7 @@ export component HubWindow inherits Window {
                     key-cloud-asr-saved: root.key-cloud-asr-saved;
                     models: root.models;
                     feedback: root.settings-feedback;
+                    feedback-is-error: root.settings-feedback-error;
                     toggle-dark-mode(v) => { root.toggle-dark-mode(v); }
                     select-asr-backend(id) => { root.select-asr-backend(id); }
                     select-llm-backend(id) => { root.select-llm-backend(id); }

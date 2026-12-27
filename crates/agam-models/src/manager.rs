@@ -1,6 +1,7 @@
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use agam_core::{AgamError, Result};
@@ -13,6 +14,40 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::sync::mpsc;
 
 use crate::{DownloadProgress, ModelCatalog, ModelSpec, ModelStatus};
+
+fn io_ctx(op: &str, path: &Path, err: std::io::Error) -> AgamError {
+    AgamError::Model(format!("{op} '{}': {err}", path.display()))
+}
+
+struct InFlightGuard {
+    set: Arc<Mutex<HashSet<String>>>,
+    model_id: String,
+}
+
+impl InFlightGuard {
+    fn acquire(set: &Arc<Mutex<HashSet<String>>>, model_id: &str) -> Result<Self> {
+        let mut guard = set
+            .lock()
+            .map_err(|_| AgamError::Model("in-flight download lock poisoned".into()))?;
+        if !guard.insert(model_id.to_string()) {
+            return Err(AgamError::Model(format!(
+                "download already in progress for '{model_id}'"
+            )));
+        }
+        Ok(Self {
+            set: Arc::clone(set),
+            model_id: model_id.to_string(),
+        })
+    }
+}
+
+impl Drop for InFlightGuard {
+    fn drop(&mut self) {
+        if let Ok(mut guard) = self.set.lock() {
+            guard.remove(&self.model_id);
+        }
+    }
+}
 
 /// Cooperative cancellation handle for in-flight model downloads.
 #[derive(Debug, Clone, Default)]
@@ -40,6 +75,7 @@ pub struct ModelManager {
     models_dir: PathBuf,
     catalog: ModelCatalog,
     client: reqwest::Client,
+    in_flight: Arc<Mutex<HashSet<String>>>,
 }
 
 impl ModelManager {
@@ -53,6 +89,7 @@ impl ModelManager {
             models_dir,
             catalog,
             client,
+            in_flight: Arc::new(Mutex::new(HashSet::new())),
         })
     }
 
@@ -65,6 +102,7 @@ impl ModelManager {
             models_dir,
             catalog,
             client,
+            in_flight: Arc::new(Mutex::new(HashSet::new())),
         }
     }
 
@@ -156,11 +194,14 @@ impl ModelManager {
         cancel: Option<CancelToken>,
     ) -> Result<PathBuf> {
         let spec = self.lookup(model_id)?;
+        let _in_flight = InFlightGuard::acquire(&self.in_flight, &spec.id)?;
         let final_path = self.model_path(spec);
         let part_path = self.part_path(spec);
 
         if let Some(parent) = final_path.parent() {
-            fs::create_dir_all(parent).await?;
+            fs::create_dir_all(parent)
+                .await
+                .map_err(|e| io_ctx("create_dir", parent, e))?;
         }
 
         // Fast path: already installed and valid.
@@ -183,6 +224,13 @@ impl ModelManager {
             AgamError::Model(format!("download request failed for '{model_id}': {e}"))
         })?;
 
+        // Re-ensure parent directory still exists after network round-trip.
+        if let Some(parent) = part_path.parent() {
+            fs::create_dir_all(parent)
+                .await
+                .map_err(|e| io_ctx("create_dir", parent, e))?;
+        }
+
         let status = resp.status();
         let (mut file, total_bytes) = if status == StatusCode::PARTIAL_CONTENT && resume_from > 0 {
             let remaining = resp
@@ -197,7 +245,8 @@ impl ModelManager {
                 .create(true)
                 .append(true)
                 .open(&part_path)
-                .await?;
+                .await
+                .map_err(|e| io_ctx("open part", &part_path, e))?;
             (f, total)
         } else if status.is_success() {
             // Server ignored Range or starting fresh: truncate and write from byte 0.
@@ -213,11 +262,16 @@ impl ModelManager {
                 .write(true)
                 .truncate(true)
                 .open(&part_path)
-                .await?;
+                .await
+                .map_err(|e| io_ctx("open part", &part_path, e))?;
             (f, total)
         } else if status == StatusCode::RANGE_NOT_SATISFIABLE && resume_from > 0 {
             // Partial file may already be complete; verify below without re-downloading.
-            let f = OpenOptions::new().read(true).open(&part_path).await?;
+            let f = OpenOptions::new()
+                .read(true)
+                .open(&part_path)
+                .await
+                .map_err(|e| io_ctx("open part", &part_path, e))?;
             drop(f);
             return self.finalize_part(spec, &part_path, &final_path).await;
         } else {
@@ -233,12 +287,16 @@ impl ModelManager {
 
         while let Some(chunk_res) = stream.next().await {
             if cancel.as_ref().is_some_and(CancelToken::is_cancelled) {
-                file.flush().await?;
+                file.flush()
+                    .await
+                    .map_err(|e| io_ctx("flush part", &part_path, e))?;
                 return Err(AgamError::Cancelled);
             }
             let chunk = chunk_res
                 .map_err(|e| AgamError::Model(format!("stream error for '{model_id}': {e}")))?;
-            file.write_all(&chunk).await?;
+            file.write_all(&chunk)
+                .await
+                .map_err(|e| io_ctx("write part", &part_path, e))?;
             downloaded += chunk.len() as u64;
 
             if let Some(tx) = &progress_tx {
@@ -257,7 +315,9 @@ impl ModelManager {
             }
         }
 
-        file.flush().await?;
+        file.flush()
+            .await
+            .map_err(|e| io_ctx("flush part", &part_path, e))?;
         drop(file);
 
         // Emit final progress event.
@@ -305,7 +365,10 @@ impl ModelManager {
         if final_path.exists() {
             let _ = fs::remove_file(final_path).await;
         }
-        fs::rename(part_path, final_path).await?;
+        let rename_op = format!("rename part '{}' -> final", part_path.display());
+        fs::rename(part_path, final_path)
+            .await
+            .map_err(|e| io_ctx(&rename_op, final_path, e))?;
         Ok(final_path.to_path_buf())
     }
 
@@ -314,7 +377,9 @@ impl ModelManager {
         let spec = self.lookup(model_id)?;
         let dir = self.models_dir.join(&spec.id);
         if dir.exists() {
-            fs::remove_dir_all(&dir).await?;
+            fs::remove_dir_all(&dir)
+                .await
+                .map_err(|e| io_ctx("remove_dir_all", &dir, e))?;
         }
         Ok(())
     }
@@ -328,11 +393,16 @@ impl ModelManager {
 
 /// Compute lowercase hex SHA-256 digest of a file on disk.
 pub async fn compute_sha256(path: &Path) -> Result<String> {
-    let mut file = fs::File::open(path).await?;
+    let mut file = fs::File::open(path)
+        .await
+        .map_err(|e| io_ctx("sha256 open", path, e))?;
     let mut hasher = Sha256::new();
     let mut buf = vec![0u8; 64 * 1024];
     loop {
-        let n = file.read(&mut buf).await?;
+        let n = file
+            .read(&mut buf)
+            .await
+            .map_err(|e| io_ctx("sha256 read", path, e))?;
         if n == 0 {
             break;
         }

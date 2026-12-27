@@ -65,6 +65,7 @@ export component SettingsView inherits Rectangle {
     in property <bool> key-gemini-saved: false;
     in property <bool> key-cloud-asr-saved: false;
     in property <string> feedback: "";
+    in property <bool> feedback-is-error: false;
 
     in property <[ModelItem]> models;
 
@@ -122,7 +123,7 @@ export component SettingsView inherits Rectangle {
                 text: root.feedback;
                 font-family: Theme.font-body;
                 font-size: Theme.text-xs;
-                color: Theme.success;
+                color: root.feedback-is-error ? Theme.danger : Theme.success;
                 vertical-alignment: center;
                 overflow: elide;
             }

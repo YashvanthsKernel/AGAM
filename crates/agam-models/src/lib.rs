@@ -357,4 +357,54 @@ recommended = false
         assert!(!mgr.model_path(&spec).exists());
         assert!(!mgr.part_path(&spec).exists());
     }
+
+    #[tokio::test]
+    async fn concurrent_duplicate_download_is_rejected_without_corrupting_part() {
+        let server = MockServer::start().await;
+        let payload = b"concurrent-safe model payload bytes v1.3.1";
+        let digest = sha256_hex(payload);
+
+        Mock::given(method("GET"))
+            .and(path("/slow.bin"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_delay(std::time::Duration::from_millis(250))
+                    .set_body_bytes(payload.to_vec()),
+            )
+            .mount(&server)
+            .await;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let spec = test_spec(
+            format!("{}/slow.bin", server.uri()),
+            digest,
+            true,
+            payload.len() as u64,
+        );
+        let mgr = ModelManager::new(
+            dir.path().to_path_buf(),
+            ModelCatalog::from_specs(vec![spec.clone()]),
+        )
+        .expect("manager");
+
+        let mgr1 = mgr.clone();
+        let mgr2 = mgr.clone();
+        let t1 = tokio::spawn(async move { mgr1.download("test-model", None, None).await });
+        tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+        let t2 = tokio::spawn(async move { mgr2.download("test-model", None, None).await });
+
+        let (r1, r2) = tokio::join!(t1, t2);
+        let res1 = r1.expect("task 1 join");
+        let res2 = r2.expect("task 2 join");
+
+        let out = res1.expect("first download should succeed");
+        let err = res2.expect_err("second concurrent download must be rejected");
+        assert!(
+            err.to_string().contains("download already in progress"),
+            "unexpected error: {err}"
+        );
+        assert!(out.exists());
+        assert!(!mgr.part_path(&spec).exists());
+        assert_eq!(fs::read(&out).await.unwrap(), payload);
+    }
 }

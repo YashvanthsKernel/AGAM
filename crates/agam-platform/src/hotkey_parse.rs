@@ -268,6 +268,7 @@ pub struct HotkeyStateMachine {
     active_chord: Option<ActiveKeyChord>,
     last_tap: Option<(Modifiers, Instant)>,
     super_used_in_chord: bool,
+    alt_used_in_chord: bool,
     cancel_swallow: bool,
 }
 
@@ -283,6 +284,7 @@ impl HotkeyStateMachine {
             active_chord: None,
             last_tap: None,
             super_used_in_chord: false,
+            alt_used_in_chord: false,
             cancel_swallow: false,
         }
     }
@@ -334,6 +336,19 @@ impl HotkeyStateMachine {
         self.active_chord = None;
         self.last_tap = None;
         self.super_used_in_chord = false;
+        self.alt_used_in_chord = false;
+    }
+
+    /// Strip a synthetic `Modifiers::CTRL` bit injected by Windows immediately before `VK_RMENU`
+    /// on AltGr / Indian English / International keyboard layouts so Right Alt behaves like Alt.
+    pub fn strip_synthetic_ctrl_for_altgr(&mut self) {
+        self.pressed_mods = Modifiers(self.pressed_mods.0 & !Modifiers::CTRL.0);
+        if let Some(pending) = &self.pending_mod
+            && !pending.emitted
+            && pending.modifiers.contains(Modifiers::CTRL)
+        {
+            self.pending_mod = None;
+        }
     }
 
     /// Reset all transient pressed/pending/tap/cancel state while preserving registered bindings
@@ -364,6 +379,9 @@ impl HotkeyStateMachine {
             pending.emitted = true;
             if pending.modifiers.contains(Modifiers::SUPER) {
                 self.super_used_in_chord = true;
+            }
+            if pending.modifiers.contains(Modifiers::ALT) {
+                self.alt_used_in_chord = true;
             }
             events.push(HotkeyEvent::Pressed(pending.kind));
         }
@@ -416,6 +434,7 @@ impl HotkeyStateMachine {
         decision.events.extend(self.tick(now));
 
         let was_super = modifier.contains(Modifiers::SUPER);
+        let was_alt = modifier.contains(Modifiers::ALT);
         self.pressed_mods = Modifiers(self.pressed_mods.0 & !modifier.0);
 
         if let Some(pending) = self.pending_mod.clone()
@@ -424,9 +443,13 @@ impl HotkeyStateMachine {
             self.pending_mod = None;
             if pending.emitted {
                 decision.events.push(HotkeyEvent::Released(pending.kind));
-                decision.swallow = true;
+                // Never swallow modifier KEYUP so Windows never leaves Alt/Ctrl/Win stuck down.
+                decision.swallow = false;
                 if pending.modifiers.contains(Modifiers::SUPER) {
                     self.super_used_in_chord = true;
+                }
+                if pending.modifiers.contains(Modifiers::ALT) {
+                    self.alt_used_in_chord = true;
                 }
             } else {
                 // Released before hold threshold: check for double-tap.
@@ -476,6 +499,10 @@ impl HotkeyStateMachine {
         if was_super && self.super_used_in_chord {
             decision.suppress_start_menu = true;
             self.super_used_in_chord = false;
+        }
+        if was_alt && self.alt_used_in_chord {
+            decision.suppress_start_menu = true;
+            self.alt_used_in_chord = false;
         }
 
         decision
@@ -658,7 +685,109 @@ mod tests {
             up.events,
             vec![HotkeyEvent::Released(HotkeyKind::PushToTalk)]
         );
-        assert!(up.swallow);
+        assert!(!up.swallow);
+        assert!(up.suppress_start_menu);
+    }
+
+    #[test]
+    fn alt_hold_emits_ptt_without_swallowing_keyup_and_suppresses_menu() {
+        let mut sm =
+            HotkeyStateMachine::new(Duration::from_millis(150), Duration::from_millis(350));
+        sm.set_bindings(&[HotkeyBinding {
+            kind: HotkeyKind::PushToTalk,
+            accelerator: "Alt".into(),
+            double_tap: false,
+        }])
+        .unwrap();
+
+        let t0 = Instant::now();
+        assert!(sm.on_modifier_down(Modifiers::ALT, t0).events.is_empty());
+        let fired = sm.tick(t0 + Duration::from_millis(170));
+        assert_eq!(fired, vec![HotkeyEvent::Pressed(HotkeyKind::PushToTalk)]);
+
+        let up = sm.on_modifier_up(Modifiers::ALT, t0 + Duration::from_millis(600));
+        assert_eq!(
+            up.events,
+            vec![HotkeyEvent::Released(HotkeyKind::PushToTalk)]
+        );
+        assert!(!up.swallow);
+        assert!(up.suppress_start_menu);
+    }
+
+    #[test]
+    fn alt_quick_tap_and_alt_tab_pass_through() {
+        let mut sm =
+            HotkeyStateMachine::new(Duration::from_millis(150), Duration::from_millis(350));
+        sm.set_bindings(&[HotkeyBinding {
+            kind: HotkeyKind::PushToTalk,
+            accelerator: "Alt".into(),
+            double_tap: false,
+        }])
+        .unwrap();
+
+        let t0 = Instant::now();
+        sm.on_modifier_down(Modifiers::ALT, t0);
+        let up = sm.on_modifier_up(Modifiers::ALT, t0 + Duration::from_millis(60));
+        assert!(up.events.is_empty());
+        assert!(!up.swallow);
+        assert!(!up.suppress_start_menu);
+
+        let t1 = t0 + Duration::from_secs(1);
+        sm.on_modifier_down(Modifiers::ALT, t1);
+        let tab = sm.on_key_down(KeyCode::Tab, t1 + Duration::from_millis(20));
+        assert!(tab.events.is_empty());
+        assert!(!tab.swallow);
+        assert!(sm.tick(t1 + Duration::from_millis(300)).is_empty());
+    }
+
+    #[test]
+    fn capslock_hold_and_release_emits_ptt() {
+        let mut sm =
+            HotkeyStateMachine::new(Duration::from_millis(150), Duration::from_millis(350));
+        sm.set_bindings(&[HotkeyBinding {
+            kind: HotkeyKind::PushToTalk,
+            accelerator: "CapsLock".into(),
+            double_tap: false,
+        }])
+        .unwrap();
+
+        let t0 = Instant::now();
+        let down = sm.on_key_down(KeyCode::CapsLock, t0);
+        assert_eq!(
+            down.events,
+            vec![HotkeyEvent::Pressed(HotkeyKind::PushToTalk)]
+        );
+        let up = sm.on_key_up(KeyCode::CapsLock, t0 + Duration::from_millis(400));
+        assert_eq!(
+            up.events,
+            vec![HotkeyEvent::Released(HotkeyKind::PushToTalk)]
+        );
+    }
+
+    #[test]
+    fn altgr_synthetic_ctrl_stripped_for_alt_ptt() {
+        let mut sm =
+            HotkeyStateMachine::new(Duration::from_millis(150), Duration::from_millis(350));
+        sm.set_bindings(&[HotkeyBinding {
+            kind: HotkeyKind::PushToTalk,
+            accelerator: "Alt".into(),
+            double_tap: false,
+        }])
+        .unwrap();
+
+        let t0 = Instant::now();
+        sm.on_modifier_down(Modifiers::CTRL, t0);
+        sm.strip_synthetic_ctrl_for_altgr();
+        sm.on_modifier_down(Modifiers::ALT, t0 + Duration::from_millis(2));
+        let fired = sm.tick(t0 + Duration::from_millis(180));
+        assert_eq!(fired, vec![HotkeyEvent::Pressed(HotkeyKind::PushToTalk)]);
+
+        let up = sm.on_modifier_up(Modifiers::ALT, t0 + Duration::from_millis(450));
+        assert_eq!(
+            up.events,
+            vec![HotkeyEvent::Released(HotkeyKind::PushToTalk)]
+        );
+        assert!(!up.swallow);
         assert!(up.suppress_start_menu);
     }
 

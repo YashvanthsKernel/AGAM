@@ -1478,3 +1478,73 @@ async fn test_20_focus_change_prevents_paste_across_polish_command_and_undo_poli
         shutdown(handle, task).await;
     }
 }
+
+#[tokio::test]
+async fn test_21_engine_registers_hotkeys_on_startup_and_reloads_on_config_change() {
+    let plat = editable_platform("Notepad", Some(""));
+    let store = Store::open_in_memory().await.unwrap();
+    let cfg = Config::default();
+
+    let (handle, task) = EngineBuilder::new(cfg.clone(), plat.clone(), store)
+        .audio_capture(Arc::new(MockAudioCapture::with_samples(vec![0.1; 800])))
+        .spawn();
+
+    // Wait until Engine::run() finishes startup registration.
+    tokio::time::timeout(Duration::from_secs(2), async {
+        loop {
+            if !plat.hotkeys.registered_bindings().is_empty() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("engine should register global hotkeys on startup");
+
+    let initial = plat.hotkeys.registered_bindings();
+    assert_eq!(initial.len(), 5, "expected all 5 hotkey bindings");
+    assert_eq!(initial[0].kind, HotkeyKind::PushToTalk);
+    assert_eq!(initial[0].accelerator, "Ctrl+Super");
+    assert!(!initial[0].double_tap);
+    assert_eq!(initial[1].kind, HotkeyKind::HandsFree);
+    assert_eq!(initial[1].accelerator, "Ctrl+Super");
+    assert!(initial[1].double_tap);
+    assert_eq!(initial[2].kind, HotkeyKind::Polish);
+    assert_eq!(initial[3].kind, HotkeyKind::Scratchpad);
+    assert_eq!(initial[4].kind, HotkeyKind::Cancel);
+    assert_eq!(initial[4].accelerator, "Escape");
+
+    // ReloadConfig with push_to_talk = "Alt" re-registers immediately.
+    let mut updated_cfg = cfg;
+    updated_cfg.hotkeys.push_to_talk = "Alt".into();
+    updated_cfg.hotkeys.hold_threshold_ms = 220;
+    handle
+        .send(EngineCommand::ReloadConfig(Box::new(updated_cfg)))
+        .await
+        .unwrap();
+
+    tokio::time::timeout(Duration::from_secs(2), async {
+        loop {
+            let cur = plat.hotkeys.registered_bindings();
+            if cur
+                .iter()
+                .any(|b| b.kind == HotkeyKind::PushToTalk && b.accelerator == "Alt")
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("ReloadConfig should re-register PushToTalk with Alt");
+
+    let reloaded = plat.hotkeys.registered_bindings();
+    assert_eq!(reloaded.len(), 5);
+    assert!(
+        reloaded
+            .iter()
+            .any(|b| b.kind == HotkeyKind::PushToTalk && b.accelerator == "Alt")
+    );
+
+    shutdown(handle, task).await;
+}
