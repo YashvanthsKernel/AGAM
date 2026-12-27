@@ -72,6 +72,13 @@ impl Default for RecorderConfig {
     }
 }
 
+/// Report describing artifacts recovered or skipped during [`ChunkedRecorder::recover_with_report`].
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct RecoveryReport {
+    pub adopted_orphans: Vec<String>,
+    pub skipped_unreadable: Vec<String>,
+}
+
 /// Dual-stream crash-safe chunked meeting recorder.
 ///
 /// Writes incremental 16-bit mono PCM WAV chunk files for both the local microphone (`Mic`)
@@ -132,11 +139,24 @@ impl ChunkedRecorder {
         Ok(recorder)
     }
 
+    /// Read a session's `manifest.json` without mutating files or adopting orphans.
+    pub fn peek_manifest(session_dir: impl AsRef<Path>) -> Result<SessionManifest> {
+        let manifest_path = session_dir.as_ref().join(MANIFEST_FILE);
+        let raw = fs::read_to_string(&manifest_path)?;
+        Ok(serde_json::from_str(&raw)?)
+    }
+
     /// Recover an existing session directory after a crash or restart.
     ///
     /// Reads `manifest.json` if present, then scans the directory for any orphaned
     /// `mic_*.wav` / `loop_*.wav` chunk files not yet recorded in the manifest.
     pub fn recover(session_dir: impl AsRef<Path>) -> Result<Self> {
+        let (rec, _) = Self::recover_with_report(session_dir)?;
+        Ok(rec)
+    }
+
+    /// Recover an existing session directory and return a report of adopted/skipped chunks.
+    pub fn recover_with_report(session_dir: impl AsRef<Path>) -> Result<(Self, RecoveryReport)> {
         let dir = session_dir.as_ref().to_path_buf();
         let manifest_path = dir.join(MANIFEST_FILE);
         if !manifest_path.exists() {
@@ -147,6 +167,7 @@ impl ChunkedRecorder {
         }
         let raw = fs::read_to_string(&manifest_path)?;
         let mut manifest: SessionManifest = serde_json::from_str(&raw)?;
+        let mut report = RecoveryReport::default();
 
         let mut known_files: HashSet<String> = manifest
             .chunks
@@ -168,14 +189,18 @@ impl ChunkedRecorder {
                     Ok(sample_count) if sample_count > 0 => {
                         orphans.push((channel, index, fname, sample_count));
                     }
-                    Ok(_) => {}
+                    Ok(_) => {
+                        report.skipped_unreadable.push(fname);
+                    }
                     Err(e) => {
                         warn!(file = %fname, error = %e, "skipping unreadable orphan chunk");
+                        report.skipped_unreadable.push(fname);
                     }
                 }
             }
         }
         orphans.sort_by_key(|(_, idx, fname, _)| (*idx, fname.clone()));
+        report.skipped_unreadable.sort();
 
         let mut mic_samples_total = manifest
             .chunks
@@ -222,6 +247,7 @@ impl ChunkedRecorder {
                 }
             };
             known_files.insert(file_name.clone());
+            report.adopted_orphans.push(file_name.clone());
             manifest.chunks.push(ChunkMeta {
                 index,
                 channel,
@@ -248,7 +274,15 @@ impl ChunkedRecorder {
             next_loop_index,
         };
         rec.persist_manifest()?;
-        Ok(rec)
+        Ok((rec, report))
+    }
+
+    /// Persist a finalized recovery state to `manifest.json` so subsequent startups
+    /// do not recover or duplicate this session again.
+    pub fn mark_recovered(&mut self, stopped_at_ms: i64, state: MeetingState) -> Result<()> {
+        self.manifest.stopped_at_ms = Some(stopped_at_ms);
+        self.manifest.state = state;
+        self.persist_manifest()
     }
 
     pub fn session_dir(&self) -> &Path {

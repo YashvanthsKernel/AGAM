@@ -17,7 +17,7 @@ This runbook covers building, verifying, drafting, rolling back, and hotfixing p
 ## Building a Local Windows Release Bundle
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File scripts/release-windows.ps1 -Version 1.3.0
+powershell -ExecutionPolicy Bypass -File scripts/release-windows.ps1 -Version 1.3.2
 ```
 (Also compatible with `pwsh`. Outputs staged under `dist/v<version>/`.)
 
@@ -47,7 +47,7 @@ Outputs staged under `dist/v<version>/`:
 ## Publishing a Release
 
 1. Push the release tag `vX.Y.Z` (never force-push an existing tag).
-2. `release-windows.yml` validates `tag == Cargo.toml version`, builds with `--locked` and `--remap-path-prefix`, runs tests, packages the installer, and creates a **draft** GitHub Release.
+2. `release-windows.yml` validates `tag == Cargo.toml version`, builds with `--locked`, `/O2 /Ob2 /DNDEBUG`, `GGML_NATIVE=OFF`, and `--remap-path-prefix`, runs tests, packages the installer, and publishes the release publicly on tag push (`draft: false`, `prerelease: false`, labeled **`(Unsigned)`**). Manual `workflow_dispatch` defaults to `publish_public: false` (draft).
 3. Smoke-test the downloaded installer on a clean Windows user account:
    - Install to `%LOCALAPPDATA%\Programs\Agam` (zero UAC prompt).
    - Launch from Start Menu shortcut; verify `agam.exe --headless-smoke`.

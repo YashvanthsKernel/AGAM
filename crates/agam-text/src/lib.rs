@@ -2,6 +2,7 @@ pub mod casing;
 pub mod commands;
 pub mod dictionary;
 pub mod diff;
+pub mod eval;
 pub mod fillers;
 pub mod itn;
 mod protected;
@@ -13,6 +14,10 @@ use serde::{Deserialize, Serialize};
 pub use casing::{capitalize_text, format_casing_and_whitespace, normalize_whitespace};
 pub use commands::{apply_commands, default_voice_commands};
 pub use dictionary::apply_dictionary;
+pub use eval::{
+    CriticalTokenReport, character_error_rate, check_critical_tokens, normalize_english,
+    word_error_rate,
+};
 pub use fillers::{FillerConfig, remove_fillers_and_repeats};
 pub use itn::{ItnConfig, normalize_itn};
 pub use snippets::{expand_snippets, find_exact_snippet};

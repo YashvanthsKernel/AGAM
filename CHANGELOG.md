@@ -5,6 +5,34 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Sem
 
 ## [Unreleased]
 
+## [1.3.2] - 2026-12-27
+
+### Fixed
+- **AG-02 (NSIS uninstall while in tray):** Added graceful `AgamLifecycleWindow` `WM_CLOSE` shutdown loop (5 s wait + `taskkill` fallback) to `Section "Uninstall"` in `packaging/windows/agam.nsi` so uninstalling while parked in the tray cleanly closes Agam and removes `agam.exe`.
+- **AG-03 (Isolated model CLI & safe downloads):** Added `--models-dir <PATH>` on `agam-cli models` subcommands and regression tests ensuring corrupt/mismatched downloads never overwrite valid installed models.
+- **AG-04 (Focus-change & stale-completion guards):** Combined `GetForegroundWindow()` with `GetGUIThreadInfo` `hwndFocus` (`combine_target_ids`) to detect both window and child-control focus switches, and added monotonic `request_seq` fencing in `AgamEngine` to prevent stale async completions from mutating state or inserting delayed text.
+- **AG-08 (Keyboard row reachability & recovery):** Added `FocusScope` keyboard reachability with visible focus rings on Home dictation row actions (`Play`/`Stop`, `Copy`, `Archive`, `Delete`), clean audio-absent states, mic-test stop on view leave, and actionable error recovery copy.
+- **AG-09 (Crash-safe meeting recovery on startup):** Wired idempotent `ChunkedRecorder::recover()` at `AgamEngine::run()` startup with single-record persistence and crash-recovery metadata.
+
+### Added
+- **AG-07 (Multilingual evaluation scoring):** Added `agam_text::eval` (`normalize_english`, `word_error_rate`, Unicode-safe `character_error_rate`, `check_critical_tokens`) covering English, Tamil, Tanglish, numbers, negations, and identifiers.
+
+### Changed
+- **AG-05 & AG-10 (Docs, privacy honesty & public release workflow):** Clarified logical deletion vs forensic erasure in `PRIVACY.md` (`DELETE FROM history`, `history_ad` trigger clears FTS5, row WAV blob deleted without `PRAGMA secure_delete = ON` or `VACUUM`) and clarified opt-in cloud LLM usage; added missing `[1.3.1]` changelog entry; updated `README.md`, `docs/PROVENANCE.md`, `THIRD_PARTY_NOTICES.md`, `docs/RELEASE_RUNBOOK.md`, and `docs/SBOM.json` to `1.3.2`; updated `.github/workflows/release-windows.yml` to publish tagged releases publicly (`draft: false`, `prerelease: false`) with explicit `(Unsigned)` labeling and a `publish_public` toggle on `workflow_dispatch`.
+
+### Verified (`v1.3.2` Release Gate)
+- **Tests:** **`161/161` passed** (`cargo test --workspace --locked`, 0 failed, 0 ignored); `fmt` & `clippy -D warnings` clean.
+- **5-minute tray-only idle soak (`--tray-only`, `whisper-base`):** **`0.357%`** 1-core (`0.0223%` 16T), `80.94 MiB` private RAM, `0 B` idle disk writes, `0%` GPU, zero leaks (`docs/perf/v132_benchmarks.json`).
+- **Whisper `short_command.wav` & Win32 `EDIT` paste-readback:** `1,396 ms` p50 (`~1,405 ms` total release-to-visible-text), `5/5` exact matches, `7.40 ms` median `Ctrl+V` → `WM_GETTEXT`, clipboard sentinel restored.
+- **Graceful tray uninstall:** `uninstall.exe /S` while parked in tray closed `AgamLifecycleWindow` cleanly (`EXE_REMOVED=True`, `OFL_REMOVED=True`, `DB_PRESERVED=True`, `STRAY_PROCS=0`).
+
+## [1.3.1] - 2026-12-27
+
+### Fixed
+- **Global hotkey registration (`04d23bc`):** Wired `AgamEngine::register_hotkeys()` at startup and on `ReloadConfig` (previously `platform.hotkeys().register()` had zero call sites, preventing `WH_KEYBOARD_LL` from starting).
+- **Windows `Alt` / `AltGr` / modifier release:** Added dummy `VK 0xE8` menu suppression for `Alt` and `Super`, stopped swallowing modifier `KEYUP` events, stripped synthetic `VK_LCONTROL` before `VK_RMENU` (`AltGr`), and added `HotkeyService::set_hold_threshold_ms`.
+- **Model downloads & `silero-vad-v5` SHA-256:** Updated `silero-vad-v5` to verified upstream `v5.1.2` SHA-256 (`2623a2953f6ff3d2c1e61740c6cdb7168133479b267dfef114a4a3cc5bdd788f`), verified all 6 Whisper HF LFS digests, added RAII per-model in-flight download dedup + contextual file `io::Error` messages, instant UI `Downloading…` state, recommended-first model sorting, danger-colored error text, and 3 s overlay error feedback.
+
 ## [1.3.0] - 2026-12-27
 
 ### Added

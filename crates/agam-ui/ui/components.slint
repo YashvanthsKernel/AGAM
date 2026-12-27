@@ -638,19 +638,41 @@ export component RowIconBtn inherits Rectangle {
     in property <bool> danger: false;
     in property <bool> active: false;
     in property <bool> enabled: true;
+    in property <string> accessible-name: "";
+    out property <bool> has-focus: focus.has-focus;
     callback clicked();
+    callback focus-changed(bool);
 
     width: 28px;
     height: 28px;
     border-radius: Theme.radius-xs;
     background: !root.enabled ? transparent
         : root.active ? Theme.bg-nav-active
-        : touch.has-hover ? (root.danger ? Theme.danger-soft : Theme.bg-hover)
+        : (touch.has-hover || focus.has-focus) ? (root.danger ? Theme.danger-soft : Theme.bg-hover)
         : transparent;
-    border-width: root.active ? 1px : 0px;
-    border-color: Theme.border;
+    border-width: focus.has-focus ? 1.5px : (root.active ? 1px : 0px);
+    border-color: focus.has-focus
+        ? (Theme.dark-mode ? Theme.brand-yellow : Theme.ink-primary)
+        : Theme.border;
 
-    animate background { duration: 100ms; }
+    accessible-role: button;
+    accessible-label: root.accessible-name;
+
+    animate background, border-color { duration: 100ms; }
+
+    focus := FocusScope {
+        enabled: root.enabled;
+        changed has-focus => {
+            root.focus-changed(self.has-focus);
+        }
+        key-pressed(ev) => {
+            if (ev.text == Key.Return || ev.text == " ") {
+                root.clicked();
+                return accept;
+            }
+            return reject;
+        }
+    }
 
     Image {
         width: 15px;
@@ -659,8 +681,8 @@ export component RowIconBtn inherits Rectangle {
         y: (parent.height - self.height) / 2;
         source: root.icon;
         colorize: !root.enabled ? Theme.ink-secondary.with-alpha(0.4)
-            : (root.danger && touch.has-hover) ? Theme.danger
-            : root.active ? Theme.ink-primary
+            : (root.danger && (touch.has-hover || focus.has-focus)) ? Theme.danger
+            : (root.active || focus.has-focus) ? Theme.ink-primary
             : Theme.ink-secondary;
     }
 

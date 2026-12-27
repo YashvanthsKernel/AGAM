@@ -16,7 +16,8 @@ use windows::Win32::UI::Accessibility::{
     UIA_EditControlTypeId, UIA_TextPatternId, UIA_ValuePatternId,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetForegroundWindow, GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId,
+    GUITHREADINFO, GetForegroundWindow, GetGUIThreadInfo, GetWindowTextLengthW, GetWindowTextW,
+    GetWindowThreadProcessId,
 };
 use windows::core::{BSTR, Interface, PWSTR};
 
@@ -70,14 +71,44 @@ impl Default for WindowsContextService {
     }
 }
 
-/// Return the current foreground window handle (`HWND`) as an opaque `u64`, if any.
+/// Combine top-level foreground `HWND` and focused child `HWND` into a single target token.
+///
+/// Falls back to `top_hwnd` when `focus_hwnd == 0`. Distinguishes both top-level window switches
+/// (e.g., two windows of the same app) and child-control focus switches within one window.
+pub fn combine_target_ids(top_hwnd: u64, focus_hwnd: u64) -> u64 {
+    if focus_hwnd == 0 {
+        return top_hwnd;
+    }
+    if top_hwnd <= u32::MAX as u64 && focus_hwnd <= u32::MAX as u64 {
+        (top_hwnd << 32) | focus_hwnd
+    } else {
+        top_hwnd.rotate_left(17) ^ focus_hwnd.wrapping_mul(0x9E37_79B9_7F4A_7C15)
+    }
+}
+
+/// Return the current foreground window + focused child control handle as an opaque `u64`, if any.
 pub(crate) fn active_foreground_window_id() -> Option<u64> {
     let hwnd = unsafe { GetForegroundWindow() };
     if hwnd.0.is_null() {
-        None
-    } else {
-        Some(hwnd.0 as usize as u64)
+        return None;
     }
+    let top_id = hwnd.0 as usize as u64;
+    let thread_id = unsafe { GetWindowThreadProcessId(hwnd, None) };
+    let focus_id = if thread_id != 0 {
+        let mut info = GUITHREADINFO {
+            cbSize: std::mem::size_of::<GUITHREADINFO>() as u32,
+            ..Default::default()
+        };
+        if unsafe { GetGUIThreadInfo(thread_id, &mut info) }.is_ok() && !info.hwndFocus.0.is_null()
+        {
+            info.hwndFocus.0 as usize as u64
+        } else {
+            0
+        }
+    } else {
+        0
+    };
+    Some(combine_target_ids(top_id, focus_id))
 }
 
 impl ContextService for WindowsContextService {
@@ -432,4 +463,38 @@ fn head_chars(s: &str, max_chars: usize) -> String {
 
 fn non_empty(s: String) -> Option<String> {
     if s.is_empty() { None } else { Some(s) }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn combine_target_ids_distinguishes_windows_and_child_focus() {
+        assert_eq!(combine_target_ids(0x1234, 0), 0x1234);
+        assert_eq!(
+            combine_target_ids(0x1234, 0x5678),
+            combine_target_ids(0x1234, 0x5678)
+        );
+        // Same top-level window, different child focus control -> distinct target token.
+        assert_ne!(
+            combine_target_ids(0x1234, 0x5678),
+            combine_target_ids(0x1234, 0x5679)
+        );
+        // Different top-level window, same child focus value -> distinct target token.
+        assert_ne!(
+            combine_target_ids(0x1234, 0x5678),
+            combine_target_ids(0x1235, 0x5678)
+        );
+        // Non-zero child focus never collides with zero-focus fallback.
+        assert_ne!(
+            combine_target_ids(0x1234, 0x5678),
+            combine_target_ids(0x1234, 0)
+        );
+        // High-bit 64-bit synthetic handles still distinguish cleanly.
+        assert_ne!(
+            combine_target_ids(0x0001_0000_0000_1234, 0x0001_0000_0000_5678),
+            combine_target_ids(0x0001_0000_0000_1234, 0x0001_0000_0000_5679)
+        );
+    }
 }

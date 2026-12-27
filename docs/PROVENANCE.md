@@ -1,6 +1,6 @@
 # Agam Open-Source, Security & Provenance Audit
 
-> **Status:** Updated for **`v1.3.0`** (repository: `https://github.com/YashvanthsKernel/AGAM`).  
+> **Status:** Updated for **`v1.3.2`** (repository: `https://github.com/YashvanthsKernel/AGAM`).  
 > **Policy:** No personal usernames, secrets, recordings, or private transcripts are printed in this document.
 
 ## Summary
@@ -68,7 +68,7 @@ Agam does **not** bundle model weights in the repository or installer. Optional 
 
 | Model ID | Upstream License | Catalog Tier | SHA-256 Status |
 | --- | --- | --- | --- |
-| `silero-vad-v5` | MIT | Default | **Verified** (`1a153a22...8788e3`) |
+| `silero-vad-v5` | MIT | Default | **Verified** (`2623a295...788f`) |
 | `whisper-tiny-en` | MIT | Default | **Verified** (`921e4cf8...920b1f`) |
 | `whisper-tiny` | MIT | Default | **Verified** (`be07e048...6e1b21`) |
 | `whisper-base-en` | MIT | Default | **Verified** (`a03779c8...6d002`) |

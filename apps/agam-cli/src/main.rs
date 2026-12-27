@@ -154,16 +154,34 @@ enum ToneChoice {
 #[derive(Debug, Subcommand)]
 enum ModelAction {
     /// List catalog models and local installation status.
-    List,
+    List {
+        /// Optional override for the local models directory.
+        #[arg(long)]
+        models_dir: Option<PathBuf>,
+    },
     /// Download a model by catalog ID with SHA-256 verification.
     Pull {
         /// Catalog model ID (e.g. silero-vad-v5, whisper-base).
         id: String,
+        /// Optional override for the local models directory.
+        #[arg(long)]
+        models_dir: Option<PathBuf>,
     },
     /// Verify local SHA-256 integrity for one model or all installed models.
     Verify {
         /// Optional catalog model ID to verify.
         id: Option<String>,
+        /// Optional override for the local models directory.
+        #[arg(long)]
+        models_dir: Option<PathBuf>,
+    },
+    /// Remove an installed or partial model by catalog ID.
+    Rm {
+        /// Catalog model ID to remove.
+        id: String,
+        /// Optional override for the local models directory.
+        #[arg(long)]
+        models_dir: Option<PathBuf>,
     },
 }
 
@@ -1343,10 +1361,17 @@ async fn cmd_refine(
 
 async fn cmd_models(paths: &AppPaths, action: ModelAction) -> anyhow::Result<()> {
     let catalog = ModelCatalog::embedded()?;
-    let manager = ModelManager::new(paths.models_dir.clone(), catalog)?;
+    let override_dir = match &action {
+        ModelAction::List { models_dir }
+        | ModelAction::Pull { models_dir, .. }
+        | ModelAction::Verify { models_dir, .. }
+        | ModelAction::Rm { models_dir, .. } => models_dir.clone(),
+    };
+    let models_dir = override_dir.unwrap_or_else(|| paths.models_dir.clone());
+    let manager = ModelManager::new(models_dir, catalog)?;
 
     match action {
-        ModelAction::List => {
+        ModelAction::List { .. } => {
             let statuses = manager.list_statuses().await?;
             println!(
                 "{:<28} {:<12} {:>10} {:<14} DISPLAY NAME",
@@ -1372,7 +1397,7 @@ async fn cmd_models(paths: &AppPaths, action: ModelAction) -> anyhow::Result<()>
                 );
             }
         }
-        ModelAction::Pull { id } => {
+        ModelAction::Pull { id, .. } => {
             let (tx, mut rx) = mpsc::channel::<agam_models::DownloadProgress>(64);
             let progress_task = tokio::spawn(async move {
                 while let Some(p) = rx.recv().await {
@@ -1398,7 +1423,7 @@ async fn cmd_models(paths: &AppPaths, action: ModelAction) -> anyhow::Result<()>
             let _ = progress_task.await;
             println!("Installed '{id}' at {}", path.display());
         }
-        ModelAction::Verify { id } => {
+        ModelAction::Verify { id, .. } => {
             let targets = if let Some(target_id) = id {
                 vec![(target_id.clone(), manager.status(&target_id).await?)]
             } else {
@@ -1434,6 +1459,10 @@ async fn cmd_models(paths: &AppPaths, action: ModelAction) -> anyhow::Result<()>
             if corrupt > 0 {
                 bail!("{corrupt} model(s) failed integrity verification");
             }
+        }
+        ModelAction::Rm { id, .. } => {
+            manager.remove(&id).await?;
+            println!("Removed '{id}'");
         }
     }
 

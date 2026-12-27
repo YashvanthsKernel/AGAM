@@ -15,12 +15,12 @@ use agam_llm::guardrails::{
 use agam_llm::{PolishRequest, RefineRequest, RefinerRegistry};
 use agam_meeting::{
     AcousticEmbedder, AudioChannel, ChunkedRecorder, DiarizationConfig, Diarizer, MeetingDetector,
-    ProcessObservation, RecorderConfig, finalize_meeting,
+    MeetingState, ProcessObservation, RecorderConfig, finalize_meeting,
 };
 use agam_platform::{HotkeyBinding, HotkeyEvent, HotkeyKind, InsertStrategy, Platform};
 use agam_store::{
-    DictionaryEntry as StoreDictionaryEntry, HistoryRecord, NoteRecord, PolishRecord, Store,
-    count_words, now_ms,
+    DictionaryEntry as StoreDictionaryEntry, HistoryRecord, MeetingRecord, NoteRecord,
+    PolishRecord, Store, count_words, now_ms,
 };
 use agam_text::TextProcessor;
 use tokio::sync::{broadcast, mpsc};
@@ -231,6 +231,9 @@ pub struct AgamEngine {
     mode: DictationMode,
     paused: bool,
     asr_available: bool,
+    /// Monotonic generation counter incremented on capture start, cancel, and shutdown
+    /// so stale async completions can never mutate state or insert delayed text.
+    request_seq: u64,
     last_dictated_text: Option<String>,
     last_dictated_app_name: String,
     last_dictated_window_id: Option<u64>,
@@ -290,6 +293,7 @@ impl AgamEngine {
             mode: DictationMode::Dictation,
             paused: false,
             asr_available: false,
+            request_seq: 0,
             last_dictated_text: None,
             last_dictated_app_name: String::new(),
             last_dictated_window_id: None,
@@ -320,6 +324,9 @@ impl AgamEngine {
 
         // Register OS global hotkeys so push-to-talk / hands-free / polish / cancel fire live.
         self.register_hotkeys();
+
+        // Recover any meeting recordings left in Recording/Paused state after a crash/restart.
+        self.recover_interrupted_meetings().await;
 
         let mut maintenance_tick = tokio::time::interval(
             self.options
@@ -472,6 +479,101 @@ impl AgamEngine {
 
     fn emit(&self, event: AgamEvent) {
         let _ = self.event_tx.send(event);
+    }
+
+    fn next_request_seq(&mut self) -> u64 {
+        self.request_seq = self.request_seq.wrapping_add(1);
+        self.request_seq
+    }
+
+    async fn recover_interrupted_meetings(&mut self) {
+        let dir = self.options.meetings_dir.clone();
+        if !dir.is_dir() {
+            return;
+        }
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            return;
+        };
+        let mut session_dirs: Vec<std::path::PathBuf> = entries
+            .filter_map(|e| e.ok().map(|entry| entry.path()))
+            .filter(|p| p.is_dir() && p.join("manifest.json").is_file())
+            .collect();
+        session_dirs.sort();
+
+        for session_dir in session_dirs {
+            let Ok(manifest) = ChunkedRecorder::peek_manifest(&session_dir) else {
+                tracing::warn!(path = %session_dir.display(), "skipping unreadable meeting manifest");
+                continue;
+            };
+            if !matches!(
+                manifest.state,
+                MeetingState::Recording | MeetingState::Paused
+            ) {
+                continue;
+            }
+
+            let Ok((mut recorder, report)) = ChunkedRecorder::recover_with_report(&session_dir)
+            else {
+                tracing::warn!(path = %session_dir.display(), "failed to recover interrupted meeting");
+                continue;
+            };
+            let rec_manifest = recorder.manifest().clone();
+            let chunk_count = rec_manifest.chunks.len();
+            let ended_at = now_ms();
+            let target_state = if chunk_count > 0 {
+                MeetingState::Completed
+            } else {
+                MeetingState::Failed
+            };
+
+            let mut summary = format!(
+                "Recovered interrupted meeting session ({chunk_count} chunk(s) preserved)."
+            );
+            if !report.adopted_orphans.is_empty() {
+                summary.push_str(&format!(
+                    "\n\nAdopted orphaned chunks: {}.",
+                    report.adopted_orphans.join(", ")
+                ));
+            }
+            if !report.skipped_unreadable.is_empty() {
+                summary.push_str(&format!(
+                    "\n\nSkipped unreadable chunks: {}.",
+                    report.skipped_unreadable.join(", ")
+                ));
+            }
+
+            let record = MeetingRecord {
+                id: rec_manifest.meeting_id.clone(),
+                title: rec_manifest.title.clone(),
+                started_at: rec_manifest.started_at_ms,
+                ended_at: Some(ended_at),
+                audio_path: Some(session_dir.display().to_string()),
+                summary_md: Some(summary),
+                language: None,
+            };
+            if let Err(e) = self.store.create_meeting(record).await {
+                tracing::warn!(
+                    meeting_id = %rec_manifest.meeting_id,
+                    error = %e,
+                    "failed to persist recovered meeting record"
+                );
+            }
+            if let Err(e) = recorder.mark_recovered(ended_at, target_state) {
+                tracing::warn!(
+                    meeting_id = %rec_manifest.meeting_id,
+                    error = %e,
+                    "failed to update recovered meeting manifest state"
+                );
+            } else {
+                tracing::info!(
+                    meeting_id = %rec_manifest.meeting_id,
+                    chunks = chunk_count,
+                    orphans = report.adopted_orphans.len(),
+                    skipped = report.skipped_unreadable.len(),
+                    "recovered interrupted meeting session"
+                );
+            }
+        }
     }
 
     fn register_hotkeys(&self) {
@@ -861,6 +963,7 @@ impl AgamEngine {
         if self.capture.is_some() || self.arming.is_some() {
             return;
         }
+        self.next_request_seq();
 
         // Refuse to open the mic or enter Listening when no ASR backend is installed/available.
         let asr_ready = check_any_asr_available(
@@ -1066,6 +1169,7 @@ impl AgamEngine {
     }
 
     fn cancel_active_capture(&mut self) {
+        self.next_request_seq();
         self.arming = None;
         if let Some(mut cap) = self.capture.take() {
             if let Some(mut stream) = cap.stream.take() {
@@ -1125,6 +1229,7 @@ impl AgamEngine {
         let all_dict_entries = self.store.list_dictionary(false).await.unwrap_or_default();
         let (dict_entries, snippets, hotwords) = convert_dictionary_entries(&all_dict_entries);
 
+        let req_seq = self.request_seq;
         // 1. Transcribe (cancellable via Cancel / Escape / Shutdown).
         self.set_state(DictationState::Transcribing);
         let asr_opts = AsrOptions {
@@ -1167,6 +1272,7 @@ impl AgamEngine {
             },
             cancelled = self.wait_for_cancel() => {
                 cancel_flag.store(true, std::sync::atomic::Ordering::Release);
+                self.next_request_seq();
                 if cancelled {
                     self.set_state(DictationState::Cancelled);
                     self.settle_to_idle().await;
@@ -1175,6 +1281,9 @@ impl AgamEngine {
                 return;
             }
         };
+        if self.request_seq != req_seq {
+            return;
+        }
         let lat_asr_ms = asr_started.elapsed().as_millis() as u64;
         let asr_engine = transcript.engine.to_string();
         let asr_text = transcript.text;
@@ -1310,6 +1419,7 @@ impl AgamEngine {
         lat_asr_ms: u64,
         total_started: Instant,
     ) {
+        let req_seq = self.request_seq;
         // 3. Optional LLM refine (cancellable via Escape / Cancel / Shutdown)
         self.set_state(DictationState::Refining);
         let refine_fut = run_refine_with_guardrail(
@@ -1324,6 +1434,7 @@ impl AgamEngine {
         let (final_text, llm_engine, lat_llm_ms) = tokio::select! {
             res = refine_fut => res,
             cancelled = self.wait_for_cancel() => {
+                self.next_request_seq();
                 if cancelled {
                     self.set_state(DictationState::Cancelled);
                     self.settle_to_idle().await;
@@ -1331,6 +1442,9 @@ impl AgamEngine {
                 return;
             }
         };
+        if self.request_seq != req_seq {
+            return;
+        }
 
         // 4. Insert text (or ClipboardOnly fallback when target is not editable or focus shifted)
         self.set_state(DictationState::Inserting);
@@ -1602,6 +1716,7 @@ impl AgamEngine {
                 }
             },
             cancelled = self.wait_for_cancel() => {
+                self.next_request_seq();
                 if cancelled {
                     self.set_state(DictationState::Cancelled);
                     self.settle_to_idle().await;
@@ -1722,6 +1837,7 @@ impl AgamEngine {
                 }
             },
             cancelled = self.wait_for_cancel() => {
+                self.next_request_seq();
                 if cancelled {
                     self.set_state(DictationState::Cancelled);
                     self.settle_to_idle().await;

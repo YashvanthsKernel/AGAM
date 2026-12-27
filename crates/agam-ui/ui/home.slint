@@ -453,8 +453,12 @@ export component HomeView inherits Rectangle {
                             vertical-stretch: 1;
 
                             for item in root.items : Rectangle {
-                                property <bool> show-actions: row-touch.has-hover || item.playing;
-                                background: row-touch.has-hover ? Theme.bg-subtle : transparent;
+                                property <bool> play-focused: false;
+                                property <bool> any-action-focused:
+                                    play-focused || copy-btn.has-focus || archive-btn.has-focus || delete-btn.has-focus;
+                                property <bool> show-actions:
+                                    row-touch.has-hover || any-action-focused || item.playing;
+                                background: (row-touch.has-hover || any-action-focused) ? Theme.bg-subtle : transparent;
                                 border-radius: Theme.radius-xs;
 
                                 animate background { duration: 100ms; }
@@ -507,7 +511,7 @@ export component HomeView inherits Rectangle {
                                             }
                                         }
 
-                                        // Hover-revealed monochrome 28x28 SVG icon actions
+                                        // Hover- & keyboard-focus-revealed monochrome 28x28 SVG icon actions
                                         HorizontalLayout {
                                             horizontal-stretch: 0;
                                             spacing: 2px;
@@ -521,21 +525,26 @@ export component HomeView inherits Rectangle {
                                                     ? @image-url("icons/stop.svg")
                                                     : @image-url("icons/play.svg");
                                                 active: item.playing;
+                                                accessible-name: item.playing ? "Stop playback" : "Play recording";
+                                                focus-changed(f) => { play-focused = f; }
                                                 clicked => { root.play-audio(item.id); }
                                             }
-                                            RowIconBtn {
+                                            copy-btn := RowIconBtn {
                                                 icon: @image-url("icons/copy.svg");
+                                                accessible-name: "Copy dictation";
                                                 clicked => { root.copy-item(item.text); }
                                             }
-                                            RowIconBtn {
+                                            archive-btn := RowIconBtn {
                                                 icon: @image-url("icons/archive.svg");
                                                 active: item.archived;
+                                                accessible-name: item.archived ? "Restore dictation" : "Archive dictation";
                                                 clicked => { root.archive-item(item.id, !item.archived); }
                                             }
                                             Rectangle { width: 6px; background: transparent; }
-                                            RowIconBtn {
+                                            delete-btn := RowIconBtn {
                                                 icon: @image-url("icons/trash.svg");
                                                 danger: true;
+                                                accessible-name: "Delete dictation";
                                                 clicked => { root.delete-item(item.id); }
                                             }
                                         }

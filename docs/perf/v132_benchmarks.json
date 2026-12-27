@@ -1,0 +1,382 @@
+{
+    "schema_version":  1,
+    "version":  "1.3.2",
+    "timestamp_utc":  "2026-12-27T06:30:24.7656751Z",
+    "git_commit":  "04d23bc001e82889fc05ab86e77866c803c7518b",
+    "git_dirty":  true,
+    "build_config":  "release /O2 /Ob2 /DNDEBUG GGML_NATIVE=OFF whisper-base default threads=(logical/2).clamp(2,8)=8 vad_trim=true audio_ctx=1500 no_timestamps=false",
+    "user_profile_note":  "Redacted as \u003cUSERPROFILE\u003e",
+    "idle_soak_5m":  {
+                         "soak_a_hub_open_300s":  [
+                                                      "SOAK|hub_open_300s|dur=301.62s|n=301|cpu=3.75s(1.243%1c/0.0777%all)|ws=133.706MiB(d=-0.961)|priv=94.346MiB(d=-2.937)|h=596.1(d=-7)|t=31-40|disk_d=0|gpu=0%/0MiB",
+                                                      {
+                                                          "name":  "hub_open_300s",
+                                                          "duration_s":  301.62,
+                                                          "samples":  301,
+                                                          "model_present":  false,
+                                                          "cpu_delta_s":  3.75,
+                                                          "cpu_1core_pct":  1.243,
+                                                          "cpu_total_pct":  0.0777,
+                                                          "ws_mean_mib":  133.706,
+                                                          "ws_delta_mib":  -0.961,
+                                                          "priv_mean_mib":  94.346,
+                                                          "priv_delta_mib":  -2.937,
+                                                          "handles_mean":  596.1,
+                                                          "handles_delta":  -7,
+                                                          "threads_min":  31,
+                                                          "threads_max":  40,
+                                                          "disk_write_start":  121149,
+                                                          "disk_write_delta":  0,
+                                                          "gpu_util_max_pct":  0,
+                                                          "gpu_vram_max_mib":  0
+                                                      }
+                                                  ],
+                         "soak_b_tray_only_300s":  [
+                                                       "SOAK|tray_only_300s_with_model|dur=301.58s|n=301|cpu=1.0781s(0.357%1c/0.0223%all)|ws=116.935MiB(d=0.316)|priv=80.935MiB(d=-0.215)|h=554.4(d=-13)|t=31-42|disk_d=0|gpu=0%/0MiB",
+                                                       {
+                                                           "name":  "tray_only_300s_with_model",
+                                                           "duration_s":  301.58,
+                                                           "samples":  301,
+                                                           "model_present":  true,
+                                                           "cpu_delta_s":  1.0781,
+                                                           "cpu_1core_pct":  0.357,
+                                                           "cpu_total_pct":  0.0223,
+                                                           "ws_mean_mib":  116.935,
+                                                           "ws_delta_mib":  0.316,
+                                                           "priv_mean_mib":  80.935,
+                                                           "priv_delta_mib":  -0.215,
+                                                           "handles_mean":  554.4,
+                                                           "handles_delta":  -13,
+                                                           "threads_min":  31,
+                                                           "threads_max":  42,
+                                                           "disk_write_start":  120869,
+                                                           "disk_write_delta":  0,
+                                                           "gpu_util_max_pct":  0,
+                                                           "gpu_vram_max_mib":  0
+                                                       }
+                                                   ],
+                         "stray_procs":  0
+                     },
+    "clipboard_paste_live":  {
+                                 "target":  "disposable Win32 EDIT control (WM_GETTEXT readback after Ctrl+V)",
+                                 "reps":  5,
+                                 "matches":  5,
+                                 "clip_set_ms":  [
+                                                     4.62,
+                                                     0.28,
+                                                     0.12,
+                                                     1.13,
+                                                     0.88
+                                                 ],
+                                 "clip_set_median_ms":  0.88,
+                                 "paste_readback_ms":  [
+                                                           8.63,
+                                                           6.69,
+                                                           7.96,
+                                                           6.54,
+                                                           7.4
+                                                       ],
+                                 "paste_readback_median_ms":  7.4,
+                                 "sentinel_restored":  true,
+                                 "estimated_total_release_to_visible_ms":  1404.6
+                             },
+    "short_command_n20":  {
+                              "label":  "short_command_n20",
+                              "status":  "ok",
+                              "wall_ms":  28798.1,
+                              "cpu_s":  217.375,
+                              "cold_load_ms":  344,
+                              "peak_ws_mib":  348.21,
+                              "peak_priv_mib":  834.93,
+                              "rows":  [
+                                           {
+                                               "fixture":  "short_command",
+                                               "engine":  "whisper-local",
+                                               "duration_ms":  2776,
+                                               "latency_ms":  1396,
+                                               "rtf":  0.503,
+                                               "wer":  0.571,
+                                               "speech_frames":  null,
+                                               "vad_match":  null,
+                                               "vad_short_circuited":  false,
+                                               "warm_latencies_ms":  [
+                                                                         1368.7019999999998,
+                                                                         1371.0224,
+                                                                         1371.6407,
+                                                                         1357.7626999999998,
+                                                                         1405.0328000000002,
+                                                                         1402.1595,
+                                                                         1438.8373,
+                                                                         1379.4585,
+                                                                         1397.2583,
+                                                                         1395.3774,
+                                                                         1396.2776999999999,
+                                                                         1375.1072,
+                                                                         1370.8112999999998,
+                                                                         1376.1724,
+                                                                         1526.4627,
+                                                                         1368.9457,
+                                                                         1402.9832,
+                                                                         1530.3648,
+                                                                         1412.8781999999999,
+                                                                         1744.3165999999999
+                                                                     ],
+                                               "p50_ms":  1396.278,
+                                               "p95_ms":  1530.365,
+                                               "min_ms":  1357.763,
+                                               "max_ms":  1744.317,
+                                               "status":  "ok",
+                                               "preview":  "ship the single-writer SQ Lite patch period."
+                                           }
+                                       ]
+                          },
+    "edge_n5":  {
+                    "label":  "edge_n5",
+                    "status":  "ok",
+                    "wall_ms":  18926.3,
+                    "cpu_s":  141.625,
+                    "cold_load_ms":  148,
+                    "peak_ws_mib":  348.18,
+                    "peak_priv_mib":  835.04,
+                    "rows":  [
+                                 {
+                                     "fixture":  "silence_2s",
+                                     "engine":  "whisper-local",
+                                     "duration_ms":  2000,
+                                     "latency_ms":  0,
+                                     "rtf":  0.0,
+                                     "wer":  null,
+                                     "speech_frames":  0,
+                                     "vad_match":  true,
+                                     "vad_short_circuited":  true,
+                                     "warm_latencies_ms":  [
+                                                               0.0,
+                                                               0.0,
+                                                               0.0,
+                                                               0.0,
+                                                               0.0
+                                                           ],
+                                     "p50_ms":  0.0,
+                                     "p95_ms":  0.0,
+                                     "min_ms":  0.0,
+                                     "max_ms":  0.0,
+                                     "status":  "ok",
+                                     "preview":  ""
+                                 },
+                                 {
+                                     "fixture":  "immediate_speech",
+                                     "engine":  "whisper-local",
+                                     "duration_ms":  2505,
+                                     "latency_ms":  1466,
+                                     "rtf":  0.585,
+                                     "wer":  0.143,
+                                     "speech_frames":  null,
+                                     "vad_match":  null,
+                                     "vad_short_circuited":  false,
+                                     "warm_latencies_ms":  [
+                                                               1466.2709,
+                                                               1391.0655000000002,
+                                                               1482.2974,
+                                                               1465.3111999999999,
+                                                               1520.5626
+                                                           ],
+                                     "p50_ms":  1466.271,
+                                     "p95_ms":  1520.563,
+                                     "min_ms":  1391.066,
+                                     "max_ms":  1520.563,
+                                     "status":  "ok",
+                                     "preview":  "Start capturing from the very first syllable."
+                                 },
+                                 {
+                                     "fixture":  "rapid_release",
+                                     "engine":  "whisper-local",
+                                     "duration_ms":  100,
+                                     "latency_ms":  750,
+                                     "rtf":  7.5,
+                                     "wer":  1.0,
+                                     "speech_frames":  null,
+                                     "vad_match":  null,
+                                     "vad_short_circuited":  false,
+                                     "warm_latencies_ms":  [
+                                                               731.8619,
+                                                               711.155,
+                                                               780.3897,
+                                                               824.9929999999999,
+                                                               750.0930999999999
+                                                           ],
+                                     "p50_ms":  750.093,
+                                     "p95_ms":  824.993,
+                                     "min_ms":  711.155,
+                                     "max_ms":  824.993,
+                                     "status":  "ok",
+                                     "preview":  ""
+                                 },
+                                 {
+                                     "fixture":  "final_syllable",
+                                     "engine":  "whisper-local",
+                                     "duration_ms":  2402,
+                                     "latency_ms":  1502,
+                                     "rtf":  0.625,
+                                     "wer":  0.167,
+                                     "speech_frames":  null,
+                                     "vad_match":  null,
+                                     "vad_short_circuited":  false,
+                                     "warm_latencies_ms":  [
+                                                               1616.0828999999999,
+                                                               1451.0334,
+                                                               1484.1077999999998,
+                                                               1521.5369,
+                                                               1502.4044999999999
+                                                           ],
+                                     "p50_ms":  1502.404,
+                                     "p95_ms":  1616.083,
+                                     "min_ms":  1451.033,
+                                     "max_ms":  1616.083,
+                                     "status":  "ok",
+                                     "preview":  "Keep every single final syllable intact."
+                                 }
+                             ]
+                },
+    "note_30s_n3":  {
+                        "label":  "note_30s_n3",
+                        "status":  "ok",
+                        "wall_ms":  9068.2,
+                        "cpu_s":  64.828,
+                        "cold_load_ms":  215,
+                        "peak_ws_mib":  389.17,
+                        "peak_priv_mib":  845.4,
+                        "rows":  [
+                                     {
+                                         "fixture":  "note_30s",
+                                         "engine":  "whisper-local",
+                                         "duration_ms":  38977,
+                                         "latency_ms":  2892,
+                                         "rtf":  0.074,
+                                         "wer":  0.092,
+                                         "speech_frames":  null,
+                                         "vad_match":  null,
+                                         "vad_short_circuited":  false,
+                                         "warm_latencies_ms":  [
+                                                                   3075.4712999999997,
+                                                                   2891.867,
+                                                                   2816.6454
+                                                               ],
+                                         "p50_ms":  2891.867,
+                                         "p95_ms":  3075.471,
+                                         "min_ms":  2816.645,
+                                         "max_ms":  3075.471,
+                                         "status":  "ok",
+                                         "preview":  "Weekly Engineering Sync Notes First, we confirmed that local"
+                                     }
+                                 ]
+                    },
+    "passage_5m_n1":  {
+                          "label":  "passage_5m_n1",
+                          "status":  "ok",
+                          "wall_ms":  17449.8,
+                          "cpu_s":  126.625,
+                          "cold_load_ms":  189,
+                          "peak_ws_mib":  510.35,
+                          "peak_priv_mib":  921.5,
+                          "rows":  [
+                                       {
+                                           "fixture":  "passage_5m",
+                                           "engine":  "whisper-local",
+                                           "duration_ms":  299947,
+                                           "latency_ms":  17129,
+                                           "rtf":  0.057,
+                                           "wer":  0.048,
+                                           "speech_frames":  null,
+                                           "vad_match":  null,
+                                           "vad_short_circuited":  false,
+                                           "warm_latencies_ms":  [
+                                                                     17128.7548
+                                                                 ],
+                                           "p50_ms":  17128.755,
+                                           "p95_ms":  17128.755,
+                                           "min_ms":  17128.755,
+                                           "max_ms":  17128.755,
+                                           "status":  "ok",
+                                           "preview":  "Modern desktop voice tools depend on predictable latency, lo"
+                                       }
+                                   ]
+                      },
+    "refine_rules_cli":  {
+                             "reps":  10,
+                             "p50_ms":  21.03,
+                             "min_ms":  19.36,
+                             "max_ms":  33.07,
+                             "output":  "Ship the single-writer SQLite patch.",
+                             "samples_ms":  [
+                                                33.07,
+                                                22.22,
+                                                23.4,
+                                                21.03,
+                                                21.3,
+                                                20.57,
+                                                20.52,
+                                                20.67,
+                                                22.26,
+                                                19.36
+                                            ]
+                         },
+    "cycle_bench":  {
+                        "cycles":  100,
+                        "inserts":  50,
+                        "cancels":  50,
+                        "elapsed_ms":  39.344,
+                        "cycle_latency":  {
+                                              "samples":  100,
+                                              "median_ms":  0.306,
+                                              "p95_ms":  0.57,
+                                              "max_ms":  13.702,
+                                              "total_ms":  39.331
+                                          }
+                    },
+    "history_bench":  {
+                          "rows":  10000,
+                          "db_bytes":  6119424,
+                          "insert_batch_ms":  1005.991,
+                          "fts_search_20x":  {
+                                                 "samples":  20,
+                                                 "median_ms":  0.58,
+                                                 "p95_ms":  0.871,
+                                                 "max_ms":  1.314,
+                                                 "total_ms":  12.685
+                                             },
+                          "fts_matches":  40,
+                          "list_home_20x":  {
+                                                "samples":  20,
+                                                "median_ms":  0.739,
+                                                "p95_ms":  0.96,
+                                                "max_ms":  0.989,
+                                                "total_ms":  15.16
+                                            },
+                          "stats_totals_20x":  {
+                                                   "samples":  20,
+                                                   "median_ms":  7.24,
+                                                   "p95_ms":  7.847,
+                                                   "max_ms":  7.938,
+                                                   "total_ms":  138.854
+                                               },
+                          "prune_audio_ms":  41.936,
+                          "query_plans":  [
+                                              [
+                                                  "list_history_home",
+                                                  "SEARCH history USING INDEX idx_history_archived_created (archived=?)"
+                                              ],
+                                              [
+                                                  "stats_totals_range",
+                                                  "SEARCH history USING INDEX idx_history_created_at (created_at\u003e? AND created_at\u003c?)"
+                                              ],
+                                              [
+                                                  "prune_audio_blobs",
+                                                  "SEARCH history USING INDEX idx_history_audio_created (created_at\u003c?)"
+                                              ],
+                                              [
+                                                  "list_history_fts",
+                                                  "SCAN history_fts VIRTUAL TABLE INDEX 0:M2 | SEARCH h USING INTEGER PRIMARY KEY (rowid=?) | USE TEMP B-TREE FOR ORDER BY"
+                                              ]
+                                          ]
+                      }
+}

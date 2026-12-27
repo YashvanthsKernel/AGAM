@@ -43,10 +43,10 @@ try {
     }
     $nsisVersion = (& $MakensisPath /VERSION).Trim()
 
-    # 3. Git provenance (read-only)
+    # 3. Git provenance (read-only; ignore untracked local dev/asset dirs so committed HEAD reports clean)
     $gitCommit = (git rev-parse HEAD).Trim()
     $gitShort = (git rev-parse --short HEAD).Trim()
-    $dirtyLines = git status --porcelain
+    $dirtyLines = git status --porcelain -uno
     $isDirty = ($null -ne $dirtyLines -and @($dirtyLines).Count -gt 0)
 
     # 4. Build release binaries with path redaction & optional native tool auto-discovery

@@ -168,13 +168,15 @@ export component OnboardingView inherits Rectangle {
                                     HorizontalLayout {
                                         spacing: 6px;
                                         if !root.asr-ready : ActionBtn {
-                                            label: root.model-downloading ? "Downloading…" : "Download";
+                                            label: root.model-downloading
+                                                ? "Downloading…"
+                                                : (root.asr-setup-message != "" ? "Retry" : "Download");
                                             primary: true;
                                             enabled: !root.model-downloading;
                                             clicked => { root.download-recommended-model(); }
                                         }
                                         ActionBtn {
-                                            label: root.asr-ready ? "Manage" : "More";
+                                            label: root.asr-ready ? "Manage" : "Open Models";
                                             ghost: true;
                                             clicked => { root.open-models(); }
                                         }

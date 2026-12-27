@@ -121,6 +121,7 @@ pub struct UiState {
     pub delete_gen: u64,
     pub overlay_error_gen: u64,
     pub onboarding_checked: bool,
+    pub mic_probe_cancel: Arc<AtomicBool>,
 }
 
 impl UiState {
@@ -149,6 +150,7 @@ impl UiState {
             delete_gen: 0,
             overlay_error_gen: 0,
             onboarding_checked: false,
+            mic_probe_cancel: Arc::new(AtomicBool::new(false)),
         }
     }
 }
@@ -637,6 +639,10 @@ impl UiApp {
             self.hub.on_tab_changed(move |tab| {
                 let first_visit = {
                     let mut st = state.lock().expect("state");
+                    // Stop any active microphone probe when leaving Settings/Onboarding.
+                    if tab != 5 && tab != 6 {
+                        st.mic_probe_cancel.store(true, Ordering::Release);
+                    }
                     st.hydrated_tabs.insert(tab)
                 };
                 if !first_visit && tab != 0 {
@@ -1591,6 +1597,11 @@ impl UiApp {
             let hub_weak = self.hub.as_weak();
             let rt = self.runtime.clone();
             self.hub.on_onboarding_skip(move || {
+                state
+                    .lock()
+                    .expect("state")
+                    .mic_probe_cancel
+                    .store(true, Ordering::Release);
                 persist_onboarding_completed(&state, &paths, &store, &hub_weak, &rt);
             });
         }
@@ -1601,6 +1612,11 @@ impl UiApp {
             let hub_weak = self.hub.as_weak();
             let rt = self.runtime.clone();
             self.hub.on_onboarding_complete(move || {
+                state
+                    .lock()
+                    .expect("state")
+                    .mic_probe_cancel
+                    .store(true, Ordering::Release);
                 persist_onboarding_completed(&state, &paths, &store, &hub_weak, &rt);
             });
         }
@@ -1609,7 +1625,13 @@ impl UiApp {
             let state = Arc::clone(&self.state);
             let hub_weak = self.hub.as_weak();
             self.hub.on_test_mic(move || {
-                let device_id = state.lock().expect("state").config.audio.device.clone();
+                let (device_id, cancel_flag) = {
+                    let mut st = state.lock().expect("state");
+                    st.mic_probe_cancel.store(true, Ordering::Release);
+                    let flag = Arc::new(AtomicBool::new(false));
+                    st.mic_probe_cancel = Arc::clone(&flag);
+                    (st.config.audio.device.clone(), flag)
+                };
                 if let Some(hub) = hub_weak.upgrade() {
                     hub.set_mic_testing(true);
                     hub.set_step2_done(false);
@@ -1627,7 +1649,7 @@ impl UiApp {
                             Ok(s) => s,
                             Err(e) => {
                                 let msg = format!(
-                                    "Could not open microphone: {e}. Check device selection and Windows Privacy settings."
+                                    "Microphone access blocked or unavailable ({e}). Enable microphone access in Windows Settings → Privacy → Microphone, then click Test mic."
                                 );
                                 let _ = slint::invoke_from_event_loop(move || {
                                     if let Some(hub) = hub_bg.upgrade() {
@@ -1645,8 +1667,13 @@ impl UiApp {
                         let mut last_ui = Instant::now() - Duration::from_millis(100);
                         let mut frames_seen = 0u64;
                         let mut peak_rms = 0.0f32;
+                        let mut cancelled = false;
 
                         while start.elapsed() < max_dur {
+                            if cancel_flag.load(Ordering::Acquire) {
+                                cancelled = true;
+                                break;
+                            }
                             match rx.try_recv() {
                                 Ok(frame) => {
                                     frames_seen += 1;
@@ -1675,6 +1702,18 @@ impl UiApp {
                         }
 
                         let _ = stream.stop();
+                        if cancelled {
+                            let _ = slint::invoke_from_event_loop(move || {
+                                if let Some(hub) = hub_bg.upgrade() {
+                                    hub.set_mic_testing(false);
+                                    hub.set_mic_level(0.0);
+                                    hub.set_mic_status(SharedString::from(
+                                        "Microphone check stopped. Click Test mic to try again.",
+                                    ));
+                                }
+                            });
+                            return;
+                        }
                         let passed = frames_seen > 0 && peak_rms >= 0.01;
                         if passed {
                             state_bg.lock().expect("state").mic_tested = true;
@@ -1685,10 +1724,10 @@ impl UiApp {
                                 (peak_rms * 500.0).clamp(0.0, 100.0)
                             )
                         } else if frames_seen == 0 {
-                            "No audio frames received from microphone. Check permissions or select another input device."
+                            "No audio frames received. Check that your mic isn't muted or in use, choose another input in Settings → Audio & Hotkeys, then click Test mic."
                                 .to_string()
                         } else {
-                            "Microphone opened, but no voice signal was detected. Check mute switch or input volume."
+                            "Microphone opened, but no voice was detected. Check your mute switch or input volume, then click Test mic."
                                 .to_string()
                         };
                         let _ = slint::invoke_from_event_loop(move || {

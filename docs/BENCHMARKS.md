@@ -22,22 +22,16 @@ Raw machine-readable results are committed in:
 
 ## 2. Distribution Footprint (Separate from Optional Models)
 
-| Artifact | Before (`9a133ecd`) | After | Delta | Notes |
+| Artifact | Before (`9a133ecd`) | After (`e3ad857` pass) | Current `v1.3.2` (`GGML_NATIVE=OFF`, `/O2`) | Notes |
 |---|---:|---:|---:|---|
-| `target/release/agam.exe` | `33.41 MiB` (`35,031,552 B`) | `34.72 MiB` (`36,404,224 B`) | `+1.31 MiB` (`+3.9%`) | Includes embedded `agam.ico` (9 sizes), Inter/Manrope-Bold/Noto Sans Tamil static fonts, spiral SVG assets |
-| `target/release/agam-cli.exe` | `11.18 MiB` (`11,719,168 B`) | `12.53 MiB` (`13,133,824 B`) | `+1.35 MiB` (`+12.1%`) | Includes `--json`, 100-cycle engine bench, and 10k-row SQLite bench |
-| Combined binaries | `44.58 MiB` | `47.25 MiB` | `+2.67 MiB` (`+6.0%`) | Clean CPU-only default (no CUDA/Whisper/ONNX bundled) |
-| NSIS installer | `unmeasured` (not built yet) | `unmeasured` (built separately by packaging stage) | — | See `scripts/release-windows.ps1` |
+| `target/release/agam.exe` | `33.41 MiB` (`35,031,552 B`) | `34.72 MiB` (`36,404,224 B`) | `37.53 MiB` (`39,354,880 B`) | `WINDOWS_GUI(2)`, embedded `agam.ico`, 8 static TTFs (`-270 KB` trimmed in `v1.1.0`), full local Whisper |
+| `target/release/agam-cli.exe` | `11.18 MiB` (`11,719,168 B`) | `12.53 MiB` (`13,133,824 B`) | `13.95 MiB` (`14,626,816 B`) | `WINDOWS_CUI(3)`, includes local Whisper + `--models-dir` + bench |
+| Combined binaries | `44.58 MiB` | `47.25 MiB` | `51.48 MiB` | CPU-only default (no CUDA/ONNX DLLs bundled) |
+| NSIS installer | `unmeasured` (pre-packaging) | `unmeasured` (pre-packaging) | **`15.88 MiB` (`16,646,850 B`)** | `dist/v1.3.2/Agam-1.3.2-win64-setup.exe` (LZMA) |
 
 Optional downloadable models (`crates/agam-models/src/catalog.toml`, **not** bundled in binaries):
-- `silero-vad-v5`: `2.22 MiB` (`sha256_verified = true`)
-- `whisper-base`: `141.10 MiB` (`sha256_verified = true`)
-- `whisper-small`: `465.01 MiB` (`sha256_verified = true`)
-- `whisper-turbo`: `547.45 MiB` (`sha256_verified = true`)
-- `sherpa-moonshine-base`: `122.07 MiB` (`sha256_verified = false`)
-- `sherpa-parakeet`: `464.00 MiB` (`sha256_verified = false`)
-- `pyannote-segmentation-3.0`: `5.72 MiB` (`sha256_verified = false`)
-- `wespeaker-resnet34`: `25.37 MiB` (`sha256_verified = false`)
+- **Default verified (`experimental = false`, `sha256_verified = true`):** `silero-vad-v5` (`2.22 MiB`), `whisper-tiny-en` (`74.11 MiB`), `whisper-tiny` (`74.09 MiB`), `whisper-base-en` (`141.11 MiB`), `whisper-base` (`141.10 MiB`, recommended default), `whisper-small` (`465.01 MiB`), `whisper-turbo` (`547.45 MiB`).
+- **Quarantined (`experimental = true`, `sha256_verified = false`, `recommended = false`):** `sherpa-moonshine-base` (`122.07 MiB`), `sherpa-parakeet` (`464.00 MiB`), `pyannote-segmentation-3.0` (`5.72 MiB`), `wespeaker-resnet34` (`25.37 MiB`).
 
 ---
 
@@ -238,11 +232,44 @@ Built cleanly on Windows MSVC with `EXIT=0` (binary delta: `+25.86 MiB` — `41.
 
 ---
 
-## 7. Regression Trigger & Unmeasured Items
+## 8. `v1.3.2` Shipped Binary Benchmarks (`GGML_NATIVE=OFF`, `/O2`, `whisper-base`, `--vad-trim`)
+
+Raw machine-readable results: [`docs/perf/v132_benchmarks.json`](perf/v132_benchmarks.json) (`18,883 B`, privacy-scanned, `<USERPROFILE>` redacted). Built from `v1.3.2` working tree (`GGML_NATIVE=OFF`, `/O2 /Ob2 /DNDEBUG`, default `threads = (logical/2).clamp(2,8) = 8`, `audio_ctx = 1500`, `no_timestamps = false`, `vad_trim = true`).
+
+| Fixture / Stage | Reps | Cold Load | p50 | p95 | min–max / RTF | Raw WER | Peak WS / Priv |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| `short_command.wav` (`2.78 s`) | `20` | `344 ms` | **`1,396 ms`** | **`1,530 ms`** | `1,358–1,744 ms` | `0.571` | `348.2 / 834.9 MiB` |
+| `silence_2s.wav` (`2.00 s`) | `5` | — | **`0.0 ms`** | **`0.0 ms`** | VAD short-circuit | — | — |
+| `immediate_speech.wav` (`2.51 s`) | `5` | — | `1,466 ms` | `1,521 ms` | `RTF 0.585` | `0.143` | — |
+| `final_syllable.wav` (`2.40 s`) | `5` | — | `1,502 ms` | `1,616 ms` | `RTF 0.625` | `0.167` | — |
+| `rapid_release.wav` (`0.10 s`) | `5` | — | `750 ms` | `825 ms` | returns `""` | `1.000` | — |
+| `note_30s.wav` (`38.98 s`) | `3` | `215 ms` | **`2,892 ms`** | `3,075 ms` | **`RTF 0.074`** | **`0.092`** | `389.2 / 845.4 MiB` |
+| `passage_5m.wav` (`299.95 s`) | `1` | `189 ms` | **`17,129 ms`** | — | **`RTF 0.057`** | **`0.048`** | `510.4 / 921.5 MiB` |
+| `refine --llm rules` *(CLI spawn)* | `10` | — | `21.03 ms` | — | `19.36–33.07 ms` | — | `"Ship the single-writer SQLite patch."` |
+
+**`v1.3.2` Engine Lifecycle & 10,000-Row SQLite Regression Check (`6.12 MiB` DB):**
+- **100-cycle engine stress:** `50` inserts / `50` cancels, median **`0.306 ms`**, p95 **`0.570 ms`**, max `13.702 ms`, total `39.34 ms`.
+- **10k-row SQLite WAL:** FTS5 median **`0.580 ms`** / p95 **`0.871 ms`**, Home list median **`0.739 ms`** / p95 **`0.960 ms`**, `stats_totals` median **`7.240 ms`** / p95 `7.847 ms`, `prune_audio` `41.94 ms`, all 3 hot queries hit indexes (`EXPLAIN QUERY PLAN` verified).
+
+**`v1.3.2` 5-Minute Sustained Idle Soaks (`1 Hz`, `n=301`, isolated `--data-dir`, `STRAY_PROCS=0`):**
+
+| Mode | Duration | CPU delta | CPU % (1-core / 16-logical) | Private RAM (`delta`) | Working Set (`delta`) | Handles (`delta`) | Threads | Disk Write delta | GPU / VRAM |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| Hub-open (`--open-hub`, no model) | `301.62 s` | `3.750 s` | `1.243%` / `0.0777%` | `94.35 MiB` (`-2.94`) | `133.71 MiB` (`-0.96`) | `596.1` (`-7`) | `31–40` | **`0 B`** | `0%` / `0 MiB` |
+| **Tray-only (`--tray-only`, `whisper-base` present)** | `301.58 s` | **`1.078 s`** | **`0.357%`** / **`0.0223%`** | **`80.94 MiB`** (`-0.22`) | **`116.94 MiB`** (`+0.32`) | **`554.4`** (`-13`) | `31–42` | **`0 B`** | `0%` / `0 MiB` |
+
+**`v1.3.2` Disposable Win32 `EDIT` Paste-Readback Timing (`n=5`, `WM_GETTEXT` after `Ctrl+V`):**
+- Exact readback matches: **`5/5`**, `sentinel_restored = True`.
+- Clipboard set: median **`0.88 ms`** (`0.12–4.62 ms`).
+- `Ctrl+V` → visible text readback: median **`7.40 ms`** (`6.54–8.63 ms`).
+- Combined release-to-visible-text (`short_command.wav` `v1.3.2` CPU `/O2` + rules + clip + paste): **`~1,405 ms`**.
+
+---
+
+## 9. Regression Trigger & Unmeasured Items
 
 - **5% regression review trigger:** Any release build that regresses Hub-open or tray-only idle CPU, private RAM, warm launch latency, 10k-row FTS5 p95, or 100-cycle p95 by **`> 5%`** vs the pinned JSON baseline must be investigated and either fixed or explicitly justified before tagging.
-- **Honestly unmeasured in this pass:**
-  - CUDA GPU Whisper (`asr-whisper-cuda`) inference latency/RTF (requires CUDA Toolkit build).
-  - `sherpa-parakeet` / `sherpa-moonshine-base` ONNX inference latency/WER (requires `asr-sherpa` build and SHA-256 verification of upstream model tarballs).
+- **Honestly unmeasured / pending items:**
+  - Indian English (`en-IN`), Tamil (`ta-IN`), and Tanglish (`ta-en`) accuracy/WER/CER (zero local `en-IN`/`ta-IN` TTS voices or physical speaker fixtures on host).
+  - `sherpa-parakeet` / `sherpa-moonshine-base` ONNX inference latency/WER (quarantined `experimental = true`, `sha256_verified = false`).
   - Multi-hour endurance / suspend-resume mic hot-plug stress test on real hardware.
-  - Installed NSIS bundle disk footprint (reported by packaging stage in `release-manifest.json`).

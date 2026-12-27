@@ -37,16 +37,18 @@ When using built-in rules refinement and local models, Agam makes **zero** outbo
 2. Enable a cloud ASR provider (`cloud-openai` / `cloud-deepgram`).
 3. Select a remote/local HTTP LLM refiner (`ollama` at `127.0.0.1:11434`, `openai_compat`, or `gemini`).
 
-Audio sent to a third-party cloud provider is governed by that provider's privacy policy.
+Audio sent to a third-party cloud provider (including optional `gemini` or `openai_compat` LLM refinement) is sent **only** when you explicitly select that provider and supply an API key; it is governed by that provider's privacy policy.
 
 ### Model Download Integrity Policy
 - **Default catalog models (`experimental = false`):** All 7 default entries (`silero-vad-v5`, `whisper-tiny-en`, `whisper-tiny`, `whisper-base-en`, `whisper-base`, `whisper-small`, `whisper-turbo`) carry verified upstream SHA-256 digests (`sha256_verified = true`) and are strictly verified before atomic promotion from `.part` to final path.
 - **Experimental models (`experimental = true`):** `sherpa-parakeet`, `sherpa-moonshine-base`, `pyannote-segmentation-3.0`, and `wespeaker-resnet34` are quarantined as experimental (`sha256_verified = false`) because immutable upstream digests are not yet pinned.
 
-## Retention Controls & Local Audio Format
+## Retention Controls, Deletion & Local Audio Format
 
 Audio stored with dictation history respects `[retention]` in `config.toml` (`Forever`, `Days(N)` — default `30` days, or `Never`). You can also delete individual history entries, archive rows, or delete the database directly.
 
+> **Deletion behavior (logical vs. forensic erasure):** Deleting a history row runs `DELETE FROM history WHERE id = ?1`, which triggers `history_ad` to remove the entry from `history_fts` and drops the row's `audio_opus` blob from active tables. SQLite is **not** currently configured with `PRAGMA secure_delete = ON` and Agam does **not** automatically run `VACUUM`, so freed database pages (or SSD flash blocks) may retain old bytes on disk until overwritten. For full removal, delete `agam.db` (and `-wal`/`-shm`) directly.
+>
 > **Storage note:** The SQLite `history.audio_opus` column currently stores **uncompressed 16-bit mono PCM WAV bytes** (not Opus-compressed audio). Compressed Opus storage remains optional behind the `opus` feature flag.
 
 ## Complete Removal (Windows PowerShell)

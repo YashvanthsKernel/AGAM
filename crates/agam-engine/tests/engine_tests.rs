@@ -1548,3 +1548,305 @@ async fn test_21_engine_registers_hotkeys_on_startup_and_reloads_on_config_chang
 
     shutdown(handle, task).await;
 }
+
+struct DelayedMockAsr {
+    delay: Duration,
+    text: String,
+}
+
+#[async_trait]
+impl SpeechEngine for DelayedMockAsr {
+    fn id(&self) -> BackendId {
+        BackendId::from("delayed-asr")
+    }
+
+    fn capabilities(&self) -> agam_asr::AsrCaps {
+        agam_asr::AsrCaps {
+            streaming: false,
+            local: true,
+            gpu_accelerated: false,
+            timestamps: false,
+            supported_languages: vec!["en".into()],
+        }
+    }
+
+    async fn is_available(&self) -> bool {
+        true
+    }
+
+    async fn transcribe(
+        &self,
+        _samples: &[f32],
+        sample_rate: u32,
+        _opts: &agam_asr::AsrOptions,
+    ) -> Result<agam_asr::Transcript> {
+        tokio::time::sleep(self.delay).await;
+        Ok(agam_asr::Transcript {
+            text: self.text.clone(),
+            language: Some("en".into()),
+            duration_ms: (800_u64 * 1000) / u64::from(sample_rate.max(1)),
+            latency_ms: self.delay.as_millis() as u64,
+            engine: self.id(),
+            segments: Vec::new(),
+        })
+    }
+
+    async fn start_stream(
+        &self,
+        _opts: &agam_asr::AsrOptions,
+        _partial_tx: mpsc::Sender<String>,
+    ) -> Result<Box<dyn agam_asr::StreamingSession>> {
+        Err(AgamError::NotSupported("batch only".into()))
+    }
+
+    async fn unload(&self) -> Result<()> {
+        Ok(())
+    }
+}
+
+struct DelayedRefiner {
+    delay: Duration,
+    prefix: String,
+}
+
+#[async_trait]
+impl Refiner for DelayedRefiner {
+    fn id(&self) -> &str {
+        "delayed-llm"
+    }
+
+    async fn is_available(&self) -> bool {
+        true
+    }
+
+    async fn refine(&self, req: &RefineRequest) -> Result<RefineResponse> {
+        tokio::time::sleep(self.delay).await;
+        Ok(RefineResponse {
+            text: format!("{}{}", self.prefix, req.raw_text),
+            engine: "delayed-llm".into(),
+            latency_ms: self.delay.as_millis() as u64,
+            used_fallback: false,
+        })
+    }
+
+    async fn polish(&self, req: &PolishRequest) -> Result<PolishResponse> {
+        tokio::time::sleep(self.delay).await;
+        Ok(PolishResponse {
+            status: PolishStatus::Succeeded,
+            text: format!("{}{}", self.prefix, req.selected_text),
+            engine: "delayed-llm".into(),
+            latency_ms: self.delay.as_millis() as u64,
+        })
+    }
+
+    async fn summarize(&self, _req: &SummaryRequest) -> Result<SummaryResponse> {
+        Err(AgamError::NotSupported("unused".into()))
+    }
+}
+
+#[tokio::test]
+async fn test_22_cancel_during_refine_emits_no_late_insert_and_next_dictation_works() {
+    let plat = editable_platform("Notepad", Some(""));
+    let store = Store::open_in_memory().await.unwrap();
+    let asr_reg = Arc::new(BackendRegistry::new(Arc::new(MockSpeechEngine::new(
+        "mock-asr",
+        "stale dictation",
+    ))));
+    let llm_reg = Arc::new(RefinerRegistry::new(Arc::new(DelayedRefiner {
+        delay: Duration::from_millis(250),
+        prefix: "".into(),
+    }) as Arc<dyn Refiner>));
+
+    let mut cfg = Config::default();
+    cfg.asr.default = "mock-asr".into();
+    cfg.llm.default = "delayed-llm".into();
+
+    let (handle, task) = EngineBuilder::new(cfg, plat.clone(), store.clone())
+        .asr_registry(asr_reg)
+        .llm_registry(llm_reg)
+        .audio_capture(Arc::new(MockAudioCapture::with_samples(vec![0.1; 800])))
+        .spawn();
+
+    let mut rx = handle.subscribe();
+    handle
+        .send(EngineCommand::StartCapture {
+            mode: DictationMode::Dictation,
+        })
+        .await
+        .unwrap();
+    wait_for_state(&mut rx, DictationState::Recording).await;
+    handle.send(EngineCommand::StopCapture).await.unwrap();
+    wait_for_state(&mut rx, DictationState::Refining).await;
+
+    // Cancel mid-refinement -> must emit zero insertions even after refiner delay elapses.
+    handle.send(EngineCommand::Cancel).await.unwrap();
+    wait_for_state(&mut rx, DictationState::Cancelled).await;
+    wait_for_state(&mut rx, DictationState::Idle).await;
+    tokio::time::sleep(Duration::from_millis(320)).await;
+    assert!(
+        plat.inserter.take_inserted().is_empty(),
+        "cancelled refinement must never insert late text"
+    );
+
+    // Next dictation completes cleanly.
+    handle
+        .send(EngineCommand::StartCapture {
+            mode: DictationMode::Dictation,
+        })
+        .await
+        .unwrap();
+    wait_for_state(&mut rx, DictationState::Recording).await;
+    handle.send(EngineCommand::StopCapture).await.unwrap();
+    wait_for_state(&mut rx, DictationState::Idle).await;
+    assert_eq!(plat.inserter.take_inserted().len(), 1);
+
+    shutdown(handle, task).await;
+}
+
+#[tokio::test]
+async fn test_23_target_window_switch_during_transcribe_routes_to_clipboard_only() {
+    let plat = editable_platform("Editor", Some(""));
+    let store = Store::open_in_memory().await.unwrap();
+    let asr_reg = Arc::new(BackendRegistry::new(Arc::new(DelayedMockAsr {
+        delay: Duration::from_millis(200),
+        text: "hello delayed world".into(),
+    })));
+    let mut cfg = Config::default();
+    cfg.asr.default = "delayed-asr".into();
+    cfg.llm.default = "rules".into();
+
+    let (handle, task) = EngineBuilder::new(cfg, plat.clone(), store)
+        .asr_registry(asr_reg)
+        .audio_capture(Arc::new(MockAudioCapture::with_samples(vec![0.1; 800])))
+        .spawn();
+
+    let mut rx = handle.subscribe();
+    handle
+        .send(EngineCommand::StartCapture {
+            mode: DictationMode::Dictation,
+        })
+        .await
+        .unwrap();
+    wait_for_state(&mut rx, DictationState::Recording).await;
+    handle.send(EngineCommand::StopCapture).await.unwrap();
+    wait_for_state(&mut rx, DictationState::Transcribing).await;
+
+    // Switch foreground target while transcription is still running.
+    plat.context.set_context(AppContext {
+        app_name: "Slack".into(),
+        category: AppCategory::Chat,
+        ..Default::default()
+    });
+
+    let events = collect_until(&mut rx, |e| matches!(e, AgamEvent::Inserted { .. })).await;
+    assert!(events.iter().any(|e| matches!(
+        e,
+        AgamEvent::Inserted {
+            outcome: PasteOutcome::ClipboardOnly { .. }
+        }
+    )));
+    assert_eq!(
+        plat.inserter.take_inserted(),
+        vec![("Hello delayed world.".into(), InsertStrategy::ClipboardOnly)]
+    );
+
+    shutdown(handle, task).await;
+}
+
+#[tokio::test]
+async fn test_24_startup_recovers_interrupted_meeting_once_without_duplicates() {
+    let tmp = tempfile::tempdir().unwrap();
+    let meetings_dir = tmp.path().join("meetings");
+    let session_dir = meetings_dir.join("crashed-session-1");
+
+    // Simulate a crash mid-session: flushed mic + loopback chunks, corrupt orphan chunk,
+    // Tamil/Unicode title, manifest left in Recording state.
+    let mut rec = agam_meeting::ChunkedRecorder::start(
+        &session_dir,
+        "வணக்கம் Weekly Sync",
+        Some("Zoom".into()),
+        agam_meeting::RecorderConfig {
+            sample_rate: 16_000,
+            chunk_samples: 400,
+        },
+    )
+    .unwrap();
+    rec.push_samples(agam_meeting::AudioChannel::Mic, &vec![0.1_f32; 400])
+        .unwrap();
+    rec.push_samples(agam_meeting::AudioChannel::Loopback, &vec![0.05_f32; 400])
+        .unwrap();
+    // Write a corrupt orphaned WAV chunk on disk before "crash".
+    std::fs::write(session_dir.join("mic_000002.wav"), b"not-a-valid-wav").unwrap();
+    let expected_meeting_id = rec.manifest().meeting_id.clone();
+    drop(rec);
+
+    let store = Store::open_in_memory().await.unwrap();
+    let plat = editable_platform("Notepad", Some(""));
+
+    // Startup #1 recovers the interrupted session once and persists a single record.
+    let (h1, t1) = EngineBuilder::new(Config::default(), plat.clone(), store.clone())
+        .meetings_dir(meetings_dir.clone())
+        .audio_capture(Arc::new(MockAudioCapture::with_samples(vec![])))
+        .spawn();
+    tokio::time::sleep(Duration::from_millis(120)).await;
+    shutdown(h1, t1).await;
+
+    let meetings_after_1 = store.list_meetings(20).await.unwrap();
+    assert_eq!(
+        meetings_after_1.len(),
+        1,
+        "startup #1 should recover 1 meeting"
+    );
+    let recovered = &meetings_after_1[0];
+    assert_eq!(recovered.id, expected_meeting_id);
+    assert_eq!(recovered.title, "வணக்கம் Weekly Sync");
+    let summary = recovered.summary_md.as_deref().unwrap_or("");
+    assert!(summary.contains("Recovered interrupted meeting session"));
+    assert!(summary.contains("mic_000002.wav"));
+
+    // Verify markdown export preserves Tamil title, non-Latin text, and ordering note.
+    let started_at = chrono::DateTime::<chrono::Utc>::from_timestamp_millis(recovered.started_at)
+        .unwrap_or_else(chrono::Utc::now);
+    let md = agam_meeting::export_markdown(
+        &agam_meeting::ExportMetadata {
+            title: recovered.title.clone(),
+            started_at,
+            duration_ms: 50,
+            app_name: Some("Zoom".into()),
+        },
+        &[agam_meeting::DiarizedSegment {
+            speaker_id: Some("spk_you".into()),
+            speaker_label: "You".into(),
+            start_ms: 0,
+            end_ms: 25,
+            text: "வணக்கம் team".into(),
+            is_self: true,
+        }],
+        Some(&agam_meeting::MeetingSummary {
+            meeting_id: recovered.id.clone(),
+            overview: summary.to_string(),
+            key_points: Vec::new(),
+            decisions: Vec::new(),
+            action_items: Vec::new(),
+            engine: "recovery".into(),
+        }),
+    );
+    assert!(md.contains("வணக்கம் Weekly Sync"));
+    assert!(md.contains("வணக்கம் team"));
+    assert!(md.contains("mic_000002.wav"));
+
+    // Startup #2 against same meetings_dir + Store must create ZERO duplicate records.
+    let (h2, t2) = EngineBuilder::new(Config::default(), plat, store.clone())
+        .meetings_dir(meetings_dir)
+        .audio_capture(Arc::new(MockAudioCapture::with_samples(vec![])))
+        .spawn();
+    tokio::time::sleep(Duration::from_millis(120)).await;
+    shutdown(h2, t2).await;
+
+    let meetings_after_2 = store.list_meetings(20).await.unwrap();
+    assert_eq!(
+        meetings_after_2.len(),
+        1,
+        "startup #2 must NOT duplicate recovered meeting"
+    );
+}

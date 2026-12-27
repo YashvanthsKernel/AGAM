@@ -407,4 +407,78 @@ recommended = false
         assert!(!mgr.part_path(&spec).exists());
         assert_eq!(fs::read(&out).await.unwrap(), payload);
     }
+
+    #[tokio::test]
+    async fn sha256_mismatch_never_overwrites_valid_installed_model() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/bad-overwrite.bin"))
+            .respond_with(ResponseTemplate::new(200).set_body_bytes(b"corrupt-bytes".to_vec()))
+            .mount(&server)
+            .await;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let valid_payload = b"known-good-installed-weights";
+        let spec = test_spec(
+            format!("{}/bad-overwrite.bin", server.uri()),
+            sha256_hex(valid_payload),
+            true,
+            valid_payload.len() as u64,
+        );
+        let mgr = ModelManager::new(
+            dir.path().to_path_buf(),
+            ModelCatalog::from_specs(vec![spec.clone()]),
+        )
+        .expect("manager");
+
+        let final_path = mgr.model_path(&spec);
+        fs::create_dir_all(final_path.parent().unwrap())
+            .await
+            .unwrap();
+        fs::write(&final_path, valid_payload).await.unwrap();
+
+        // Installed valid model must be returned untouched (fast path, never clobbered).
+        let got = mgr.download("test-model", None, None).await.unwrap();
+        assert_eq!(got, final_path);
+        assert_eq!(fs::read(&final_path).await.unwrap(), valid_payload);
+
+        // Even with a stale corrupt .part lying around, status stays Installed and final stays intact.
+        let part_path = mgr.part_path(&spec);
+        fs::write(&part_path, b"stale-corrupt").await.unwrap();
+        match mgr.status("test-model").await.unwrap() {
+            ModelStatus::Installed { size_bytes, .. } => {
+                assert_eq!(size_bytes, valid_payload.len() as u64);
+            }
+            other => panic!("expected Installed, got {other:?}"),
+        }
+        assert_eq!(fs::read(&final_path).await.unwrap(), valid_payload);
+    }
+
+    #[tokio::test]
+    async fn offline_status_succeeds_without_network() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let spec = test_spec(
+            "http://127.0.0.1:1/unreachable.bin".into(),
+            sha256_hex(b"offline-payload"),
+            true,
+            15,
+        );
+        let mgr = ModelManager::new(
+            dir.path().to_path_buf(),
+            ModelCatalog::from_specs(vec![spec.clone()]),
+        )
+        .expect("manager");
+
+        assert_eq!(
+            mgr.status("test-model").await.unwrap(),
+            ModelStatus::NotInstalled
+        );
+        let p = mgr.model_path(&spec);
+        fs::create_dir_all(p.parent().unwrap()).await.unwrap();
+        fs::write(&p, b"offline-payload").await.unwrap();
+        match mgr.status("test-model").await.unwrap() {
+            ModelStatus::Installed { size_bytes, .. } => assert_eq!(size_bytes, 15),
+            other => panic!("expected Installed offline, got {other:?}"),
+        }
+    }
 }

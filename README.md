@@ -18,9 +18,10 @@ Externally measured on Intel Core i5-13450HX, 15.71 GiB RAM, RTX 4050 Laptop GPU
 
 | Metric | Measured Result | Notes |
 | --- | --- | --- |
-| Automated test suite | **145 passed, 0 failed** | `cargo test --workspace --locked` |
-| Hub-open idle CPU (60 s) | **`0.443%`** (1 core, **`-66.0%`**) | Event-driven tray + `Condvar` hotkey thread |
-| Tray-only idle RAM (60 s) | **`79.93 MiB`** private | `549.4` handles, `0%` GPU |
+| Automated test suite | **161 passed, 0 failed** | `cargo test --workspace --locked` |
+| Hub-open idle CPU (300 s soak) | **`1.243%`** (1 core, `0.0777%` 16T) | `0 B` idle disk write, `0%` GPU |
+| Tray-only idle (300 s soak, `whisper-base`) | **`0.357%`** (1 core, **`80.94 MiB`** priv) | `554.4` handles, `0 B` disk write, `0%` GPU |
+| Win32 `EDIT` paste-readback (`n=5`) | **`5/5` exact**, **`7.40 ms`** median | `Ctrl+V` → `WM_GETTEXT`, clipboard restored |
 | 100-cycle engine stress | **`50/50`** exact inserts/cancels | `0.226 ms` median (`0.454 ms` p95) |
 | 10k-row SQLite FTS5 search | **`0.550 ms`** median (`0.791 ms` p95) | `0` full table scans (`EXPLAIN QUERY PLAN`) |
 | CPU Whisper `whisper-base` (`short_command`, 2.8 s) | **`1,483 ms`** (`8.9×` faster) | Fixed MSVC `/O2` vs `13.2 s` `/Od` in `v1.0.1` |
@@ -29,6 +30,8 @@ Externally measured on Intel Core i5-13450HX, 15.71 GiB RAM, RTX 4050 Laptop GPU
 | CPU Whisper `silence_2s` | **`0 ms`**, `""` | VAD silence short-circuit, zero hallucinations |
 | Optional RTX 4050 CUDA (`--features gpu-cuda`) | **`128.4 ms`** p50 (`whisper-base`) | Separate opt-in GPU build (`495 MiB` VRAM) |
 
+> **Snapshot note:** Git tags mark exact source commits (`v1.0.0`, `v1.3.1`, `v1.3.2`). Published Windows installers are built from a clean commit and labeled `(Unsigned)` until Authenticode signing is configured.
+>
 > **Honest language coverage status:** English (`en-US` synthetic SAPI fixtures) is measured above. **Indian English (`en-IN`), Tamil (`ta-IN`), and Tanglish** benchmarks remain **Pending** (no local `en-IN`/`ta-IN` TTS voices or physical speaker fixtures on the build host).
 
 ## Requirements
@@ -61,7 +64,7 @@ cargo run -p agam -- --headless-smoke
 # Launch desktop Hub (or --tray-only)
 cargo run -p agam -- --open-hub
 
-# Build /O2, path-redacted release binaries + per-user NSIS installer (dist\v1.3.0\)
+# Build /O2, path-redacted release binaries + per-user NSIS installer (dist\v1.3.2\)
 .\scripts\release-windows.ps1
 ```
 

@@ -410,7 +410,11 @@ export component SettingsView inherits Rectangle {
                                 VerticalLayout {
                                     alignment: center;
                                     ActionBtn {
-                                        label: m.installed ? "Verify" : (m.downloading ? "Downloading…" : "Download");
+                                        label: m.installed
+                                            ? "Verify"
+                                            : (m.downloading
+                                                ? "Downloading…"
+                                                : (m.corrupt ? "Re-download" : "Download"));
                                         primary: !m.installed && !m.downloading;
                                         enabled: !m.downloading;
                                         height: 26px;

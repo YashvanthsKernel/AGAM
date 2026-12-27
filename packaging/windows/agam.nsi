@@ -3,7 +3,7 @@
 ;   makensis /DVERSION=0.1.0 /DSTAGE_DIR=target\release-stage\0.1.0 /DOUT_FILE=target\release-dist\0.1.0\Agam-0.1.0-win64-setup.exe packaging\windows\agam.nsi
 
 !ifndef VERSION
-  !define VERSION "1.3.1"
+  !define VERSION "1.3.2"
 !endif
 !ifndef STAGE_DIR
   !error "STAGE_DIR must be defined"
@@ -102,6 +102,24 @@ Section "Agam Desktop & CLI" SecMain
 SectionEnd
 
 Section "Uninstall"
+  ; Gracefully ask any running Agam instance to exit explicitly via its hidden
+  ; top-level lifecycle window before deleting binaries/assets (so uninstall works
+  ; cleanly even when Agam is parked in the system tray).
+  FindWindow $0 "AgamLifecycleWindow" ""
+  StrCmp $0 0 un_agam_exited
+  SendMessage $0 0x0010 0 0 /TIMEOUT=1000
+  StrCpy $1 0
+  un_wait_agam_exit:
+    Sleep 250
+    IntOp $1 $1 + 1
+    FindWindow $0 "AgamLifecycleWindow" ""
+    StrCmp $0 0 un_agam_exited
+    IntCmp $1 20 un_agam_force_kill un_wait_agam_exit un_agam_force_kill
+  un_agam_force_kill:
+    ExecWait 'taskkill /IM "${APP_EXE}" /F'
+    Sleep 500
+  un_agam_exited:
+
   ; Remove binaries, docs, and shortcuts only.
   ; User data under %APPDATA%\agam and %LOCALAPPDATA%\agam is intentionally preserved on uninstall/upgrade.
   Delete "$SMPROGRAMS\${APP_NAME}\${APP_NAME}.lnk"
