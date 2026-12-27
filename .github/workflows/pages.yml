@@ -38,7 +38,7 @@ jobs:
           set -euo pipefail
           node --check Agam-Website/dist/site.js
           node Agam-Website/check.mjs
-          grep -qx 'www.agam.tech' Agam-Website/dist/CNAME
+          test ! -e Agam-Website/dist/CNAME
           test -f Agam-Website/dist/.nojekyll
           test ! -e Agam-Website/dist/art
 
