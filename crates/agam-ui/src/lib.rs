@@ -1961,7 +1961,7 @@ impl UiApp {
                             let _ = engine
                                 .send(EngineCommand::ReloadConfig(Box::new(cfg)))
                                 .await;
-                            ("Settings saved.", false)
+                            ("Settings saved.".to_string(), false)
                         }
                         Err(e) => (format!("Failed to save settings: {e}"), true),
                     };
