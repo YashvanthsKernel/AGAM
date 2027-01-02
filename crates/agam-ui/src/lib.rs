@@ -2,6 +2,7 @@
 
 pub mod icons;
 pub mod models_vm;
+pub mod onboarding_vm;
 pub mod overlay_pos;
 pub mod sounds;
 pub mod tray;
@@ -35,6 +36,7 @@ use crate::models_vm::{
     index_to_retention, map_dictation_state, matches_query, parse_shortcut_keycaps,
     preset_to_binding, retention_to_index,
 };
+use crate::onboarding_vm::{OnboardingVm, SAMPLE_EXTERNAL_PROMPT};
 use crate::sounds::{SoundCue, SoundPlayer};
 use crate::tray::{SystemTray, TrayAction};
 
@@ -52,7 +54,6 @@ const OVERLAY_LOGICAL_H: f32 = 56.0;
 const OVERLAY_WAVE_BARS: usize = 7;
 const OVERLAY_DONE_HOLD_MS: u64 = 600;
 const OVERLAY_ERROR_MAX_CHARS: usize = 40;
-const SAMPLE_DICTATION_PROMPT: &str = "Agam keeps my notes private on this PC.";
 const UNDO_DELETE_WINDOW_SECS: u64 = 6;
 
 /// Select the catalog's recommended non-experimental ASR model ID without hard-coding.
@@ -146,15 +147,20 @@ pub struct UiState {
     pub overlay_error_gen: u64,
     pub overlay_done_gen: u64,
     pub onboarding_checked: bool,
+    pub onboarding: OnboardingVm,
+    pub hub_visible: bool,
     pub mic_probe_cancel: Arc<AtomicBool>,
     pub dict_query: String,
     pub snippet_query: String,
     pub notes_query: String,
     pub meetings_query: String,
+    pub step4_listener_cancel: Arc<AtomicBool>,
+    pub step6_listener_cancel: Arc<AtomicBool>,
 }
 
 impl UiState {
     pub fn from_config(config: Config) -> Self {
+        let onboarding = OnboardingVm::from_config(&config);
         let active_asr = config.asr.default.clone();
         let active_llm = config.llm.default.clone();
         let active_mic = config
@@ -194,11 +200,15 @@ impl UiState {
             overlay_error_gen: 0,
             overlay_done_gen: 0,
             onboarding_checked: false,
+            onboarding,
+            hub_visible: false,
             mic_probe_cancel: Arc::new(AtomicBool::new(false)),
             dict_query: String::new(),
             snippet_query: String::new(),
             notes_query: String::new(),
             meetings_query: String::new(),
+            step4_listener_cancel: Arc::new(AtomicBool::new(false)),
+            step6_listener_cancel: Arc::new(AtomicBool::new(false)),
         }
     }
 }
@@ -368,6 +378,9 @@ impl UiApp {
         self.hub.set_launch_at_login(cfg.launch_at_login);
 
         refresh_keychain_flags(self.platform.as_deref(), &self.hub);
+        drop(st);
+        sync_onboarding_banner(&self.state, &self.hub);
+        sync_onboarding_full(&self.state, &self.catalog, &self.hub);
 
         self.overlay.set_pill_state(SharedString::from("idle"));
         self.overlay.set_status_text(SharedString::from(""));
@@ -433,10 +446,13 @@ impl UiApp {
         }
 
         // Close-to-tray: clicking X hides Hub unless an explicit quit was requested.
+        // Immediately stop gated onboarding mic/hook/insertion listeners when hiding Hub.
         {
             let quit_flag = Arc::clone(&self.quit_requested);
+            let state_close = Arc::clone(&self.state);
             let hub_close = self.hub.as_weak();
             self.hub.window().on_close_requested(move || {
+                stop_onboarding_listeners(&state_close);
                 if quit_flag.load(Ordering::Acquire) {
                     slint::CloseRequestResponse::HideWindow
                 } else {
@@ -511,6 +527,7 @@ impl UiApp {
                             total,
                         },
                     );
+                    st.onboarding.on_model_download_started(&model_id);
                 }
                 if let Some(hub) = hub_weak.upgrade() {
                     let msg = format!("Downloading {model_name}…");
@@ -546,6 +563,7 @@ impl UiApp {
                                         total: p.total,
                                     },
                                 );
+                                st.onboarding.on_model_download_progress(frac);
                             }
                             let hb = prog_hub.clone();
                             let _ = slint::invoke_from_event_loop(move || {
@@ -566,14 +584,30 @@ impl UiApp {
                         Ok(_) => {
                             let _ = engine.send(EngineCommand::RefreshModels).await;
                             refresh_engine_readiness(&engine, &state, &hub_w).await;
+                            let verified = matches!(
+                                manager.status(&model_id).await,
+                                Ok(ModelStatus::Installed { .. })
+                            );
+                            let asr_ok = engine
+                                .status()
+                                .await
+                                .map(|s| s.asr_available)
+                                .unwrap_or(false);
+                            {
+                                let mut st = state.lock().expect("state");
+                                st.onboarding
+                                    .update_model_readiness(verified, verified, asr_ok);
+                            }
                             let hb = hub_w.clone();
+                            let st_done = Arc::clone(&state);
                             let _ = slint::invoke_from_event_loop(move || {
                                 if let Some(hub) = hb.upgrade() {
                                     hub.set_model_downloading(false);
                                     hub.set_model_download_progress(1.0);
+                                    sync_onboarding_banner(&st_done, &hub);
                                     set_settings_feedback(
                                         &hub,
-                                        "Whisper Base installed and ready.",
+                                        format!("{model_name} installed and ready."),
                                         false,
                                     );
                                 }
@@ -581,6 +615,11 @@ impl UiApp {
                         }
                         Err(e) => {
                             let msg = format!("Download failed: {e}");
+                            state
+                                .lock()
+                                .expect("state")
+                                .onboarding
+                                .on_model_download_failed(&msg);
                             let hb = hub_w.clone();
                             let _ = slint::invoke_from_event_loop(move || {
                                 if let Some(hub) = hb.upgrade() {
@@ -619,10 +658,18 @@ impl UiApp {
 
         // Resume onboarding from Home banner or sidebar "Get Started"
         {
+            let state = Arc::clone(&self.state);
             let hub_weak = self.hub.as_weak();
             self.hub.on_resume_onboarding(move || {
+                let step = {
+                    let mut st = state.lock().expect("state");
+                    st.hub_visible = true;
+                    st.onboarding.current_step
+                };
                 if let Some(hub) = hub_weak.upgrade() {
+                    hub.set_onboarding_step(i32::from(step));
                     hub.set_current_tab(6);
+                    sync_onboarding_banner(&state, &hub);
                 }
             });
         }
@@ -756,6 +803,11 @@ impl UiApp {
                     // Stop any active microphone probe when leaving Settings/Onboarding.
                     if tab != 5 && tab != 6 {
                         st.mic_probe_cancel.store(true, Ordering::Release);
+                    }
+                    if tab != 6 {
+                        st.step4_listener_cancel.store(true, Ordering::Release);
+                        st.step6_listener_cancel.store(true, Ordering::Release);
+                        st.onboarding.clear_pressed_keys();
                     }
                     st.hydrated_tabs.insert(tab)
                 };
@@ -1594,6 +1646,7 @@ impl UiApp {
                         Some(dev.to_string())
                     };
                     st.active_mic = dev.to_string();
+                    st.onboarding.on_mic_device_changed();
                     st.config.clone()
                 };
                 if let Some(hub) = hub_weak.upgrade() {
@@ -1655,6 +1708,7 @@ impl UiApp {
                     {
                         st.config.hotkeys.hands_free = format!("{binding} double-tap");
                     }
+                    st.onboarding.on_shortcut_preset_changed();
                     if let Some(hub) = hub_weak.upgrade() {
                         hub.set_hk_ptt(SharedString::from(binding));
                         hub.set_hk_hands_free(SharedString::from(&st.config.hotkeys.hands_free));
@@ -2045,17 +2099,142 @@ impl UiApp {
             });
         }
 
-        // Onboarding callbacks
+        // Onboarding callbacks (honest state machine in onboarding_vm.rs)
         {
+            let state = Arc::clone(&self.state);
             let hub_weak = self.hub.as_weak();
             self.hub.on_copy_sample_prompt(move || {
                 let ok = arboard::Clipboard::new()
-                    .and_then(|mut cb| cb.set_text(SAMPLE_DICTATION_PROMPT))
+                    .and_then(|mut cb| cb.set_text(SAMPLE_EXTERNAL_PROMPT))
                     .is_ok();
-                if let Some(hub) = hub_weak.upgrade()
-                    && ok
-                {
-                    hub.set_step4_done(true);
+                if ok {
+                    // Copying the sample prompt NEVER marks Step 6 done.
+                    let mut st = state.lock().expect("state");
+                    st.onboarding.on_sample_prompt_copied();
+                }
+                if let Some(hub) = hub_weak.upgrade() {
+                    sync_onboarding_banner(&state, &hub);
+                }
+            });
+        }
+        // Onboarding step navigation & interactive callbacks
+        {
+            let state = Arc::clone(&self.state);
+            let catalog = self.catalog.clone();
+            let paths = self.paths.clone();
+            let hub_weak = self.hub.as_weak();
+            let rt = self.runtime.clone();
+            self.hub.on_onboarding_continue(move || {
+                let cfg = {
+                    let mut st = state.lock().expect("state");
+                    if !st.onboarding.continue_step() {
+                        return;
+                    }
+                    if st.onboarding.current_step != 3 {
+                        st.mic_probe_cancel.store(true, Ordering::Release);
+                    }
+                    let mut cfg = st.config.clone();
+                    st.onboarding.apply_to_config(&mut cfg);
+                    st.config = cfg.clone();
+                    cfg
+                };
+                if let Some(hub) = hub_weak.upgrade() {
+                    sync_onboarding_full(&state, &catalog, &hub);
+                }
+                let path = paths.config_file.clone();
+                rt.spawn(async move {
+                    let _ = cfg.save(&path);
+                });
+            });
+        }
+        {
+            let state = Arc::clone(&self.state);
+            let catalog = self.catalog.clone();
+            let paths = self.paths.clone();
+            let hub_weak = self.hub.as_weak();
+            let rt = self.runtime.clone();
+            self.hub.on_onboarding_back(move || {
+                let cfg = {
+                    let mut st = state.lock().expect("state");
+                    if !st.onboarding.back() {
+                        return;
+                    }
+                    if st.onboarding.current_step != 3 {
+                        st.mic_probe_cancel.store(true, Ordering::Release);
+                    }
+                    let mut cfg = st.config.clone();
+                    st.onboarding.apply_to_config(&mut cfg);
+                    st.config = cfg.clone();
+                    cfg
+                };
+                if let Some(hub) = hub_weak.upgrade() {
+                    sync_onboarding_full(&state, &catalog, &hub);
+                }
+                let path = paths.config_file.clone();
+                rt.spawn(async move {
+                    let _ = cfg.save(&path);
+                });
+            });
+        }
+        {
+            let state = Arc::clone(&self.state);
+            let catalog = self.catalog.clone();
+            let paths = self.paths.clone();
+            let hub_weak = self.hub.as_weak();
+            let rt = self.runtime.clone();
+            self.hub.on_onboarding_skip_step(move || {
+                let cfg = {
+                    let mut st = state.lock().expect("state");
+                    if !st.onboarding.skip_current_step() {
+                        return;
+                    }
+                    let mut cfg = st.config.clone();
+                    st.onboarding.apply_to_config(&mut cfg);
+                    st.config = cfg.clone();
+                    cfg
+                };
+                if let Some(hub) = hub_weak.upgrade() {
+                    sync_onboarding_full(&state, &catalog, &hub);
+                }
+                let path = paths.config_file.clone();
+                rt.spawn(async move {
+                    let _ = cfg.save(&path);
+                });
+            });
+        }
+        {
+            let state = Arc::clone(&self.state);
+            let catalog = self.catalog.clone();
+            let hub_weak = self.hub.as_weak();
+            self.hub.on_onboarding_select_language(move |idx| {
+                let langs = crate::onboarding_vm::language_options_from_catalog(&catalog);
+                if let Some(opt) = langs.get(idx.max(0) as usize) {
+                    let mut st = state.lock().expect("state");
+                    st.onboarding.select_language(&opt.code, &catalog);
+                }
+                if let Some(hub) = hub_weak.upgrade() {
+                    sync_onboarding_full(&state, &catalog, &hub);
+                }
+            });
+        }
+        {
+            let state = Arc::clone(&self.state);
+            let catalog = self.catalog.clone();
+            let hub_weak = self.hub.as_weak();
+            self.hub.on_onboarding_open_notepad(move || {
+                #[cfg(target_os = "windows")]
+                let ok = std::process::Command::new("notepad.exe").spawn().is_ok();
+                #[cfg(not(target_os = "windows"))]
+                let ok = false;
+                if ok {
+                    state
+                        .lock()
+                        .expect("state")
+                        .onboarding
+                        .on_notepad_launched();
+                }
+                if let Some(hub) = hub_weak.upgrade() {
+                    sync_onboarding_full(&state, &catalog, &hub);
                 }
             });
         }
@@ -2066,12 +2245,16 @@ impl UiApp {
             let hub_weak = self.hub.as_weak();
             let rt = self.runtime.clone();
             self.hub.on_onboarding_skip(move || {
-                state
-                    .lock()
-                    .expect("state")
-                    .mic_probe_cancel
-                    .store(true, Ordering::Release);
-                persist_onboarding_completed(&state, &paths, &store, &hub_weak, &rt);
+                stop_onboarding_listeners(&state);
+                let cfg = {
+                    let mut st = state.lock().expect("state");
+                    st.onboarding.skip_setup();
+                    let mut cfg = st.config.clone();
+                    st.onboarding.apply_to_config(&mut cfg);
+                    st.config = cfg.clone();
+                    cfg
+                };
+                persist_onboarding_config(cfg, &paths, &store, &state, &hub_weak, &rt);
             });
         }
         {
@@ -2081,12 +2264,16 @@ impl UiApp {
             let hub_weak = self.hub.as_weak();
             let rt = self.runtime.clone();
             self.hub.on_onboarding_complete(move || {
-                state
-                    .lock()
-                    .expect("state")
-                    .mic_probe_cancel
-                    .store(true, Ordering::Release);
-                persist_onboarding_completed(&state, &paths, &store, &hub_weak, &rt);
+                stop_onboarding_listeners(&state);
+                let cfg = {
+                    let mut st = state.lock().expect("state");
+                    let _ = st.onboarding.continue_step();
+                    let mut cfg = st.config.clone();
+                    st.onboarding.apply_to_config(&mut cfg);
+                    st.config = cfg.clone();
+                    cfg
+                };
+                persist_onboarding_config(cfg, &paths, &store, &state, &hub_weak, &rt);
             });
         }
         // Real non-blocking microphone probe (up to 5 s on a dedicated worker thread)
@@ -2309,6 +2496,7 @@ impl UiApp {
                             });
                         }
                         Ok(LifecycleEvent::PowerSuspend | LifecycleEvent::SessionLock) => {
+                            stop_onboarding_listeners(&state_l);
                             {
                                 let mut st = state_l.lock().expect("state");
                                 st.is_active = false;
@@ -2738,6 +2926,7 @@ fn handle_engine_event(
             let hb_w = hub_w.clone();
             let done_gen = {
                 let mut st = state.lock().expect("state");
+                st.onboarding.on_transcription_final(&final_text);
                 st.overlay_done_gen = st.overlay_done_gen.wrapping_add(1).max(1);
                 st.overlay_done_gen
             };
@@ -2888,9 +3077,23 @@ fn handle_engine_event(
             downloaded,
             total,
         } => {
-            let mut st = state.lock().expect("state");
-            st.model_progress
-                .insert(model_id, ModelStatus::Downloading { downloaded, total });
+            let frac = total
+                .filter(|&t| t > 0)
+                .map(|t| (downloaded as f64 / t as f64).clamp(0.0, 1.0) as f32)
+                .unwrap_or(0.0);
+            {
+                let mut st = state.lock().expect("state");
+                st.model_progress
+                    .insert(model_id, ModelStatus::Downloading { downloaded, total });
+                st.onboarding.on_model_download_progress(frac);
+            }
+            let hb_w = hub_w.clone();
+            let _ = slint::invoke_from_event_loop(move || {
+                if let Some(hub) = hb_w.upgrade() {
+                    hub.set_model_downloading(true);
+                    hub.set_model_download_progress(frac);
+                }
+            });
         }
         AgamEvent::MeetingDetected { app } => {
             let hb_w = hub_w.clone();
@@ -3655,19 +3858,175 @@ fn refresh_keychain_flags(platform: Option<&dyn Platform>, hub: &HubWindow) {
     hub.set_key_cloud_asr_saved(has_key("cloud_asr_api_key"));
 }
 
-fn persist_onboarding_completed(
-    state: &Arc<Mutex<UiState>>,
+fn stop_onboarding_listeners(state: &Arc<Mutex<UiState>>) {
+    let mut st = state.lock().expect("state");
+    st.hub_visible = false;
+    st.mic_probe_cancel.store(true, Ordering::Release);
+    st.step4_listener_cancel.store(true, Ordering::Release);
+    st.step6_listener_cancel.store(true, Ordering::Release);
+    st.onboarding.clear_pressed_keys();
+    st.audio_level = 0.0;
+}
+
+fn sync_onboarding_banner(state: &Arc<Mutex<UiState>>, hub: &HubWindow) {
+    let (skipped, done_count, step) = {
+        let st = state.lock().expect("state");
+        (
+            st.onboarding.should_show_resume_banner(),
+            st.onboarding.completed_steps_count() as i32,
+            i32::from(st.onboarding.current_step),
+        )
+    };
+    hub.set_onboarding_skipped(skipped);
+    hub.set_onboarding_completed_steps(done_count);
+    hub.set_onboarding_total_steps(i32::from(crate::onboarding_vm::ONBOARDING_TOTAL_STEPS));
+    hub.set_onboarding_step(step);
+}
+
+fn sync_onboarding_full(state: &Arc<Mutex<UiState>>, catalog: &ModelCatalog, hub: &HubWindow) {
+    use crate::models_vm::parse_shortcut_keycaps;
+    use crate::onboarding_vm::{
+        OnboardingStepSummary, language_options_from_catalog, practice_phrases_for_language,
+        recommend_model_for_language, recommended_model_card,
+    };
+    use agam_core::config::OnboardingStepStatus;
+
+    let langs = language_options_from_catalog(catalog);
+    let lang_labels: Vec<String> = langs.iter().map(|l| l.label.clone()).collect();
+    let lang_codes: Vec<String> = langs.iter().map(|l| l.code.clone()).collect();
+
+    let (
+        step,
+        can_continue,
+        can_skip_step,
+        helper,
+        selected_lang,
+        dl_err,
+        mic_speech_ms,
+        mic_verified,
+        mic_err,
+        shortcut_verified,
+        ptt_binding,
+        pressed_caps,
+        practice_text,
+        practice_words,
+        step2_done,
+        step5_done,
+        step6_done,
+        step6_skipped,
+        ext_target,
+        prompt_copied,
+        summaries,
+    ) = {
+        let st = state.lock().expect("state");
+        let ob = &st.onboarding;
+        let ptt = st.config.hotkeys.push_to_talk.clone();
+        let caps = parse_shortcut_keycaps(&ptt)
+            .into_iter()
+            .map(|label| OnboardingKeycapItem {
+                lit: ob.is_keycap_pressed(&label),
+                label: SharedString::from(label),
+            })
+            .collect::<Vec<_>>();
+        (
+            ob.current_step,
+            ob.can_continue(),
+            ob.can_skip_current_step(),
+            ob.continue_helper_text().to_string(),
+            ob.selected_language.clone(),
+            ob.model_download_error.clone(),
+            ob.mic_speech_ms.min(i32::MAX as u64) as i32,
+            ob.step_status(3) == OnboardingStepStatus::Done,
+            ob.mic_error.clone(),
+            ob.step_status(4) == OnboardingStepStatus::Done,
+            ptt,
+            caps,
+            ob.practice_text.clone(),
+            ob.practice_word_count as i32,
+            ob.step_status(2) == OnboardingStepStatus::Done,
+            ob.step_status(5) == OnboardingStepStatus::Done,
+            ob.step_status(6) == OnboardingStepStatus::Done,
+            ob.step_status(6) == OnboardingStepStatus::Skipped,
+            ob.external_app_target.clone().unwrap_or_default(),
+            ob.prompt_copied,
+            ob.summaries(),
+        )
+    };
+    let _ = ptt_binding;
+
+    let lang_idx = langs
+        .iter()
+        .position(|l| l.code == selected_lang)
+        .unwrap_or(0) as i32;
+    let rec_card =
+        recommend_model_for_language(catalog, &selected_lang).map(recommended_model_card);
+    let phrases: Vec<String> = practice_phrases_for_language(&selected_lang)
+        .iter()
+        .map(|s| (*s).to_string())
+        .collect();
+    let summary_items: Vec<OnboardingStepSummaryItem> = summaries
+        .into_iter()
+        .map(|s: OnboardingStepSummary| OnboardingStepSummaryItem {
+            step: i32::from(s.step),
+            title: SharedString::from(s.title),
+            status: SharedString::from(match s.status {
+                OnboardingStepStatus::Done => "done",
+                OnboardingStepStatus::Skipped => "skipped",
+                OnboardingStepStatus::Pending => "pending",
+            }),
+            detail: SharedString::from(s.detail),
+        })
+        .collect();
+    let all_core_done = (1..=5).all(|n| {
+        state.lock().expect("state").onboarding.step_status(n) == OnboardingStepStatus::Done
+    });
+
+    hub.set_onboarding_step(i32::from(step));
+    hub.set_onboarding_can_continue(can_continue);
+    hub.set_onboarding_can_skip_step(can_skip_step);
+    hub.set_onboarding_helper_text(SharedString::from(helper));
+    hub.set_onboarding_all_core_done(all_core_done);
+    hub.set_onboarding_language_labels(strings_model(&lang_labels));
+    hub.set_onboarding_language_codes(strings_model(&lang_codes));
+    hub.set_onboarding_selected_language_index(lang_idx);
+    hub.set_onboarding_selected_language_code(SharedString::from(selected_lang));
+    if let Some(card) = rec_card {
+        hub.set_onboarding_rec_model_id(SharedString::from(card.id));
+        hub.set_onboarding_rec_model_name(SharedString::from(card.display_name));
+        hub.set_onboarding_rec_model_size(SharedString::from(card.size_label));
+        hub.set_onboarding_rec_model_speed(SharedString::from(card.speed_label));
+        hub.set_onboarding_rec_model_languages(SharedString::from(card.languages_label));
+        hub.set_onboarding_rec_model_on_device(card.on_device);
+        hub.set_onboarding_rec_model_streaming(card.streaming);
+    }
+    hub.set_onboarding_step2_done(step2_done);
+    hub.set_onboarding_model_download_error(SharedString::from(dl_err));
+    hub.set_onboarding_mic_speech_ms(mic_speech_ms);
+    hub.set_onboarding_mic_verified(mic_verified);
+    hub.set_onboarding_mic_error(SharedString::from(mic_err));
+    hub.set_onboarding_live_keycaps(ModelRc::new(VecModel::from(pressed_caps)));
+    hub.set_onboarding_shortcut_verified(shortcut_verified);
+    hub.set_onboarding_practice_phrases(strings_model(&phrases));
+    hub.set_onboarding_practice_text(SharedString::from(practice_text));
+    hub.set_onboarding_practice_word_count(practice_words);
+    hub.set_onboarding_step5_done(step5_done);
+    hub.set_onboarding_step6_done(step6_done);
+    hub.set_onboarding_step6_skipped(step6_skipped);
+    hub.set_onboarding_external_app_target(SharedString::from(ext_target));
+    hub.set_onboarding_prompt_copied(prompt_copied);
+    hub.set_onboarding_step_summaries(ModelRc::new(VecModel::from(summary_items)));
+}
+
+fn persist_onboarding_config(
+    cfg: Config,
     paths: &AppPaths,
     store: &Store,
+    state: &Arc<Mutex<UiState>>,
     hub_w: &Weak<HubWindow>,
     rt: &tokio::runtime::Handle,
 ) {
-    let cfg = {
-        let mut st = state.lock().expect("state");
-        st.config.onboarding_completed = true;
-        st.config.clone()
-    };
     if let Some(hub) = hub_w.upgrade() {
+        sync_onboarding_banner(state, &hub);
         hub.set_current_tab(0);
     }
     let path = paths.config_file.clone();
@@ -3676,7 +4035,7 @@ fn persist_onboarding_completed(
     let hb = hub_w.clone();
     rt.spawn(async move {
         if let Err(e) = cfg.save(&path) {
-            warn!(error = %e, "failed to persist onboarding_completed flag");
+            warn!(error = %e, "failed to persist onboarding state");
         }
         refresh_home(&store, &state, &hb).await;
         let _ = refresh_history(&store, &state, &hb, None, false).await;

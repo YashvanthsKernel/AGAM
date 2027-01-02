@@ -5,7 +5,7 @@ import { DictionaryView } from "dictionary.slint";
 import { NotesView } from "notes.slint";
 import { MeetingsView } from "meetings.slint";
 import { SettingsView } from "settings.slint";
-import { OnboardingView } from "onboarding.slint";
+import { OnboardingView, OnboardingKeycapItem, OnboardingStepSummaryItem } from "onboarding.slint";
 import {
     DictItem,
     HistoryItem,
@@ -139,7 +139,39 @@ export component HubWindow inherits Window {
     in property <bool> onboarding-skipped: false;
     in property <int> onboarding-completed-steps: 0;
     in property <int> onboarding-total-steps: 7;
-    in-out property <int> onboarding-step: 0;
+    in-out property <int> onboarding-step: 1;
+    in property <bool> onboarding-can-continue: true;
+    in property <bool> onboarding-can-skip-step: false;
+    in property <string> onboarding-helper-text: "";
+    in property <bool> onboarding-all-core-done: false;
+    in property <[string]> onboarding-language-labels: ["English", "Tamil", "Tamil + English"];
+    in property <[string]> onboarding-language-codes: ["en", "ta", "ta-en"];
+    in property <int> onboarding-selected-language-index: 0;
+    in property <string> onboarding-selected-language-code: "en";
+    in property <string> onboarding-rec-model-id: "";
+    in property <string> onboarding-rec-model-name: "Recommended speech model";
+    in property <string> onboarding-rec-model-size: "";
+    in property <string> onboarding-rec-model-speed: "";
+    in property <string> onboarding-rec-model-languages: "";
+    in property <bool> onboarding-rec-model-on-device: true;
+    in property <bool> onboarding-rec-model-streaming: false;
+    in property <bool> onboarding-step2-done: false;
+    in property <string> onboarding-model-download-error: "";
+    in property <int> onboarding-mic-speech-ms: 0;
+    in property <bool> onboarding-mic-verified: false;
+    in property <string> onboarding-mic-error: "";
+    in property <[OnboardingKeycapItem]> onboarding-live-keycaps: [];
+    in property <bool> onboarding-shortcut-verified: false;
+    in property <string> onboarding-shortcut-feedback: "";
+    in property <[string]> onboarding-practice-phrases: [];
+    in property <string> onboarding-practice-text: "";
+    in property <int> onboarding-practice-word-count: 0;
+    in property <bool> onboarding-step5-done: false;
+    in property <bool> onboarding-step6-done: false;
+    in property <bool> onboarding-step6-skipped: false;
+    in property <string> onboarding-external-app-target: "";
+    in property <bool> onboarding-prompt-copied: false;
+    in property <[OnboardingStepSummaryItem]> onboarding-step-summaries: [];
     in property <bool> mic-testing: false;
     in property <string> mic-status: "Speak normally for a second to confirm your microphone responds.";
     in property <bool> step1-done: false;
@@ -202,6 +234,11 @@ export component HubWindow inherits Window {
 
     callback test-mic();
     callback copy-sample-prompt();
+    callback onboarding-continue();
+    callback onboarding-back();
+    callback onboarding-skip-step();
+    callback onboarding-select-language(int);
+    callback onboarding-open-notepad();
     callback onboarding-skip();
     callback onboarding-complete();
     callback quit-requested();
@@ -258,26 +295,70 @@ export component HubWindow inherits Window {
         if root.current-tab == 6 : OnboardingView {
             width: parent.width;
             height: parent.height;
-            shortcut-keycaps: root.shortcut-keycaps;
-            shortcut-label: root.shortcut-label;
+            current-step: root.onboarding-step;
+            total-steps: root.onboarding-total-steps;
+            can-continue: root.onboarding-can-continue;
+            can-skip-step: root.onboarding-can-skip-step;
+            helper-text: root.onboarding-helper-text;
+            all-core-done: root.onboarding-all-core-done;
+            language-labels: root.onboarding-language-labels;
+            language-codes: root.onboarding-language-codes;
+            selected-language-index: root.onboarding-selected-language-index;
+            selected-language-code: root.onboarding-selected-language-code;
+            rec-model-id: root.onboarding-rec-model-id;
+            rec-model-name: root.onboarding-rec-model-name;
+            rec-model-size: root.onboarding-rec-model-size;
+            rec-model-speed: root.onboarding-rec-model-speed;
+            rec-model-languages: root.onboarding-rec-model-languages;
+            rec-model-on-device: root.onboarding-rec-model-on-device;
+            rec-model-streaming: root.onboarding-rec-model-streaming;
             asr-ready: root.asr-ready;
+            step2-done: root.onboarding-step2-done;
             model-downloading: root.model-downloading;
             model-download-progress: root.model-download-progress;
+            model-download-error: root.onboarding-model-download-error;
             asr-setup-message: root.asr-setup-message;
+            mic-devices: root.mic-devices;
+            selected-mic-index: root.selected-mic-index;
             mic-level: root.mic-level;
+            mic-speech-ms: root.onboarding-mic-speech-ms;
             mic-testing: root.mic-testing;
+            mic-verified: root.onboarding-mic-verified;
             mic-status: root.mic-status;
+            mic-error: root.onboarding-mic-error;
+            shortcut-keycaps: root.shortcut-keycaps;
+            live-keycaps: root.onboarding-live-keycaps;
+            shortcut-label: root.shortcut-label;
+            shortcut-presets: root.shortcut-presets;
+            shortcut-preset-index: root.shortcut-preset-index;
+            shortcut-verified: root.onboarding-shortcut-verified;
+            shortcut-feedback: root.onboarding-shortcut-feedback;
+            practice-phrases: root.onboarding-practice-phrases;
+            practice-text: root.onboarding-practice-text;
+            practice-word-count: root.onboarding-practice-word-count;
+            step5-done: root.onboarding-step5-done;
+            step6-done: root.onboarding-step6-done;
+            step6-skipped: root.onboarding-step6-skipped;
+            external-app-target: root.onboarding-external-app-target;
+            prompt-copied: root.onboarding-prompt-copied;
+            step-summaries: root.onboarding-step-summaries;
             step1-done: root.step1-done;
-            step2-done: root.step2-done;
             step3-done: root.step3-done;
             step4-done: root.step4-done;
-            download-recommended-model => { root.download-recommended-model(); }
-            open-models => { root.open-engines(); }
-            test-mic => { root.test-mic(); }
-            run-first-dictation => { root.toggle-dictation(); }
-            copy-sample-prompt => { root.copy-sample-prompt(); }
+            continue-clicked => { root.onboarding-continue(); }
+            back-clicked => { root.onboarding-back(); }
+            skip-step-clicked => { root.onboarding-skip-step(); }
             skip-onboarding => { root.onboarding-skip(); }
             finish-onboarding => { root.onboarding-complete(); }
+            select-language(idx) => { root.onboarding-select-language(idx); }
+            download-recommended-model => { root.download-recommended-model(); }
+            open-models => { root.open-engines(); }
+            select-mic-device(d) => { root.select-mic-device(d); }
+            test-mic => { root.test-mic(); }
+            select-shortcut-preset(i) => { root.select-shortcut-preset(i); }
+            run-first-dictation => { root.toggle-dictation(); }
+            open-notepad => { root.onboarding-open-notepad(); }
+            copy-sample-prompt => { root.copy-sample-prompt(); }
         }
 
         // Main shell with 216px sidebar collapsing to 64px icon rail below 900px

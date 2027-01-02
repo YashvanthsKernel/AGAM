@@ -45,6 +45,29 @@ pub enum HotkeyEvent {
     DoubleTapped(HotkeyKind),
 }
 
+/// Real physical key-down / key-up state event emitted by the global keyboard hook.
+/// Used by Onboarding Step 4 to illuminate physical keycaps honestly.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KeyStateEvent {
+    /// Canonical keycap display label (e.g. `"Ctrl"`, `"Win"`, `"Alt"`, `"Shift"`, `"Caps Lock"`, `"Space"`, `"A"`).
+    pub key_label: String,
+    /// `true` on physical key-down, `false` on physical key-up.
+    pub pressed: bool,
+    /// Raw platform virtual-key code (e.g. Win32 `VK_*`) to distinguish left/right physical keys.
+    pub vk_code: Option<u32>,
+}
+
+/// Result of a text-insertion attempt carrying the foreground target process identity.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InsertionEvent {
+    /// Actual insertion outcome returned by the inserter.
+    pub outcome: PasteOutcome,
+    /// Executable filename of the foreground target process at injection time (e.g. `"notepad.exe"`).
+    pub target_process: Option<String>,
+    /// Process ID of the foreground target window at injection time, if known.
+    pub target_pid: Option<u32>,
+}
+
 /// Strategy used to insert text into the active foreground application.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
@@ -91,6 +114,12 @@ pub trait HotkeyService: Send + Sync {
 
     /// Update the hold threshold (ms) used for modifier-only push-to-talk chords.
     fn set_hold_threshold_ms(&self, _hold_threshold_ms: u64) {}
+
+    /// Subscribe to real physical key-down / key-up events for live keycap feedback.
+    /// Returns `None` on platforms that do not expose raw physical key states.
+    fn subscribe_key_states(&self) -> Option<tokio::sync::broadcast::Receiver<KeyStateEvent>> {
+        None
+    }
 }
 
 /// Foreground app and focused text-box inspection service.
@@ -118,6 +147,12 @@ pub trait Inserter: Send + Sync {
         _expected_window_id: Option<u64>,
     ) -> Result<PasteOutcome> {
         self.insert(text, strategy)
+    }
+
+    /// Subscribe to insertion-result events carrying the foreground target process name.
+    /// Returns `None` when not supported by the platform inserter.
+    fn subscribe_insertions(&self) -> Option<tokio::sync::broadcast::Receiver<InsertionEvent>> {
+        None
     }
 }
 
