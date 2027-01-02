@@ -3,7 +3,7 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use agam_core::{AgamError, Result};
-use tokio::sync::mpsc;
+use tokio::sync::{broadcast, mpsc};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Threading::GetCurrentThreadId;
@@ -24,7 +24,7 @@ use crate::hotkey_parse::{
     DEFAULT_DOUBLE_TAP_WINDOW_MS, DEFAULT_HOLD_THRESHOLD_MS, HotkeyStateMachine, KeyCode, Modifiers,
 };
 use crate::os::windows::INJECTED_EXTRA_INFO;
-use crate::{HotkeyBinding, HotkeyEvent, HotkeyService};
+use crate::{HotkeyBinding, HotkeyEvent, HotkeyService, KeyStateEvent};
 
 /// Standard unassigned VK code used to suppress the Windows Start menu when `Win` is released
 /// after participating in a chord.
@@ -42,6 +42,7 @@ struct TickerWakeState {
 struct HookSharedState {
     machine: Mutex<HotkeyStateMachine>,
     subscribers: Mutex<Vec<mpsc::Sender<HotkeyEvent>>>,
+    key_state_tx: broadcast::Sender<KeyStateEvent>,
     ticker_lock: Mutex<TickerWakeState>,
     ticker_cv: Condvar,
     last_lctrl_down: Mutex<Option<(u32, Instant)>>,
@@ -55,6 +56,20 @@ impl HookSharedState {
         };
         st.generation = st.generation.wrapping_add(1);
         self.ticker_cv.notify_all();
+    }
+
+    fn emit_key_state(&self, vk: VIRTUAL_KEY, pressed: bool) {
+        // Zero allocation / zero work when nobody is observing physical keycaps (e.g. outside Step 4).
+        if self.key_state_tx.receiver_count() == 0 {
+            return;
+        }
+        if let Some(label) = vk_to_keycap_label(vk) {
+            let _ = self.key_state_tx.send(KeyStateEvent {
+                key_label: label,
+                pressed,
+                vk_code: Some(vk.0 as u32),
+            });
+        }
     }
 
     fn emit_all(&self, events: Vec<HotkeyEvent>) {
@@ -97,12 +112,14 @@ impl WindowsHotkeyService {
     pub fn new() -> Result<Self> {
         let shared = HOOK_STATE
             .get_or_init(|| {
+                let (key_state_tx, _) = broadcast::channel(64);
                 Arc::new(HookSharedState {
                     machine: Mutex::new(HotkeyStateMachine::new(
                         Duration::from_millis(DEFAULT_HOLD_THRESHOLD_MS),
                         Duration::from_millis(DEFAULT_DOUBLE_TAP_WINDOW_MS),
                     )),
                     subscribers: Mutex::new(Vec::new()),
+                    key_state_tx,
                     ticker_lock: Mutex::new(TickerWakeState::default()),
                     ticker_cv: Condvar::new(),
                     last_lctrl_down: Mutex::new(None),
@@ -372,6 +389,10 @@ impl HotkeyService for WindowsHotkeyService {
     fn set_hold_threshold_ms(&self, hold_threshold_ms: u64) {
         WindowsHotkeyService::set_hold_threshold_ms(self, hold_threshold_ms);
     }
+
+    fn subscribe_key_states(&self) -> Option<broadcast::Receiver<KeyStateEvent>> {
+        Some(self.shared.key_state_tx.subscribe())
+    }
 }
 
 fn run_hook_loop(ready_tx: std::sync::mpsc::Sender<Result<u32>>) {
@@ -490,6 +511,10 @@ unsafe extern "system" fn ll_keyboard_proc(
                 (dec, pending)
             };
 
+            if !is_altgr || vk != VK_LCONTROL {
+                shared.emit_key_state(vk, is_down);
+            }
+
             if has_pending {
                 shared.wake_ticker();
             }
@@ -563,5 +588,67 @@ pub(crate) fn vk_to_keycode(vk: VIRTUAL_KEY) -> Option<KeyCode> {
         v if (0x30..=0x39).contains(&v.0) => Some(KeyCode::Char((v.0 as u8) as char)),
         v if (0x70..=0x87).contains(&v.0) => Some(KeyCode::Function((v.0 - 0x70 + 1) as u8)),
         _ => None,
+    }
+}
+
+/// Map a Win32 virtual key to the canonical display label used by Agam keycaps.
+pub(crate) fn vk_to_keycap_label(vk: VIRTUAL_KEY) -> Option<String> {
+    match vk {
+        VK_LCONTROL | VK_RCONTROL | VK_CONTROL => Some("Ctrl".to_string()),
+        VK_LSHIFT | VK_RSHIFT | VK_SHIFT => Some("Shift".to_string()),
+        VK_LMENU | VK_RMENU | VK_MENU => Some("Alt".to_string()),
+        VK_LWIN | VK_RWIN => Some("Win".to_string()),
+        VK_CAPITAL => Some("Caps Lock".to_string()),
+        VK_ESCAPE => Some("Esc".to_string()),
+        VK_SPACE => Some("Space".to_string()),
+        VK_RETURN => Some("Enter".to_string()),
+        VK_TAB => Some("Tab".to_string()),
+        VK_BACK => Some("Backspace".to_string()),
+        VK_DELETE => Some("Delete".to_string()),
+        VK_INSERT => Some("Insert".to_string()),
+        VK_HOME => Some("Home".to_string()),
+        VK_END => Some("End".to_string()),
+        VK_PRIOR => Some("PageUp".to_string()),
+        VK_NEXT => Some("PageDown".to_string()),
+        VK_UP => Some("Up".to_string()),
+        VK_DOWN => Some("Down".to_string()),
+        VK_LEFT => Some("Left".to_string()),
+        VK_RIGHT => Some("Right".to_string()),
+        v if (0x41..=0x5A).contains(&v.0) || (0x30..=0x39).contains(&v.0) => {
+            Some(((v.0 as u8) as char).to_string())
+        }
+        v if (0x70..=0x87).contains(&v.0) => Some(format!("F{}", v.0 - 0x70 + 1)),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn keycap_labels_match_onboarding_canonical_names() {
+        assert_eq!(vk_to_keycap_label(VK_LCONTROL).as_deref(), Some("Ctrl"));
+        assert_eq!(vk_to_keycap_label(VK_RCONTROL).as_deref(), Some("Ctrl"));
+        assert_eq!(vk_to_keycap_label(VK_LWIN).as_deref(), Some("Win"));
+        assert_eq!(vk_to_keycap_label(VK_RWIN).as_deref(), Some("Win"));
+        assert_eq!(vk_to_keycap_label(VK_LMENU).as_deref(), Some("Alt"));
+        assert_eq!(vk_to_keycap_label(VK_RMENU).as_deref(), Some("Alt"));
+        assert_eq!(vk_to_keycap_label(VK_LSHIFT).as_deref(), Some("Shift"));
+        assert_eq!(vk_to_keycap_label(VK_CAPITAL).as_deref(), Some("Caps Lock"));
+        assert_eq!(vk_to_keycap_label(VK_ESCAPE).as_deref(), Some("Esc"));
+        assert_eq!(vk_to_keycap_label(VK_SPACE).as_deref(), Some("Space"));
+        assert_eq!(
+            vk_to_keycap_label(VIRTUAL_KEY(0x4E)).as_deref(),
+            Some("N")
+        );
+        assert_eq!(
+            vk_to_keycap_label(VIRTUAL_KEY(0x70)).as_deref(),
+            Some("F1")
+        );
+        assert_eq!(
+            vk_to_keycap_label(VIRTUAL_KEY(0x7B)).as_deref(),
+            Some("F12")
+        );
     }
 }

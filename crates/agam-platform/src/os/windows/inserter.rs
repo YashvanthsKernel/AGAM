@@ -1,14 +1,38 @@
+use std::sync::OnceLock;
 use std::thread;
 use std::time::Duration;
 
 use agam_core::{AppCategory, PasteOutcome, Result};
+use tokio::sync::broadcast;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     INPUT, INPUT_0, INPUT_KEYBOARD, KEYBD_EVENT_FLAGS, KEYBDINPUT, KEYEVENTF_KEYUP,
     KEYEVENTF_UNICODE, SendInput, VIRTUAL_KEY, VK_CONTROL, VK_INSERT, VK_SHIFT, VK_V,
 };
 
 use crate::os::windows::{INJECTED_EXTRA_INFO, clipboard, context};
-use crate::{InsertStrategy, Inserter};
+use crate::{InsertStrategy, Inserter, InsertionEvent};
+
+/// Process-wide channel publishing real insertion outcomes with foreground target process info.
+static INSERTION_TX: OnceLock<broadcast::Sender<InsertionEvent>> = OnceLock::new();
+
+fn insertion_channel() -> &'static broadcast::Sender<InsertionEvent> {
+    INSERTION_TX.get_or_init(|| {
+        let (tx, _) = broadcast::channel(32);
+        tx
+    })
+}
+
+fn emit_insertion(outcome: &PasteOutcome, target_process: Option<String>, target_pid: Option<u32>) {
+    let tx = insertion_channel();
+    if tx.receiver_count() == 0 {
+        return;
+    }
+    let _ = tx.send(InsertionEvent {
+        outcome: outcome.clone(),
+        target_process,
+        target_pid,
+    });
+}
 
 /// Delay after injecting paste keystrokes before restoring the user's previous clipboard.
 const PASTE_RESTORE_DELAY: Duration = Duration::from_millis(150);
@@ -120,7 +144,9 @@ impl Inserter for WindowsInserter {
             return Ok(PasteOutcome::Pasted);
         }
 
-        match strategy {
+        let (target_process, target_pid) = context::active_foreground_process();
+
+        let result = match strategy {
             InsertStrategy::ClipboardOnly => {
                 let _ = clipboard::set_unicode_text(text)?;
                 Ok(PasteOutcome::ClipboardOnly {
@@ -168,7 +194,16 @@ impl Inserter for WindowsInserter {
                     }
                 }
             }
+        };
+
+        if let Ok(ref outcome) = result {
+            emit_insertion(outcome, target_process, target_pid);
         }
+        result
+    }
+
+    fn subscribe_insertions(&self) -> Option<broadcast::Receiver<InsertionEvent>> {
+        Some(insertion_channel().subscribe())
     }
 }
 

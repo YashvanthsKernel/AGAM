@@ -2,6 +2,7 @@
 
 pub mod icons;
 pub mod models_vm;
+pub mod onboarding_vm;
 pub mod overlay_pos;
 pub mod sounds;
 pub mod tray;
