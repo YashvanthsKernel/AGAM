@@ -449,6 +449,14 @@ impl OnboardingVm {
         !self.completed && (self.skipped_setup || self.completed_steps_count() < 6)
     }
 
+    /// Whether startup should auto-open the full-window Onboarding takeover.
+    ///
+    /// Returns `false` when the user has already completed OR skipped setup (so skipping
+    /// setup and restarting with 0 history items lands on Home with the resume banner).
+    pub fn should_auto_open_on_start(total_history: usize, cfg: &Config) -> bool {
+        total_history == 0 && !cfg.onboarding_completed && !cfg.onboarding_skipped
+    }
+
     /// Navigate to a specific step (e.g. from resume or summary). Clamped to `1..=7`.
     pub fn go_to_step(&mut self, step: u8) {
         let next = step.clamp(1, ONBOARDING_TOTAL_STEPS);
@@ -1253,5 +1261,31 @@ mod tests {
         assert!(!vm.skipped_setup);
         assert!(!vm.should_show_resume_banner());
         assert_eq!(vm.completed_steps_count(), 7);
+    }
+
+    #[test]
+    fn skip_setup_prevents_auto_open_takeover_on_restart() {
+        let fresh = Config::default();
+        assert!(OnboardingVm::should_auto_open_on_start(0, &fresh));
+        assert!(!OnboardingVm::should_auto_open_on_start(1, &fresh));
+
+        let mut skipped = Config::default();
+        let mut vm = OnboardingVm::default();
+        vm.set_step_status(1, OnboardingStepStatus::Done);
+        vm.go_to_step(2);
+        vm.skip_setup();
+        vm.apply_to_config(&mut skipped);
+
+        assert!(!OnboardingVm::should_auto_open_on_start(0, &skipped));
+        let restored = OnboardingVm::from_config(&skipped);
+        assert!(restored.should_show_resume_banner());
+        assert_eq!(restored.current_step, 2);
+        assert_eq!(restored.completed_steps_count(), 1);
+
+        let completed = Config {
+            onboarding_completed: true,
+            ..Default::default()
+        };
+        assert!(!OnboardingVm::should_auto_open_on_start(0, &completed));
     }
 }
