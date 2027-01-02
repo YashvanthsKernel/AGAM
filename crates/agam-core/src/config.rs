@@ -236,8 +236,22 @@ impl Default for AudioConfig {
     }
 }
 
+/// Persisted status for a single onboarding step.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum OnboardingStepStatus {
+    #[default]
+    Pending,
+    Done,
+    Skipped,
+}
+
+fn default_onboarding_step() -> u8 {
+    1
+}
+
 /// Root Agam configuration persisted as TOML.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Config {
     pub asr: AsrConfig,
@@ -251,6 +265,37 @@ pub struct Config {
     pub user_name: Option<String>,
     /// Whether the user has completed or dismissed first-run onboarding.
     pub onboarding_completed: bool,
+    /// Persist Light/Dark appearance choice across restarts.
+    pub dark_mode: bool,
+    /// Current onboarding step to resume at (1..=7).
+    #[serde(default = "default_onboarding_step")]
+    pub onboarding_step: u8,
+    /// Persisted per-step onboarding status keyed by step number (`"1"`..=`"7"`).
+    #[serde(default)]
+    pub onboarding_steps: BTreeMap<String, OnboardingStepStatus>,
+    /// Whether the user skipped onboarding setup (shows Home resume banner until completed).
+    #[serde(default)]
+    pub onboarding_skipped: bool,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            asr: AsrConfig::default(),
+            llm: LlmConfig::default(),
+            hotkeys: HotkeyConfig::default(),
+            audio: AudioConfig::default(),
+            retention: RetentionPolicy::default(),
+            launch_at_login: false,
+            telemetry_enabled: false,
+            user_name: None,
+            onboarding_completed: false,
+            dark_mode: false,
+            onboarding_step: 1,
+            onboarding_steps: BTreeMap::new(),
+            onboarding_skipped: false,
+        }
+    }
 }
 
 impl Config {
@@ -353,6 +398,9 @@ mod tests {
         assert_eq!(cfg.retention, RetentionPolicy::Days(30));
         assert_eq!(cfg.user_name, None);
         assert!(!cfg.onboarding_completed);
+        assert_eq!(cfg.onboarding_step, 1);
+        assert!(cfg.onboarding_steps.is_empty());
+        assert!(!cfg.onboarding_skipped);
     }
 
     #[test]
@@ -363,16 +411,44 @@ launch_at_login = false
         let loaded: Config = toml::from_str(legacy_toml).expect("legacy config parses");
         assert_eq!(loaded.user_name, None);
         assert!(!loaded.onboarding_completed);
+        assert!(!loaded.dark_mode);
+        assert_eq!(loaded.onboarding_step, 1);
+        assert!(loaded.onboarding_steps.is_empty());
+        assert!(!loaded.onboarding_skipped);
+
+        let mut steps = BTreeMap::new();
+        steps.insert("1".to_string(), OnboardingStepStatus::Done);
+        steps.insert("2".to_string(), OnboardingStepStatus::Pending);
+        steps.insert("6".to_string(), OnboardingStepStatus::Skipped);
 
         let mut cfg = Config {
             user_name: Some("Asha".to_string()),
             onboarding_completed: true,
+            dark_mode: true,
+            onboarding_step: 4,
+            onboarding_steps: steps,
+            onboarding_skipped: true,
             ..Default::default()
         };
         let encoded = toml::to_string_pretty(&cfg).expect("serialize");
         let roundtrip: Config = toml::from_str(&encoded).expect("deserialize");
         assert_eq!(roundtrip.user_name.as_deref(), Some("Asha"));
         assert!(roundtrip.onboarding_completed);
+        assert!(roundtrip.dark_mode);
+        assert_eq!(roundtrip.onboarding_step, 4);
+        assert_eq!(
+            roundtrip.onboarding_steps.get("1"),
+            Some(&OnboardingStepStatus::Done)
+        );
+        assert_eq!(
+            roundtrip.onboarding_steps.get("2"),
+            Some(&OnboardingStepStatus::Pending)
+        );
+        assert_eq!(
+            roundtrip.onboarding_steps.get("6"),
+            Some(&OnboardingStepStatus::Skipped)
+        );
+        assert!(roundtrip.onboarding_skipped);
         cfg.user_name = None;
         assert!(cfg.validate().is_ok());
     }

@@ -86,6 +86,22 @@ pub fn combine_target_ids(top_hwnd: u64, focus_hwnd: u64) -> u64 {
     }
 }
 
+/// Return `(exe_filename, pid)` for the current foreground window (e.g. `("notepad.exe", 1234)`).
+pub(crate) fn active_foreground_process() -> (Option<String>, Option<u32>) {
+    let hwnd = unsafe { GetForegroundWindow() };
+    if hwnd.0.is_null() {
+        return (None, None);
+    }
+    let pid = window_pid(hwnd);
+    let exe_name = pid.and_then(query_process_exe_path).and_then(|path| {
+        std::path::Path::new(&path)
+            .file_name()
+            .and_then(|s| s.to_str())
+            .map(|s| s.to_string())
+    });
+    (exe_name, pid)
+}
+
 /// Return the current foreground window + focused child control handle as an opaque `u64`, if any.
 pub(crate) fn active_foreground_window_id() -> Option<u64> {
     let hwnd = unsafe { GetForegroundWindow() };

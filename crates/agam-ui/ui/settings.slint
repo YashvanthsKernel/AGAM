@@ -1,41 +1,105 @@
+// Agam v1.4 — "Warm Quiet Studio" Settings & Models view.
+// Left sub-nav: General, Dictation & Shortcut, Microphone, Models, Appearance, Privacy, About.
+// Rows: label + description left, control right, 48px min height, hairline separated.
+// Immediate save with subtle "Saved" confirmation; failures shown inline.
+// Models: current-model panel (actionable card), then rows grouped by language with
+// engine badge, streaming badge, size, speed/accuracy, state, activate, retry, and delete.
+
 import { ScrollView } from "std-widgets.slint";
 import { Theme } from "theme.slint";
 import {
-    ActionBtn,
-    DestructiveBtn,
+    Badge,
+    Banner,
+    Button,
+    EmptyState,
     HairlineDivider,
     Keycap,
+    NavRailItem,
+    PageHeader,
+    ProgressBar,
     SectionHeader,
-    SegmentedTabs,
-    TagChip,
-    VellumDropdown,
-    VellumInput,
-    VellumToggle,
+    SegmentedControl,
+    Select,
+    TextField,
+    Toggle,
 } from "components.slint";
 import { ModelItem } from "types.slint";
 
+component SettingsRow inherits Rectangle {
+    in property <string> label;
+    in property <string> description: "";
+    in property <bool> show-divider: true;
+
+    height: max(48px, inner.preferred-height);
+    vertical-stretch: 0;
+    background: transparent;
+
+    inner := VerticalLayout {
+        width: parent.width;
+        spacing: 0px;
+
+        HorizontalLayout {
+            padding-top: Theme.space-12;
+            padding-bottom: Theme.space-12;
+            spacing: Theme.space-16;
+
+            VerticalLayout {
+                horizontal-stretch: 1;
+                alignment: center;
+                spacing: 2px;
+
+                Text {
+                    text: root.label;
+                    font-family: Theme.font-body;
+                    font-size: Theme.text-body;
+                    font-weight: 600;
+                    color: Theme.ink-primary;
+                    wrap: word-wrap;
+                }
+
+                if root.description != "" : Text {
+                    text: root.description;
+                    font-family: Theme.font-body;
+                    font-size: Theme.text-meta;
+                    color: Theme.ink-secondary;
+                    wrap: word-wrap;
+                }
+            }
+
+            HorizontalLayout {
+                horizontal-stretch: 0;
+                alignment: end;
+                spacing: Theme.space-8;
+                @children
+            }
+        }
+
+        if root.show-divider : HairlineDivider {}
+    }
+}
+
 export component SettingsView inherits Rectangle {
-    // 0=General, 1=Speech & Diagnostics, 2=Audio & Hotkeys, 3=Privacy & Keys
+    // 0=General, 1=Dictation & Shortcut, 2=Microphone, 3=Models, 4=Appearance, 5=Privacy, 6=About
     in-out property <int> active-sub-tab: 0;
     in-out property <bool> dark-mode: false;
     in-out property <string> user-name: "";
 
-    in property <[string]> asr-backends: ["whisper-base", "whisper-tiny-en", "whisper-tiny", "whisper-base-en", "whisper-small", "whisper-turbo", "cloud-openai", "cloud-deepgram"];
+    in property <[string]> asr-backends: [];
     in-out property <int> selected-asr-index: 0;
 
     in property <[string]> llm-backends: ["rules", "off", "ollama", "openai_compat", "gemini"];
     in-out property <int> selected-llm-index: 0;
 
-    // Quiet diagnostics moved out of Home into Speech & Diagnostics
-    in property <string> active-asr: "whisper-base";
+    in property <string> active-asr: "";
     in property <string> active-llm: "rules";
-    in property <string> avg-wpm: "0";
+    in property <string> avg-wpm: "0 WPM";
     in property <string> time-saved: "0s";
     in property <bool> asr-ready: true;
 
     in property <[string]> mic-devices: ["System Default"];
     in-out property <int> selected-mic-index: 0;
     in property <float> mic-level: 0.0;
+    in property <bool> mic-testing: false;
 
     in property <[string]> retention-options: ["Forever", "30 days", "7 days", "Never"];
     in-out property <int> selected-retention-index: 1;
@@ -64,10 +128,21 @@ export component SettingsView inherits Rectangle {
     in property <bool> key-openai-saved: false;
     in property <bool> key-gemini-saved: false;
     in property <bool> key-cloud-asr-saved: false;
+
     in property <string> feedback: "";
     in property <bool> feedback-is-error: false;
+    in property <string> save-status: "";
+    in property <string> app-version: "";
+    in property <string> data-dir: "";
+    in property <string> config-path: "";
 
     in property <[ModelItem]> models;
+    in property <bool> models-loading: false;
+    in property <string> models-error: "";
+
+    private property <length> gutter: root.width < 900px ? Theme.gutter-narrow : Theme.gutter-wide;
+    private property <length> inner-width: max(0px, min(root.width - 2 * root.gutter, Theme.content-max-width));
+    private property <bool> compact-nav: root.width < 760px;
 
     callback select-asr-backend(string);
     callback toggle-dark-mode(bool);
@@ -81,589 +156,928 @@ export component SettingsView inherits Rectangle {
     callback remove-secret(string);
     callback download-model(string);
     callback verify-model(string);
+    callback model-activate(string);
+    callback model-delete(string);
+    callback model-retry(string);
+    callback test-mic();
     callback save-settings();
 
     background: Theme.bg-canvas;
 
-    VerticalLayout {
-        padding-top: 22px;
-        padding-bottom: 16px;
-        padding-left: 32px;
-        padding-right: 32px;
-        spacing: 14px;
+    HorizontalLayout {
+        width: root.width;
+        height: root.height;
+        alignment: center;
+        padding-left: root.gutter;
+        padding-right: root.gutter;
 
-        // Top header + Save
-        HorizontalLayout {
-            alignment: space-between;
-            SectionHeader {
+        VerticalLayout {
+            width: root.inner-width;
+            height: parent.height;
+            padding-bottom: Theme.space-16;
+            spacing: Theme.space-16;
+
+            // Unified 64px PageHeader with subtle immediate-save indicator
+            PageHeader {
                 title: "Settings";
-                subtitle: "Personalize your workspace, speech models, shortcuts, and private keys.";
-            }
-            VerticalLayout {
-                alignment: center;
-                ActionBtn {
-                    label: "Save Settings";
-                    primary: true;
-                    clicked => { root.save-settings(); }
+                subtitle: "Preferences save immediately on change.";
+
+                HorizontalLayout {
+                    spacing: Theme.space-12;
+                    alignment: end;
+
+                    if root.save-status != "" : Text {
+                        text: root.save-status;
+                        font-family: Theme.font-body;
+                        font-size: Theme.text-meta;
+                        color: root.feedback-is-error ? Theme.danger : Theme.success;
+                        vertical-alignment: center;
+                    }
                 }
             }
-        }
 
-        // 4-tab segmented bar
-        HorizontalLayout {
-            alignment: start;
-            spacing: 12px;
-
-            SegmentedTabs {
-                labels: ["General", "Speech & Diagnostics", "Audio & Hotkeys", "Privacy & Keys"];
-                active-index <=> root.active-sub-tab;
+            // Inline feedback message (failures highlighted in danger color)
+            if root.feedback != "" : Banner {
+                tone: root.feedback-is-error ? "error" : "success";
+                title: root.feedback;
             }
 
-            if root.feedback != "" : Text {
-                text: root.feedback;
-                font-family: Theme.font-body;
-                font-size: Theme.text-xs;
-                color: root.feedback-is-error ? Theme.danger : Theme.success;
-                vertical-alignment: center;
-                overflow: elide;
-            }
-        }
+            HorizontalLayout {
+                vertical-stretch: 1;
+                spacing: root.compact-nav ? Theme.space-16 : Theme.space-24;
 
-        HairlineDivider {}
+                // Left sub-nav (7 sections per DESIGN_DIRECTION.md)
+                VerticalLayout {
+                    width: root.compact-nav ? 148px : 188px;
+                    horizontal-stretch: 0;
+                    alignment: start;
+                    spacing: 2px;
 
-        ScrollView {
-            vertical-stretch: 1;
-
-            VerticalLayout {
-                padding-right: 8px;
-                padding-bottom: 16px;
-                spacing: 0px;
-
-                // Pane 0: General
-                if root.active-sub-tab == 0 : VerticalLayout {
-                    spacing: 0px;
-
-                    HorizontalLayout {
-                        padding-top: 14px;
-                        padding-bottom: 14px;
-                        alignment: space-between;
-                        spacing: 16px;
-                        VerticalLayout {
-                            spacing: 2px;
-                            Text { text: "Display name"; font-family: Theme.font-body; font-size: Theme.text-base; font-weight: 600; color: Theme.ink-primary; }
-                            Text { text: "Used for your greeting on Home. Leave blank for a neutral greeting."; font-family: Theme.font-body; font-size: Theme.text-xs; color: Theme.ink-secondary; }
-                        }
-                        VerticalLayout {
-                            alignment: center;
-                            VellumInput {
-                                width: 200px;
-                                placeholder: "Your name (optional)";
-                                text <=> root.user-name;
-                            }
-                        }
+                    NavRailItem {
+                        label: "General";
+                        icon: @image-url("icons/sliders.svg");
+                        active: root.active-sub-tab == 0;
+                        clicked => { root.active-sub-tab = 0; }
                     }
-                    HairlineDivider {}
-
-                    HorizontalLayout {
-                        padding-top: 14px;
-                        padding-bottom: 14px;
-                        alignment: space-between;
-                        VerticalLayout {
-                            spacing: 2px;
-                            Text { text: "Dark mode"; font-family: Theme.font-body; font-size: Theme.text-base; font-weight: 600; color: Theme.ink-primary; }
-                            Text { text: "Switch between warm ivory (light) and matte carbon (dark)."; font-family: Theme.font-body; font-size: Theme.text-xs; color: Theme.ink-secondary; }
-                        }
-                        VerticalLayout {
-                            alignment: center;
-                            VellumToggle {
-                                checked <=> root.dark-mode;
-                                toggled(v) => { root.toggle-dark-mode(v); }
-                            }
-                        }
+                    NavRailItem {
+                        label: "Dictation & Shortcut";
+                        icon: @image-url("icons/keyboard.svg");
+                        active: root.active-sub-tab == 1;
+                        clicked => { root.active-sub-tab = 1; }
                     }
-                    HairlineDivider {}
-
-                    HorizontalLayout {
-                        padding-top: 14px;
-                        padding-bottom: 14px;
-                        alignment: space-between;
-                        VerticalLayout {
-                            spacing: 2px;
-                            Text { text: "Launch at login"; font-family: Theme.font-body; font-size: Theme.text-base; font-weight: 600; color: Theme.ink-primary; }
-                            Text { text: "Start Agam quietly in the system tray when you sign in."; font-family: Theme.font-body; font-size: Theme.text-xs; color: Theme.ink-secondary; }
-                        }
-                        VerticalLayout {
-                            alignment: center;
-                            VellumToggle {
-                                checked <=> root.launch-at-login;
-                                toggled(v) => { root.toggle-autostart(v); }
-                            }
-                        }
+                    NavRailItem {
+                        label: "Microphone";
+                        icon: @image-url("icons/mic.svg");
+                        active: root.active-sub-tab == 2;
+                        clicked => { root.active-sub-tab = 2; }
                     }
-                    HairlineDivider {}
-
-                    HorizontalLayout {
-                        padding-top: 14px;
-                        padding-bottom: 14px;
-                        alignment: space-between;
-                        VerticalLayout {
-                            spacing: 2px;
-                            Text { text: "Acoustic sound cues"; font-family: Theme.font-body; font-size: Theme.text-base; font-weight: 600; color: Theme.ink-primary; }
-                            Text { text: "Play subtle start, stop, paste, and error chimes."; font-family: Theme.font-body; font-size: Theme.text-xs; color: Theme.ink-secondary; }
-                        }
-                        VerticalLayout {
-                            alignment: center;
-                            VellumToggle {
-                                checked <=> root.sound-cues;
-                                toggled(v) => { root.toggle-sound-cues(v); }
-                            }
-                        }
+                    NavRailItem {
+                        label: "Models";
+                        icon: @image-url("icons/cpu.svg");
+                        active: root.active-sub-tab == 3;
+                        clicked => { root.active-sub-tab = 3; }
                     }
-                    HairlineDivider {}
-
-                    HorizontalLayout {
-                        padding-top: 14px;
-                        padding-bottom: 14px;
-                        alignment: space-between;
-                        VerticalLayout {
-                            spacing: 2px;
-                            Text { text: "Audio retention"; font-family: Theme.font-body; font-size: Theme.text-base; font-weight: 600; color: Theme.ink-primary; }
-                            Text { text: "How long recorded dictation clips are retained on disk."; font-family: Theme.font-body; font-size: Theme.text-xs; color: Theme.ink-secondary; }
-                        }
-                        VerticalLayout {
-                            alignment: center;
-                            VellumDropdown {
-                                width: 160px;
-                                options: root.retention-options;
-                                current-index <=> root.selected-retention-index;
-                                selected(idx, _v) => { root.select-retention(idx); }
-                            }
-                        }
+                    NavRailItem {
+                        label: "Appearance";
+                        icon: @image-url("icons/palette.svg");
+                        active: root.active-sub-tab == 4;
+                        clicked => { root.active-sub-tab = 4; }
                     }
-                    HairlineDivider {}
+                    NavRailItem {
+                        label: "Privacy";
+                        icon: @image-url("icons/shield.svg");
+                        active: root.active-sub-tab == 5;
+                        clicked => { root.active-sub-tab = 5; }
+                    }
+                    NavRailItem {
+                        label: "About";
+                        icon: @image-url("icons/info.svg");
+                        active: root.active-sub-tab == 6;
+                        clicked => { root.active-sub-tab = 6; }
+                    }
                 }
 
-                // Pane 1: Speech & Diagnostics
-                if root.active-sub-tab == 1 : VerticalLayout {
-                    spacing: 16px;
-                    padding-top: 12px;
+                Rectangle {
+                    width: 1px;
+                    background: Theme.border;
+                }
 
-                    HorizontalLayout {
-                        spacing: 16px;
+                // Right settings pane
+                ScrollView {
+                    horizontal-stretch: 1;
+                    vertical-stretch: 1;
+                    content-height: pane.preferred-height;
 
-                        VerticalLayout {
-                            horizontal-stretch: 1;
-                            spacing: 6px;
-                            Text {
-                                text: "ASR ENGINE";
-                                font-family: Theme.font-body;
-                                font-size: Theme.text-xs;
-                                font-weight: 600;
-                                letter-spacing: 0.6px;
-                                color: Theme.ink-secondary;
-                            }
-                            VellumDropdown {
-                                options: root.asr-backends;
-                                current-index <=> root.selected-asr-index;
-                                selected(_i, val) => { root.select-asr-backend(val); }
-                            }
-                        }
+                    pane := VerticalLayout {
+                        width: parent.visible-width;
+                        padding-right: Theme.space-16;
+                        padding-bottom: Theme.space-24;
+                        spacing: Theme.space-24;
 
-                        VerticalLayout {
-                            horizontal-stretch: 1;
-                            spacing: 6px;
-                            Text {
-                                text: "LLM REFINER";
-                                font-family: Theme.font-body;
-                                font-size: Theme.text-xs;
-                                font-weight: 600;
-                                letter-spacing: 0.6px;
-                                color: Theme.ink-secondary;
-                            }
-                            VellumDropdown {
-                                options: root.llm-backends;
-                                current-index <=> root.selected-llm-index;
-                                selected(_i, val) => { root.select-llm-backend(val); }
-                            }
-                        }
-                    }
-
-                    // Quiet Diagnostics Strip
-                    Rectangle {
-                        background: Theme.bg-surface;
-                        border-radius: Theme.radius-md;
-                        border-width: 1px;
-                        border-color: Theme.border;
-
-                        VerticalLayout {
-                            padding: 14px;
-                            spacing: 10px;
-
-                            HorizontalLayout {
-                                alignment: space-between;
-                                Text {
-                                    text: "DIAGNOSTICS";
-                                    font-family: Theme.font-body;
-                                    font-size: 10.5px;
-                                    font-weight: 600;
-                                    letter-spacing: 0.7px;
-                                    color: Theme.ink-secondary;
-                                }
-                                TagChip {
-                                    label: root.asr-ready ? "On-device Ready" : "Setup Needed";
-                                    fg: root.asr-ready ? Theme.success : Theme.amber;
-                                    bg: root.asr-ready ? Theme.success-soft : Theme.amber-soft;
-                                }
-                            }
-
-                            HorizontalLayout {
-                                spacing: 20px;
-
-                                VerticalLayout {
-                                    spacing: 2px;
-                                    Text { text: "Active ASR"; font-family: Theme.font-body; font-size: 11px; color: Theme.ink-secondary; }
-                                    Text { text: root.active-asr; font-family: Theme.font-mono; font-size: 12px; color: Theme.ink-primary; }
-                                }
-                                VerticalLayout {
-                                    spacing: 2px;
-                                    Text { text: "Active LLM"; font-family: Theme.font-body; font-size: 11px; color: Theme.ink-secondary; }
-                                    Text { text: root.active-llm; font-family: Theme.font-mono; font-size: 12px; color: Theme.ink-primary; }
-                                }
-                                VerticalLayout {
-                                    spacing: 2px;
-                                    Text { text: "Avg WPM"; font-family: Theme.font-body; font-size: 11px; color: Theme.ink-secondary; }
-                                    Text { text: root.avg-wpm; font-family: Theme.font-mono; font-size: 12px; color: Theme.ink-primary; }
-                                }
-                                VerticalLayout {
-                                    spacing: 2px;
-                                    Text { text: "Time saved (30d)"; font-family: Theme.font-body; font-size: 11px; color: Theme.ink-secondary; }
-                                    Text { text: root.time-saved; font-family: Theme.font-mono; font-size: 12px; color: Theme.ink-primary; }
-                                }
-                                VerticalLayout {
-                                    spacing: 2px;
-                                    Text { text: "Audio format"; font-family: Theme.font-body; font-size: 11px; color: Theme.ink-secondary; }
-                                    Text { text: "PCM16 WAV 16kHz"; font-family: Theme.font-mono; font-size: 12px; color: Theme.ink-primary; }
-                                }
-                            }
-                        }
-                    }
-
-                    VerticalLayout {
-                        spacing: 0px;
-
-                        Text {
-                            text: "LOCAL MODEL CATALOG";
-                            font-family: Theme.font-body;
-                            font-size: Theme.text-xs;
-                            font-weight: 600;
-                            letter-spacing: 0.6px;
-                            color: Theme.ink-secondary;
-                        }
-                        Rectangle { height: 8px; }
-                        HairlineDivider {}
-
-                        for m in root.models : VerticalLayout {
+                        // ── 0: General ─────────────────────────────────────────
+                        if root.active-sub-tab == 0 : VerticalLayout {
                             spacing: 0px;
 
-                            HorizontalLayout {
-                                padding-top: 10px;
-                                padding-bottom: 10px;
-                                spacing: 10px;
+                            SectionHeader {
+                                title: "General";
+                                subtitle: "Identity, startup behavior, and audio cues.";
+                            }
+                            Rectangle { height: Theme.space-12; }
+                            HairlineDivider {}
 
-                                VerticalLayout {
-                                    alignment: center;
-                                    TagChip {
-                                        label: m.kind-label;
-                                        fg: Theme.accent;
-                                        bg: Theme.accent-soft;
+                            SettingsRow {
+                                label: "Display name";
+                                description: "Used for your greeting on Home. Leave blank for a neutral greeting.";
+                                TextField {
+                                    width: 180px;
+                                    placeholder: "Your name";
+                                    accessible-name: "Display name";
+                                    text <=> root.user-name;
+                                    accepted => { root.save-settings(); }
+                                }
+                                Button {
+                                    label: "Save";
+                                    variant: "secondary";
+                                    size: "md";
+                                    clicked => { root.save-settings(); }
+                                }
+                            }
+
+                            SettingsRow {
+                                label: "Launch at login";
+                                description: "Start Agam quietly in the system tray when you sign in.";
+                                Toggle {
+                                    checked <=> root.launch-at-login;
+                                    accessible-name: "Launch at login";
+                                    toggled(v) => { root.toggle-autostart(v); }
+                                }
+                            }
+
+                            SettingsRow {
+                                label: "Acoustic sound cues";
+                                description: "Play subtle chimes for start, stop, paste, and errors.";
+                                Toggle {
+                                    checked <=> root.sound-cues;
+                                    accessible-name: "Acoustic sound cues";
+                                    toggled(v) => { root.toggle-sound-cues(v); }
+                                }
+                            }
+                        }
+
+                        // ── 1: Dictation & Shortcut ────────────────────────────
+                        if root.active-sub-tab == 1 : VerticalLayout {
+                            spacing: Theme.space-24;
+
+                            VerticalLayout {
+                                spacing: 0px;
+                                SectionHeader {
+                                    title: "Dictation & Shortcut";
+                                    subtitle: "Global shortcuts and text refinement backend.";
+                                }
+                                Rectangle { height: Theme.space-12; }
+                                HairlineDivider {}
+
+                                SettingsRow {
+                                    label: "Push-to-talk preset";
+                                    description: "Choose a quick preset or enter a custom binding below.";
+                                    SegmentedControl {
+                                        labels: root.shortcut-presets;
+                                        active-index <=> root.shortcut-preset-index;
+                                        accessible-name: "Push-to-talk shortcut preset";
+                                        changed(idx) => { root.select-shortcut-preset(idx); }
                                     }
                                 }
 
-                                VerticalLayout {
-                                    horizontal-stretch: 1;
-                                    spacing: 1px;
+                                SettingsRow {
+                                    label: "Push-to-talk";
+                                    description: "Hold while speaking to dictate.";
                                     HorizontalLayout {
-                                        spacing: 8px;
-                                        Text {
-                                            text: m.display-name;
-                                            font-family: Theme.font-body;
-                                            font-size: Theme.text-base;
-                                            font-weight: 600;
-                                            color: Theme.ink-primary;
-                                            overflow: elide;
-                                            vertical-alignment: center;
-                                        }
-                                        if m.recommended : TagChip {
-                                            label: "Recommended";
-                                            fg: Theme.success;
-                                            bg: Theme.success-soft;
+                                        spacing: Theme.space-4;
+                                        alignment: end;
+                                        for key in root.hk-ptt-keycaps : VerticalLayout {
+                                            alignment: center;
+                                            Keycap { label: key; }
                                         }
                                     }
-                                    Text {
-                                        text: m.size-label + " · " + m.status-label;
-                                        font-family: Theme.font-mono;
-                                        font-size: 10.5px;
-                                        color: m.corrupt ? Theme.danger : Theme.ink-secondary;
+                                    TextField {
+                                        width: root.compact-nav ? 132px : 160px;
+                                        mono: true;
+                                        text <=> root.hk-ptt;
+                                        accessible-name: "Push-to-talk binding";
+                                        accepted => { root.save-settings(); }
                                     }
                                 }
 
-                                VerticalLayout {
-                                    alignment: center;
-                                    ActionBtn {
-                                        label: m.installed
-                                            ? "Verify"
-                                            : (m.downloading
-                                                ? "Downloading…"
-                                                : (m.corrupt ? "Re-download" : "Download"));
-                                        primary: !m.installed && !m.downloading;
-                                        enabled: !m.downloading;
-                                        height: 26px;
-                                        clicked => {
-                                            if m.installed {
-                                                root.verify-model(m.id);
-                                            } else {
-                                                root.download-model(m.id);
+                                SettingsRow {
+                                    label: "Hands-free toggle";
+                                    description: "Double-tap to start and stop without holding.";
+                                    HorizontalLayout {
+                                        spacing: Theme.space-4;
+                                        alignment: end;
+                                        Keycap { label: "2×"; }
+                                        for key in root.hk-hands-free-keycaps : VerticalLayout {
+                                            alignment: center;
+                                            Keycap { label: key; }
+                                        }
+                                    }
+                                    TextField {
+                                        width: root.compact-nav ? 132px : 160px;
+                                        mono: true;
+                                        text <=> root.hk-hands-free;
+                                        accessible-name: "Hands-free binding";
+                                        accepted => { root.save-settings(); }
+                                    }
+                                }
+
+                                SettingsRow {
+                                    label: "Polish selection";
+                                    description: "Rewrite selected text using voice instructions.";
+                                    HorizontalLayout {
+                                        spacing: Theme.space-4;
+                                        alignment: end;
+                                        for key in root.hk-polish-keycaps : VerticalLayout {
+                                            alignment: center;
+                                            Keycap { label: key; }
+                                        }
+                                    }
+                                    TextField {
+                                        width: root.compact-nav ? 132px : 160px;
+                                        mono: true;
+                                        text <=> root.hk-polish;
+                                        accessible-name: "Polish selection binding";
+                                        accepted => { root.save-settings(); }
+                                    }
+                                }
+
+                                SettingsRow {
+                                    label: "Scratchpad";
+                                    description: "Dictate directly into a new Note.";
+                                    HorizontalLayout {
+                                        spacing: Theme.space-4;
+                                        alignment: end;
+                                        for key in root.hk-scratchpad-keycaps : VerticalLayout {
+                                            alignment: center;
+                                            Keycap { label: key; }
+                                        }
+                                    }
+                                    TextField {
+                                        width: root.compact-nav ? 132px : 160px;
+                                        mono: true;
+                                        text <=> root.hk-scratchpad;
+                                        accessible-name: "Scratchpad binding";
+                                        accepted => { root.save-settings(); }
+                                    }
+                                }
+
+                                SettingsRow {
+                                    label: "Cancel dictation";
+                                    description: "Abort the active recording without pasting.";
+                                    HorizontalLayout {
+                                        spacing: Theme.space-4;
+                                        alignment: end;
+                                        for key in root.hk-cancel-keycaps : VerticalLayout {
+                                            alignment: center;
+                                            Keycap { label: key; }
+                                        }
+                                    }
+                                    TextField {
+                                        width: root.compact-nav ? 132px : 160px;
+                                        mono: true;
+                                        text <=> root.hk-cancel;
+                                        accessible-name: "Cancel dictation binding";
+                                        accepted => { root.save-settings(); }
+                                    }
+                                }
+
+                                SettingsRow {
+                                    label: "Apply custom shortcut changes";
+                                    description: "Press Enter inside any binding field or click Save.";
+                                    show-divider: false;
+                                    Button {
+                                        label: "Save shortcuts";
+                                        variant: "primary";
+                                        size: "sm";
+                                        clicked => { root.save-settings(); }
+                                    }
+                                }
+                            }
+
+                            VerticalLayout {
+                                spacing: 0px;
+                                SectionHeader {
+                                    title: "Text Refinement";
+                                    subtitle: "Post-processing applied after speech transcription.";
+                                }
+                                Rectangle { height: Theme.space-12; }
+                                HairlineDivider {}
+
+                                SettingsRow {
+                                    label: "LLM refiner";
+                                    description: "Use local rules, Ollama, or a cloud API key from Privacy.";
+                                    Select {
+                                        width: 180px;
+                                        options: root.llm-backends;
+                                        current-index <=> root.selected-llm-index;
+                                        accessible-name: "LLM refiner backend";
+                                        selected(_i, val) => { root.select-llm-backend(val); }
+                                    }
+                                }
+
+                                if (root.active-llm == "gemini" && !root.key-gemini-saved)
+                                    || (root.active-llm == "openai_compat" && !root.key-openai-saved) : VerticalLayout {
+                                    padding-top: Theme.space-12;
+                                    Banner {
+                                        tone: "warning";
+                                        title: "API key required for " + root.active-llm;
+                                        description: "Add your key in Privacy before using this cloud refiner.";
+                                        action-label: "Open Privacy";
+                                        action-clicked => { root.active-sub-tab = 5; }
+                                    }
+                                }
+                            }
+                        }
+
+                        // ── 2: Microphone ──────────────────────────────────────
+                        if root.active-sub-tab == 2 : VerticalLayout {
+                            spacing: 0px;
+
+                            SectionHeader {
+                                title: "Microphone";
+                                subtitle: "Choose your capture device and verify input levels.";
+                            }
+                            Rectangle { height: Theme.space-12; }
+                            HairlineDivider {}
+
+                            SettingsRow {
+                                label: "Input device";
+                                description: "Changes apply immediately to future recordings.";
+                                Select {
+                                    width: 240px;
+                                    options: root.mic-devices;
+                                    current-index <=> root.selected-mic-index;
+                                    accessible-name: "Microphone input device";
+                                    selected(_i, val) => { root.select-mic-device(val); }
+                                }
+                            }
+
+                            SettingsRow {
+                                label: "Input level";
+                                description: "Speak normally after starting the test to verify your mic.";
+                                show-divider: false;
+                                HorizontalLayout {
+                                    spacing: Theme.space-12;
+                                    alignment: end;
+
+                                    HorizontalLayout {
+                                        height: 24px;
+                                        spacing: Theme.space-4;
+                                        alignment: end;
+
+                                        for bar_idx in [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15] : VerticalLayout {
+                                            alignment: center;
+                                            Rectangle {
+                                                width: 4px;
+                                                height: 16px;
+                                                border-radius: 2px;
+                                                background: root.mic-level >= (bar_idx + 1) / 16.0
+                                                    ? (bar_idx >= 13 ? Theme.state-error
+                                                        : (bar_idx >= 9 ? Theme.state-listening : Theme.state-success))
+                                                    : Theme.border;
                                             }
                                         }
                                     }
-                                }
-                            }
 
-                            if m.downloading : Rectangle {
-                                height: 4px;
-                                border-radius: 2px;
-                                background: Theme.border-subtle;
-                                Rectangle {
-                                    x: 0px;
-                                    width: parent.width * max(0.0, min(1.0, m.progress));
-                                    height: parent.height;
-                                    border-radius: 2px;
-                                    background: Theme.accent;
-                                }
-                            }
-                            if m.downloading : Rectangle { height: 8px; }
-
-                            HairlineDivider {}
-                        }
-                    }
-                }
-
-                // Pane 2: Audio & Hotkeys
-                if root.active-sub-tab == 2 : VerticalLayout {
-                    spacing: 14px;
-                    padding-top: 12px;
-
-                    HorizontalLayout {
-                        spacing: 18px;
-
-                        VerticalLayout {
-                            horizontal-stretch: 1;
-                            spacing: 6px;
-                            Text {
-                                text: "MICROPHONE INPUT";
-                                font-family: Theme.font-body;
-                                font-size: Theme.text-xs;
-                                font-weight: 600;
-                                letter-spacing: 0.6px;
-                                color: Theme.ink-secondary;
-                            }
-                            VellumDropdown {
-                                options: root.mic-devices;
-                                current-index <=> root.selected-mic-index;
-                                selected(_i, val) => { root.select-mic-device(val); }
-                            }
-                        }
-
-                        // Live mic meter (#49C98B / #FFEA58 / #F46B65)
-                        VerticalLayout {
-                            width: 168px;
-                            spacing: 8px;
-                            Text {
-                                text: "INPUT LEVEL";
-                                font-family: Theme.font-body;
-                                font-size: Theme.text-xs;
-                                font-weight: 600;
-                                letter-spacing: 0.6px;
-                                color: Theme.ink-secondary;
-                            }
-                            HorizontalLayout {
-                                height: 26px;
-                                spacing: 4px;
-                                alignment: start;
-                                for bar_idx in [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15] : VerticalLayout {
-                                    alignment: center;
-                                    Rectangle {
-                                        width: 4px;
-                                        height: 16px;
-                                        border-radius: 2px;
-                                        background: root.mic-level >= (bar_idx + 1) / 16.0
-                                            ? (bar_idx >= 13 ? #F46B65
-                                                : (bar_idx >= 9 ? #FFEA58 : #49C98B))
-                                            : Theme.border;
+                                    VerticalLayout {
+                                        alignment: center;
+                                        Button {
+                                            label: root.mic-testing ? "Stop test" : "Test mic";
+                                            variant: "secondary";
+                                            size: "sm";
+                                            clicked => { root.test-mic(); }
+                                        }
                                     }
                                 }
                             }
                         }
-                    }
 
-                    HairlineDivider {}
+                        // ── 3: Models ──────────────────────────────────────────
+                        if root.active-sub-tab == 3 : VerticalLayout {
+                            spacing: Theme.space-24;
 
-                    // 1-click Push-to-Talk Presets
-                    VerticalLayout {
-                        spacing: 8px;
-                        Text {
-                            text: "PUSH-TO-TALK PRESET";
-                            font-family: Theme.font-body;
-                            font-size: Theme.text-xs;
-                            font-weight: 600;
-                            letter-spacing: 0.6px;
-                            color: Theme.ink-secondary;
+                            // Current-model panel (actionable card — explicitly allowed by DESIGN_DIRECTION.md)
+                            Rectangle {
+                                background: Theme.bg-surface;
+                                border-radius: Theme.radius-md;
+                                border-width: 1px;
+                                border-color: Theme.border;
+
+                                VerticalLayout {
+                                    padding: Theme.space-16;
+                                    spacing: Theme.space-12;
+
+                                    HorizontalLayout {
+                                        alignment: space-between;
+                                        spacing: Theme.space-12;
+
+                                        VerticalLayout {
+                                            horizontal-stretch: 1;
+                                            spacing: Theme.space-4;
+
+                                            Text {
+                                                text: "CURRENT MODEL";
+                                                font-family: Theme.font-body;
+                                                font-size: Theme.text-mono;
+                                                font-weight: 600;
+                                                letter-spacing: 0.6px;
+                                                color: Theme.ink-secondary;
+                                            }
+
+                                            HorizontalLayout {
+                                                spacing: Theme.space-8;
+                                                alignment: start;
+
+                                                Text {
+                                                    text: root.active-asr != "" ? root.active-asr : "No model selected";
+                                                    font-family: Theme.font-heading;
+                                                    font-size: Theme.text-section;
+                                                    font-weight: 600;
+                                                    color: Theme.ink-primary;
+                                                    vertical-alignment: center;
+                                                    overflow: elide;
+                                                }
+
+                                                Badge {
+                                                    label: root.asr-ready ? "Ready" : "Setup needed";
+                                                    variant: root.asr-ready ? "success" : "danger";
+                                                }
+                                            }
+                                        }
+
+                                        VerticalLayout {
+                                            alignment: center;
+                                            Select {
+                                                width: 180px;
+                                                options: root.asr-backends;
+                                                current-index <=> root.selected-asr-index;
+                                                accessible-name: "Switch active ASR backend";
+                                                selected(_i, val) => { root.select-asr-backend(val); }
+                                            }
+                                        }
+                                    }
+
+                                    HairlineDivider {}
+
+                                    HorizontalLayout {
+                                        spacing: Theme.space-24;
+                                        alignment: start;
+
+                                        VerticalLayout {
+                                            spacing: 2px;
+                                            Text { text: "Avg speed"; font-family: Theme.font-body; font-size: Theme.text-mono; color: Theme.ink-secondary; }
+                                            Text { text: root.avg-wpm; font-family: Theme.font-mono; font-size: Theme.text-meta; color: Theme.ink-primary; }
+                                        }
+                                        VerticalLayout {
+                                            spacing: 2px;
+                                            Text { text: "Time saved (30d)"; font-family: Theme.font-body; font-size: Theme.text-mono; color: Theme.ink-secondary; }
+                                            Text { text: root.time-saved; font-family: Theme.font-mono; font-size: Theme.text-meta; color: Theme.ink-primary; }
+                                        }
+                                        VerticalLayout {
+                                            spacing: 2px;
+                                            Text { text: "Active refiner"; font-family: Theme.font-body; font-size: Theme.text-mono; color: Theme.ink-secondary; }
+                                            Text { text: root.active-llm; font-family: Theme.font-mono; font-size: Theme.text-meta; color: Theme.ink-primary; }
+                                        }
+                                    }
+                                }
+                            }
+
+                            if (root.active-llm == "gemini" && !root.key-gemini-saved)
+                                || (root.active-llm == "openai_compat" && !root.key-openai-saved)
+                                || ((root.active-asr == "cloud-openai" || root.active-asr == "cloud-deepgram") && !root.key-cloud-asr-saved) : Banner {
+                                tone: "warning";
+                                title: "Cloud API key missing";
+                                description: "Your active cloud backend requires an API key saved in Privacy.";
+                                action-label: "Open Privacy";
+                                action-clicked => { root.active-sub-tab = 5; }
+                            }
+
+                            if root.models-error != "" : Banner {
+                                tone: "error";
+                                title: "Model catalog error";
+                                description: root.models-error;
+                            }
+
+                            if root.models-loading && root.models.length == 0 : EmptyState {
+                                title: "Loading model catalog…";
+                                subtitle: "Checking local disk status and integrity stamps.";
+                            }
+
+                            if !root.models-loading && root.models.length == 0 : EmptyState {
+                                title: "No models found in catalog.";
+                                subtitle: "Check your installation or restart Agam.";
+                            }
+
+                            // Descriptor-driven model rows grouped by language
+                            if root.models.length > 0 : VerticalLayout {
+                                spacing: 0px;
+
+                                for m in root.models : VerticalLayout {
+                                    spacing: 0px;
+
+                                    if m.show-group-header : VerticalLayout {
+                                        padding-top: Theme.space-16;
+                                        padding-bottom: Theme.space-8;
+                                        spacing: 0px;
+                                        Text {
+                                            text: m.language-group;
+                                            font-family: Theme.font-heading;
+                                            font-size: Theme.text-strong;
+                                            font-weight: 600;
+                                            color: Theme.ink-primary;
+                                        }
+                                    }
+
+                                    // Actionable model row card
+                                    Rectangle {
+                                        background: m.active ? Theme.bg-nav-active : Theme.bg-surface;
+                                        border-radius: Theme.radius-sm;
+                                        border-width: 1px;
+                                        border-color: m.active ? Theme.border-strong : Theme.border;
+
+                                        VerticalLayout {
+                                            padding: Theme.space-12;
+                                            spacing: Theme.space-8;
+
+                                            HorizontalLayout {
+                                                spacing: Theme.space-12;
+                                                alignment: space-between;
+
+                                                VerticalLayout {
+                                                    horizontal-stretch: 1;
+                                                    spacing: Theme.space-4;
+
+                                                    // Name + engine / streaming / recommendation badges
+                                                    HorizontalLayout {
+                                                        spacing: Theme.space-8;
+                                                        alignment: start;
+
+                                                        Text {
+                                                            text: m.display-name;
+                                                            font-family: Theme.font-body;
+                                                            font-size: Theme.text-strong;
+                                                            font-weight: 600;
+                                                            color: Theme.ink-primary;
+                                                            vertical-alignment: center;
+                                                            overflow: elide;
+                                                        }
+
+                                                        Badge {
+                                                            label: m.engine-badge != "" ? m.engine-badge : m.kind-label;
+                                                            variant: m.engine-kind == "tinyasr" ? "processing"
+                                                                : (m.engine-kind == "cloud" ? "outline" : "neutral");
+                                                        }
+
+                                                        if m.streaming : Badge {
+                                                            label: "Streaming";
+                                                            variant: "success";
+                                                        }
+
+                                                        if m.recommended : Badge {
+                                                            label: "Recommended";
+                                                            variant: "accent";
+                                                        }
+
+                                                        if m.experimental : Badge {
+                                                            label: "Experimental";
+                                                            variant: "outline";
+                                                        }
+                                                    }
+
+                                                    // Size · languages · speed/accuracy · state meta line
+                                                    HorizontalLayout {
+                                                        spacing: Theme.space-8;
+                                                        alignment: start;
+
+                                                        Text {
+                                                            text: m.size-label
+                                                                + (m.disk-size-label != "" ? " (\{m.disk-size-label} disk)" : "")
+                                                                + " · " + m.languages-label
+                                                                + (m.speed-label != "" ? " · " + m.speed-label : "")
+                                                                + (m.accuracy-label != "" ? " · " + m.accuracy-label : "")
+                                                                + " · " + m.status-label;
+                                                            font-family: Theme.font-mono;
+                                                            font-size: Theme.text-mono;
+                                                            color: m.state == "failed" ? Theme.danger
+                                                                : (m.state == "active" ? Theme.success : Theme.ink-secondary);
+                                                            overflow: elide;
+                                                        }
+                                                    }
+
+                                                    if m.requires-label != "" : Text {
+                                                        text: m.requires-label;
+                                                        font-family: Theme.font-body;
+                                                        font-size: Theme.text-meta;
+                                                        color: Theme.ink-secondary;
+                                                    }
+
+                                                    if m.state == "failed" && m.error-message != "" : Text {
+                                                        text: m.error-message;
+                                                        font-family: Theme.font-body;
+                                                        font-size: Theme.text-meta;
+                                                        color: Theme.danger;
+                                                        wrap: word-wrap;
+                                                    }
+                                                }
+
+                                                // Row actions
+                                                HorizontalLayout {
+                                                    horizontal-stretch: 0;
+                                                    spacing: Theme.space-8;
+                                                    alignment: end;
+
+                                                    if m.can-activate : VerticalLayout {
+                                                        alignment: center;
+                                                        Button {
+                                                            label: "Activate";
+                                                            variant: "secondary";
+                                                            size: "sm";
+                                                            clicked => { root.model-activate(m.id); }
+                                                        }
+                                                    }
+
+                                                    if m.state == "active" : VerticalLayout {
+                                                        alignment: center;
+                                                        Badge {
+                                                            label: "Active";
+                                                            variant: "success";
+                                                        }
+                                                    }
+
+                                                    if m.state == "available" : VerticalLayout {
+                                                        alignment: center;
+                                                        Button {
+                                                            label: "Download";
+                                                            variant: m.recommended ? "primary" : "secondary";
+                                                            size: "sm";
+                                                            icon: @image-url("icons/download.svg");
+                                                            has-icon: true;
+                                                            clicked => { root.download-model(m.id); }
+                                                        }
+                                                    }
+
+                                                    if m.state == "failed" : VerticalLayout {
+                                                        alignment: center;
+                                                        Button {
+                                                            label: "Retry";
+                                                            variant: "primary";
+                                                            size: "sm";
+                                                            icon: @image-url("icons/refresh.svg");
+                                                            has-icon: true;
+                                                            clicked => { root.model-retry(m.id); }
+                                                        }
+                                                    }
+
+                                                    if m.installed && !m.downloading && !m.verifying : VerticalLayout {
+                                                        alignment: center;
+                                                        Button {
+                                                            label: "Verify";
+                                                            variant: "ghost";
+                                                            size: "sm";
+                                                            clicked => { root.verify-model(m.id); }
+                                                        }
+                                                    }
+
+                                                    if m.can-delete && !m.downloading && !m.verifying : VerticalLayout {
+                                                        alignment: center;
+                                                        Button {
+                                                            label: "Delete";
+                                                            variant: "danger";
+                                                            size: "sm";
+                                                            clicked => { root.model-delete(m.id); }
+                                                        }
+                                                    }
+                                                }
+                                            }
+
+                                            if m.downloading || m.verifying : ProgressBar {
+                                                value: m.verifying ? 1.0 : m.progress;
+                                                height-px: 4px;
+                                                fill-color: m.verifying ? Theme.state-processing : Theme.accent;
+                                            }
+                                        }
+                                    }
+
+                                    Rectangle { height: Theme.space-8; }
+                                }
+                            }
                         }
-                        HorizontalLayout {
-                            alignment: start;
-                            SegmentedTabs {
-                                labels: root.shortcut-presets;
-                                active-index <=> root.shortcut-preset-index;
-                                changed(idx) => { root.select-shortcut-preset(idx); }
+
+                        // ── 4: Appearance ──────────────────────────────────────
+                        if root.active-sub-tab == 4 : VerticalLayout {
+                            spacing: 0px;
+
+                            SectionHeader {
+                                title: "Appearance";
+                                subtitle: "Warm ivory light mode or matte carbon dark mode.";
+                            }
+                            Rectangle { height: Theme.space-12; }
+                            HairlineDivider {}
+
+                            SettingsRow {
+                                label: "Dark mode";
+                                description: "Persists across restarts. Switch between warm ivory (#FAF9F5) and matte carbon (#101010).";
+                                Toggle {
+                                    checked <=> root.dark-mode;
+                                    accessible-name: "Dark mode";
+                                    toggled(v) => { root.toggle-dark-mode(v); }
+                                }
+                            }
+
+                            SettingsRow {
+                                label: "Reduced motion";
+                                description: "Follows your Windows Animation Effects setting automatically (SPI_GETCLIENTAREAANIMATION).";
+                                show-divider: false;
+                                Badge {
+                                    label: Theme.reduce-motion ? "Motion off" : "Motion on";
+                                    variant: Theme.reduce-motion ? "neutral" : "success";
+                                }
+                            }
+                        }
+
+                        // ── 5: Privacy ─────────────────────────────────────────
+                        if root.active-sub-tab == 5 : VerticalLayout {
+                            spacing: Theme.space-24;
+
+                            VerticalLayout {
+                                spacing: 0px;
+                                SectionHeader {
+                                    title: "Privacy & Retention";
+                                    subtitle: "Control how long dictation history and audio clips remain on disk.";
+                                }
+                                Rectangle { height: Theme.space-12; }
+                                HairlineDivider {}
+
+                                SettingsRow {
+                                    label: "Audio & history retention";
+                                    description: "Automatically prune older dictations and audio recordings.";
+                                    show-divider: false;
+                                    Select {
+                                        width: 160px;
+                                        options: root.retention-options;
+                                        current-index <=> root.selected-retention-index;
+                                        accessible-name: "Audio retention policy";
+                                        selected(idx, _v) => { root.select-retention(idx); }
+                                    }
+                                }
+                            }
+
+                            VerticalLayout {
+                                spacing: 0px;
+                                SectionHeader {
+                                    title: "API Keys";
+                                    subtitle: "Stored exclusively in your OS credential manager — never written to config.toml or displayed back.";
+                                }
+                                Rectangle { height: Theme.space-12; }
+                                HairlineDivider {}
+
+                                SettingsRow {
+                                    label: "OpenAI-compatible key";
+                                    description: root.key-openai-saved ? "Saved in OS keychain." : "Optional, for cloud LLM refinement.";
+                                    if root.key-openai-saved : Badge { label: "Saved"; variant: "success"; }
+                                    TextField {
+                                        width: root.compact-nav ? 132px : 168px;
+                                        password: true;
+                                        placeholder: root.key-openai-saved ? "Replace…" : "sk-…";
+                                        accessible-name: "OpenAI compatible API key";
+                                        text <=> root.key-openai;
+                                    }
+                                    Button {
+                                        label: "Save";
+                                        variant: "secondary";
+                                        size: "sm";
+                                        enabled: root.key-openai != "";
+                                        clicked => {
+                                            root.save-secret("openai_compat_api_key", root.key-openai);
+                                            root.key-openai = "";
+                                        }
+                                    }
+                                    if root.key-openai-saved : Button {
+                                        label: "Remove";
+                                        variant: "danger";
+                                        size: "sm";
+                                        clicked => { root.remove-secret("openai_compat_api_key"); }
+                                    }
+                                }
+
+                                SettingsRow {
+                                    label: "Gemini API key";
+                                    description: root.key-gemini-saved ? "Saved in OS keychain." : "Optional, for Gemini refinement.";
+                                    if root.key-gemini-saved : Badge { label: "Saved"; variant: "success"; }
+                                    TextField {
+                                        width: root.compact-nav ? 132px : 168px;
+                                        password: true;
+                                        placeholder: root.key-gemini-saved ? "Replace…" : "AIza…";
+                                        accessible-name: "Gemini API key";
+                                        text <=> root.key-gemini;
+                                    }
+                                    Button {
+                                        label: "Save";
+                                        variant: "secondary";
+                                        size: "sm";
+                                        enabled: root.key-gemini != "";
+                                        clicked => {
+                                            root.save-secret("gemini_api_key", root.key-gemini);
+                                            root.key-gemini = "";
+                                        }
+                                    }
+                                    if root.key-gemini-saved : Button {
+                                        label: "Remove";
+                                        variant: "danger";
+                                        size: "sm";
+                                        clicked => { root.remove-secret("gemini_api_key"); }
+                                    }
+                                }
+
+                                SettingsRow {
+                                    label: "Cloud ASR key";
+                                    description: root.key-cloud-asr-saved ? "Saved in OS keychain." : "Optional, for Deepgram or OpenAI transcription.";
+                                    show-divider: false;
+                                    if root.key-cloud-asr-saved : Badge { label: "Saved"; variant: "success"; }
+                                    TextField {
+                                        width: root.compact-nav ? 132px : 168px;
+                                        password: true;
+                                        placeholder: root.key-cloud-asr-saved ? "Replace…" : "Key…";
+                                        accessible-name: "Cloud ASR API key";
+                                        text <=> root.key-cloud-asr;
+                                    }
+                                    Button {
+                                        label: "Save";
+                                        variant: "secondary";
+                                        size: "sm";
+                                        enabled: root.key-cloud-asr != "";
+                                        clicked => {
+                                            root.save-secret("cloud_asr_api_key", root.key-cloud-asr);
+                                            root.key-cloud-asr = "";
+                                        }
+                                    }
+                                    if root.key-cloud-asr-saved : Button {
+                                        label: "Remove";
+                                        variant: "danger";
+                                        size: "sm";
+                                        clicked => { root.remove-secret("cloud_asr_api_key"); }
+                                    }
+                                }
+                            }
+                        }
+
+                        // ── 6: About ───────────────────────────────────────────
+                        if root.active-sub-tab == 6 : VerticalLayout {
+                            spacing: 0px;
+
+                            SectionHeader {
+                                title: "About Agam";
+                                subtitle: "Speak. Agam writes. On your device.";
+                            }
+                            Rectangle { height: Theme.space-12; }
+                            HairlineDivider {}
+
+                            SettingsRow {
+                                label: "Version";
+                                description: "Agam desktop utility (Warm Quiet Studio).";
+                                Text {
+                                    text: root.app-version != "" ? root.app-version : "—";
+                                    font-family: Theme.font-mono;
+                                    font-size: Theme.text-meta;
+                                    color: Theme.ink-primary;
+                                    vertical-alignment: center;
+                                }
+                            }
+
+                            SettingsRow {
+                                label: "Audio format";
+                                description: "Local capture and model input format.";
+                                Text {
+                                    text: "PCM16 WAV 16kHz";
+                                    font-family: Theme.font-mono;
+                                    font-size: Theme.text-meta;
+                                    color: Theme.ink-primary;
+                                    vertical-alignment: center;
+                                }
+                            }
+
+                            SettingsRow {
+                                label: "Data directory";
+                                description: root.data-dir != "" ? root.data-dir : "Local user application data folder.";
+                                Badge { label: "Local only"; variant: "success"; }
+                            }
+
+                            SettingsRow {
+                                label: "Configuration file";
+                                description: root.config-path != "" ? root.config-path : "config.toml";
+                                show-divider: false;
+                                Badge { label: "TOML"; variant: "neutral"; }
                             }
                         }
                     }
-
-                    HairlineDivider {}
-
-                    Text {
-                        text: "GLOBAL SHORTCUTS";
-                        font-family: Theme.font-body;
-                        font-size: Theme.text-xs;
-                        font-weight: 600;
-                        letter-spacing: 0.6px;
-                        color: Theme.ink-secondary;
-                    }
-
-                    // All 5 shortcuts parsed dynamically into keycaps
-                    HorizontalLayout {
-                        spacing: 12px;
-                        Text { width: 144px; text: "Push-to-Talk"; font-family: Theme.font-body; font-size: Theme.text-base; color: Theme.ink-primary; vertical-alignment: center; }
-                        HorizontalLayout {
-                            width: 170px;
-                            spacing: 4px;
-                            alignment: start;
-                            for key in root.hk-ptt-keycaps : Keycap { label: key; }
-                        }
-                        VellumInput { horizontal-stretch: 1; text <=> root.hk-ptt; }
-                    }
-                    HorizontalLayout {
-                        spacing: 12px;
-                        Text { width: 144px; text: "Hands-Free Toggle"; font-family: Theme.font-body; font-size: Theme.text-base; color: Theme.ink-primary; vertical-alignment: center; }
-                        HorizontalLayout {
-                            width: 170px;
-                            spacing: 4px;
-                            alignment: start;
-                            Keycap { label: "2×"; }
-                            for key in root.hk-hands-free-keycaps : Keycap { label: key; }
-                        }
-                        VellumInput { horizontal-stretch: 1; text <=> root.hk-hands-free; }
-                    }
-                    HorizontalLayout {
-                        spacing: 12px;
-                        Text { width: 144px; text: "Polish Selection"; font-family: Theme.font-body; font-size: Theme.text-base; color: Theme.ink-primary; vertical-alignment: center; }
-                        HorizontalLayout {
-                            width: 170px;
-                            spacing: 4px;
-                            alignment: start;
-                            for key in root.hk-polish-keycaps : Keycap { label: key; }
-                        }
-                        VellumInput { horizontal-stretch: 1; text <=> root.hk-polish; }
-                    }
-                    HorizontalLayout {
-                        spacing: 12px;
-                        Text { width: 144px; text: "Scratchpad"; font-family: Theme.font-body; font-size: Theme.text-base; color: Theme.ink-primary; vertical-alignment: center; }
-                        HorizontalLayout {
-                            width: 170px;
-                            spacing: 4px;
-                            alignment: start;
-                            for key in root.hk-scratchpad-keycaps : Keycap { label: key; }
-                        }
-                        VellumInput { horizontal-stretch: 1; text <=> root.hk-scratchpad; }
-                    }
-                    HorizontalLayout {
-                        spacing: 12px;
-                        Text { width: 144px; text: "Cancel Dictation"; font-family: Theme.font-body; font-size: Theme.text-base; color: Theme.ink-primary; vertical-alignment: center; }
-                        HorizontalLayout {
-                            width: 170px;
-                            spacing: 4px;
-                            alignment: start;
-                            for key in root.hk-cancel-keycaps : Keycap { label: key; }
-                        }
-                        VellumInput { horizontal-stretch: 1; text <=> root.hk-cancel; }
-                    }
-                }
-
-                // Pane 3: Privacy & Keys
-                if root.active-sub-tab == 3 : VerticalLayout {
-                    spacing: 14px;
-                    padding-top: 12px;
-
-                    Text {
-                        text: "Secrets are stored exclusively inside your OS credential store (Windows Credential Manager, macOS Keychain, or Linux Secret Service) and are never written to config.toml or shown back in the UI.";
-                        font-family: Theme.font-body;
-                        font-size: Theme.text-sm;
-                        color: Theme.ink-secondary;
-                        wrap: word-wrap;
-                    }
-
-                    HairlineDivider {}
-
-                    HorizontalLayout {
-                        spacing: 10px;
-                        HorizontalLayout {
-                            width: 196px;
-                            spacing: 8px;
-                            Text { text: "OpenAI Compat Key"; font-family: Theme.font-body; font-size: Theme.text-base; color: Theme.ink-primary; vertical-alignment: center; }
-                            if root.key-openai-saved : VerticalLayout {
-                                alignment: center;
-                                TagChip { label: "Saved"; fg: Theme.success; bg: Theme.success-soft; }
-                            }
-                        }
-                        VellumInput { horizontal-stretch: 1; password: true; placeholder: root.key-openai-saved ? "Saved in keychain — enter to replace" : "sk-…"; text <=> root.key-openai; }
-                        ActionBtn { label: "Save"; clicked => { root.save-secret("openai_compat_api_key", root.key-openai); root.key-openai = ""; } }
-                        if root.key-openai-saved : DestructiveBtn { label: "Remove"; clicked => { root.remove-secret("openai_compat_api_key"); } }
-                    }
-                    HairlineDivider {}
-
-                    HorizontalLayout {
-                        spacing: 10px;
-                        HorizontalLayout {
-                            width: 196px;
-                            spacing: 8px;
-                            Text { text: "Gemini API Key"; font-family: Theme.font-body; font-size: Theme.text-base; color: Theme.ink-primary; vertical-alignment: center; }
-                            if root.key-gemini-saved : VerticalLayout {
-                                alignment: center;
-                                TagChip { label: "Saved"; fg: Theme.success; bg: Theme.success-soft; }
-                            }
-                        }
-                        VellumInput { horizontal-stretch: 1; password: true; placeholder: root.key-gemini-saved ? "Saved in keychain — enter to replace" : "AIza…"; text <=> root.key-gemini; }
-                        ActionBtn { label: "Save"; clicked => { root.save-secret("gemini_api_key", root.key-gemini); root.key-gemini = ""; } }
-                        if root.key-gemini-saved : DestructiveBtn { label: "Remove"; clicked => { root.remove-secret("gemini_api_key"); } }
-                    }
-                    HairlineDivider {}
-
-                    HorizontalLayout {
-                        spacing: 10px;
-                        HorizontalLayout {
-                            width: 196px;
-                            spacing: 8px;
-                            Text { text: "Cloud ASR Key"; font-family: Theme.font-body; font-size: Theme.text-base; color: Theme.ink-primary; vertical-alignment: center; }
-                            if root.key-cloud-asr-saved : VerticalLayout {
-                                alignment: center;
-                                TagChip { label: "Saved"; fg: Theme.success; bg: Theme.success-soft; }
-                            }
-                        }
-                        VellumInput { horizontal-stretch: 1; password: true; placeholder: root.key-cloud-asr-saved ? "Saved in keychain — enter to replace" : "Deepgram or Whisper key…"; text <=> root.key-cloud-asr; }
-                        ActionBtn { label: "Save"; clicked => { root.save-secret("cloud_asr_api_key", root.key-cloud-asr); root.key-cloud-asr = ""; } }
-                        if root.key-cloud-asr-saved : DestructiveBtn { label: "Remove"; clicked => { root.remove-secret("cloud_asr_api_key"); } }
-                    }
-                    HairlineDivider {}
                 }
             }
         }

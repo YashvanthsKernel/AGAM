@@ -1,4 +1,24 @@
+// Agam v1.4 — "Warm Quiet Studio" reusable component library.
+// Follows docs/redesign/DESIGN_DIRECTION.md:
+// - 4px spacing steps (4 / 8 / 12 / 16 / 20 / 24 / 32 / 48)
+// - Control heights: button sm 28 / md 32 / lg 40 (onboarding primary only), input 32, nav 32
+// - Radii: 5 / 7 / 10 / 14 (14 onboarding & overlay only)
+// - 2px focus ring (ink light, yellow dark) on every focusable control
+// - Strict yellow usage & motion durations honoring Theme.reduce-motion (zero idle animation)
+
 import { Theme } from "theme.slint";
+
+/// 2px focus ring overlay (ink in light mode, yellow in dark mode).
+export component FocusRing inherits Rectangle {
+    in property <bool> active: false;
+    in property <length> radius: Theme.radius-sm;
+    in property <length> ring-offset: 0px;
+
+    background: transparent;
+    border-width: root.active ? Theme.focus-ring-width : 0px;
+    border-color: Theme.focus-ring;
+    border-radius: root.radius + root.ring-offset;
+}
 
 /// Approved Agam spiral app icon tile (yellow #FFEA58 with black inward spiral).
 export component AcousticMark inherits Rectangle {
@@ -16,22 +36,24 @@ export component AcousticMark inherits Rectangle {
 
 /// Brand lockup: spiral tile + lowercase `agam` wordmark with >= 1/4 tile clear space.
 export component BrandLockup inherits HorizontalLayout {
-    spacing: 8px;
+    in property <bool> compact: false;
+
+    spacing: Theme.space-8;
     alignment: start;
 
     VerticalLayout {
         alignment: center;
         AcousticMark {
-            width: 26px;
-            height: 26px;
+            width: 24px;
+            height: 24px;
         }
     }
 
-    VerticalLayout {
+    if !root.compact : VerticalLayout {
         alignment: center;
         Image {
-            height: 17px;
-            width: 58px;
+            height: 16px;
+            width: 56px;
             source: Theme.dark-mode
                 ? @image-url("icons/wordmark-ivory.svg")
                 : @image-url("icons/wordmark-ink.svg");
@@ -40,39 +62,1177 @@ export component BrandLockup inherits HorizontalLayout {
     }
 }
 
-export component NavRailItem inherits Rectangle {
+/// Standard v1.4 Button.
+/// - size: "sm" (28px) | "md" (32px, default) | "lg" (40px, onboarding primary only)
+/// - variant: "primary" | "secondary" | "ghost" | "danger"
+export component Button inherits Rectangle {
     in property <string> label;
+    in property <string> size: "md";
+    in property <string> variant: "secondary";
     in property <image> icon;
-    in property <bool> active: false;
+    in property <bool> has-icon: false;
+    in property <bool> enabled: true;
+    in property <bool> full-width: false;
+    in property <string> accessible-name: "";
+    out property <bool> has-focus: focus.has-focus;
     callback clicked();
 
-    height: 38px;
-    border-radius: Theme.radius-sm;
-    background: root.active ? Theme.bg-nav-active
-        : (touch.has-hover ? Theme.bg-hover : transparent);
+    private property <bool> is-primary: root.variant == "primary";
+    private property <bool> is-ghost: root.variant == "ghost";
+    private property <bool> is-danger: root.variant == "danger";
+    private property <bool> is-sm: root.size == "sm";
+    private property <bool> is-lg: root.size == "lg";
 
-    animate background { duration: 110ms; }
+    height: root.is-lg ? Theme.btn-height-lg : (root.is-sm ? Theme.btn-height-sm : Theme.btn-height-md);
+    horizontal-stretch: root.full-width ? 1 : 0;
+    border-radius: root.is-lg ? Theme.radius-md : Theme.radius-sm;
+    background: !root.enabled
+        ? (root.is-ghost ? transparent : Theme.bg-subtle)
+        : root.is-primary
+            ? (touch.pressed ? Theme.brand-yellow-hover.darker(0.04) : (touch.has-hover ? Theme.brand-yellow-hover : Theme.brand-yellow))
+        : root.is-danger
+            ? (touch.pressed ? Theme.danger-soft.darker(0.05) : (touch.has-hover ? Theme.danger-soft : Theme.bg-surface))
+        : root.is-ghost
+            ? (touch.pressed ? Theme.bg-pressed : (touch.has-hover ? Theme.bg-hover : transparent))
+        : (touch.pressed ? Theme.bg-pressed : (touch.has-hover ? Theme.bg-hover : Theme.bg-surface));
+    border-width: (root.is-primary || root.is-ghost) ? 0px : 1px;
+    border-color: !root.enabled
+        ? Theme.border-subtle
+        : root.is-danger
+            ? (touch.has-hover ? Theme.danger : Theme.border)
+            : (touch.has-hover ? Theme.border-strong : Theme.border);
+
+    accessible-role: button;
+    accessible-enabled: root.enabled;
+    accessible-label: root.accessible-name != "" ? root.accessible-name : root.label;
+
+    animate background, border-color {
+        duration: Theme.motion-fast;
+        easing: ease-out;
+    }
+
+    focus := FocusScope {
+        enabled: root.enabled;
+        key-pressed(ev) => {
+            if (ev.text == Key.Return || ev.text == " ") {
+                root.clicked();
+                return accept;
+            }
+            return reject;
+        }
+    }
 
     HorizontalLayout {
-        padding-left: 11px;
-        padding-right: 11px;
-        spacing: 10px;
-        alignment: start;
+        padding-left: root.is-ghost ? Theme.space-8 : (root.is-lg ? Theme.space-20 : (root.is-sm ? Theme.space-12 : Theme.space-16));
+        padding-right: root.is-ghost ? Theme.space-8 : (root.is-lg ? Theme.space-20 : (root.is-sm ? Theme.space-12 : Theme.space-16));
+        spacing: Theme.space-8;
+        alignment: center;
 
-        VerticalLayout {
+        if root.has-icon : VerticalLayout {
             alignment: center;
             Image {
+                width: Theme.icon-inline;
+                height: Theme.icon-inline;
                 source: root.icon;
-                width: 17px;
-                height: 17px;
-                colorize: root.active ? Theme.ink-primary : Theme.ink-secondary;
+                colorize: !root.enabled ? Theme.ink-muted
+                    : root.is-primary ? Theme.brand-ink
+                    : root.is-danger ? Theme.danger
+                    : root.is-ghost ? Theme.ink-secondary
+                    : Theme.ink-primary;
             }
         }
 
         Text {
             text: root.label;
             font-family: Theme.font-body;
-            font-size: 14px;
+            font-size: root.is-lg ? Theme.text-strong : (root.is-sm ? Theme.text-meta : Theme.text-body);
+            font-weight: root.is-ghost ? 500 : 600;
+            color: !root.enabled ? Theme.ink-muted
+                : root.is-primary ? Theme.brand-ink
+                : root.is-danger ? Theme.danger
+                : root.is-ghost ? Theme.ink-secondary
+                : Theme.ink-primary;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+    }
+
+    touch := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: root.enabled ? pointer : default;
+        clicked => { root.clicked(); }
+    }
+
+    FocusRing {
+        active: focus.has-focus;
+        radius: parent.border-radius;
+    }
+}
+
+/// Standard v1.4 TextField (32px height).
+export component TextField inherits Rectangle {
+    in-out property <string> text;
+    in property <string> placeholder: "";
+    in property <bool> password: false;
+    in property <bool> enabled: true;
+    in property <bool> error: false;
+    in property <bool> mono: false;
+    in property <bool> tamil: false;
+    in property <string> accessible-name: "";
+    out property <bool> has-focus: input.has-focus;
+    callback edited(string);
+    callback accepted(string);
+
+    public function focus-input() {
+        input.focus();
+    }
+
+    height: Theme.input-height;
+    border-radius: Theme.radius-sm;
+    background: root.enabled ? Theme.bg-input : Theme.bg-subtle;
+    border-width: 1px;
+    border-color: root.error ? Theme.danger
+        : (bg-touch.has-hover && root.enabled ? Theme.border-strong : Theme.border);
+    clip: true;
+
+    animate border-color {
+        duration: Theme.motion-fast;
+        easing: ease-out;
+    }
+
+    bg-touch := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: MouseCursor.text;
+        clicked => { input.focus(); }
+    }
+
+    if root.text == "" && root.placeholder != "" : Text {
+        x: Theme.space-12;
+        width: parent.width - Theme.space-24;
+        height: parent.height;
+        text: root.placeholder;
+        font-family: root.tamil ? Theme.font-tamil : (root.mono ? Theme.font-mono : Theme.font-body);
+        font-size: root.tamil ? Theme.text-tamil : (root.mono ? Theme.text-mono : Theme.text-body);
+        color: Theme.ink-muted;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+
+    input := TextInput {
+        x: Theme.space-12;
+        width: parent.width - Theme.space-24;
+        height: parent.height;
+        text <=> root.text;
+        read-only: !root.enabled;
+        single-line: true;
+        accessible-label: root.accessible-name != "" ? root.accessible-name : root.placeholder;
+        input-type: root.password ? InputType.password : InputType.text;
+        font-family: root.tamil ? Theme.font-tamil : (root.mono ? Theme.font-mono : Theme.font-body);
+        font-size: root.tamil ? Theme.text-tamil : (root.mono ? Theme.text-mono : Theme.text-body);
+        color: root.enabled ? Theme.ink-primary : Theme.ink-muted;
+        selection-background-color: Theme.selection;
+        selection-foreground-color: Theme.ink-primary;
+        vertical-alignment: center;
+        edited => { root.edited(self.text); }
+        accepted => { root.accepted(self.text); }
+    }
+
+    FocusRing {
+        active: input.has-focus;
+        radius: Theme.radius-sm;
+    }
+}
+
+/// Standard v1.4 SearchField (32px height, 14px search icon, inline clear button).
+export component SearchField inherits Rectangle {
+    in-out property <string> text;
+    in property <string> placeholder: "Search…";
+    in property <bool> enabled: true;
+    in property <string> accessible-name: "Search";
+    out property <bool> has-focus: input.has-focus;
+    callback edited(string);
+    callback accepted(string);
+
+    public function focus-input() {
+        input.focus();
+    }
+
+    height: Theme.input-height;
+    min-width: 140px;
+    border-radius: Theme.radius-sm;
+    background: root.enabled ? Theme.bg-input : Theme.bg-subtle;
+    border-width: 1px;
+    border-color: bg-touch.has-hover && root.enabled ? Theme.border-strong : Theme.border;
+    clip: true;
+
+    animate border-color {
+        duration: Theme.motion-fast;
+        easing: ease-out;
+    }
+
+    bg-touch := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: MouseCursor.text;
+        clicked => { input.focus(); }
+    }
+
+    Image {
+        x: Theme.space-8;
+        y: (parent.height - self.height) / 2;
+        width: Theme.icon-inline;
+        height: Theme.icon-inline;
+        source: @image-url("icons/search.svg");
+        colorize: input.has-focus ? Theme.ink-primary : Theme.ink-secondary;
+    }
+
+    if root.text == "" && root.placeholder != "" : Text {
+        x: 28px;
+        width: parent.width - 36px;
+        height: parent.height;
+        text: root.placeholder;
+        font-family: Theme.font-body;
+        font-size: Theme.text-body;
+        color: Theme.ink-muted;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+
+    input := TextInput {
+        x: 28px;
+        width: parent.width - (root.text != "" ? 56px : 36px);
+        height: parent.height;
+        text <=> root.text;
+        read-only: !root.enabled;
+        single-line: true;
+        accessible-label: root.accessible-name;
+        font-family: Theme.font-body;
+        font-size: Theme.text-body;
+        color: root.enabled ? Theme.ink-primary : Theme.ink-muted;
+        selection-background-color: Theme.selection;
+        selection-foreground-color: Theme.ink-primary;
+        vertical-alignment: center;
+        edited => { root.edited(self.text); }
+        accepted => { root.accepted(self.text); }
+    }
+
+    if root.text != "" && root.enabled : Rectangle {
+        x: parent.width - 24px;
+        y: (parent.height - self.height) / 2;
+        width: 20px;
+        height: 20px;
+        border-radius: Theme.radius-xs;
+        background: clear-touch.has-hover ? Theme.bg-hover : transparent;
+
+        accessible-role: button;
+        accessible-label: "Clear search";
+
+        Image {
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            width: 12px;
+            height: 12px;
+            source: @image-url("icons/x.svg");
+            colorize: Theme.ink-secondary;
+        }
+
+        clear-touch := TouchArea {
+            mouse-cursor: pointer;
+            clicked => {
+                root.text = "";
+                root.edited("");
+                input.focus();
+            }
+        }
+    }
+
+    FocusRing {
+        active: input.has-focus;
+        radius: Theme.radius-sm;
+    }
+}
+
+/// Standard v1.4 Toggle (uses monochrome accent in light mode, yellow in dark mode).
+export component Toggle inherits Rectangle {
+    in-out property <bool> checked: false;
+    in property <string> label: "";
+    in property <bool> enabled: true;
+    in property <string> accessible-name: "";
+    out property <bool> has-focus: focus.has-focus;
+    callback toggled(bool);
+
+    height: 24px;
+    horizontal-stretch: 0;
+    background: transparent;
+    border-radius: Theme.radius-xs;
+
+    accessible-role: switch;
+    accessible-enabled: root.enabled;
+    accessible-label: root.accessible-name != "" ? root.accessible-name : root.label;
+    accessible-checked: root.checked;
+
+    focus := FocusScope {
+        enabled: root.enabled;
+        key-pressed(ev) => {
+            if (ev.text == Key.Return || ev.text == " ") {
+                root.checked = !root.checked;
+                root.toggled(root.checked);
+                return accept;
+            }
+            return reject;
+        }
+    }
+
+    HorizontalLayout {
+        spacing: Theme.space-8;
+        alignment: start;
+
+        VerticalLayout {
+            alignment: center;
+
+            track := Rectangle {
+                width: 32px;
+                height: 18px;
+                border-radius: Theme.radius-pill;
+                background: !root.enabled ? Theme.border
+                    : root.checked ? (touch.has-hover ? Theme.accent-hover : Theme.accent)
+                    : (touch.has-hover ? Theme.border-strong : Theme.border);
+                border-width: 1px;
+                border-color: root.checked ? Theme.accent : Theme.border-strong;
+
+                animate background, border-color {
+                    duration: Theme.motion-fast;
+                    easing: ease-out;
+                }
+
+                Rectangle {
+                    width: 12px;
+                    height: 12px;
+                    y: 2px;
+                    x: root.checked ? 16px : 2px;
+                    border-radius: 6px;
+                    background: root.checked ? Theme.accent-ink : Theme.bg-surface;
+
+                    animate x {
+                        duration: Theme.motion-fast;
+                        easing: ease-out;
+                    }
+                }
+            }
+        }
+
+        if root.label != "" : Text {
+            text: root.label;
+            font-family: Theme.font-body;
+            font-size: Theme.text-body;
+            font-weight: 500;
+            color: root.enabled ? Theme.ink-primary : Theme.ink-muted;
+            vertical-alignment: center;
+        }
+    }
+
+    touch := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: root.enabled ? pointer : default;
+        clicked => {
+            root.checked = !root.checked;
+            root.toggled(root.checked);
+        }
+    }
+
+    FocusRing {
+        active: focus.has-focus;
+        radius: Theme.radius-sm;
+    }
+}
+
+/// Standard v1.4 Select dropdown (32px height, popover uses single soft shadow).
+export component Select inherits Rectangle {
+    in property <[string]> options;
+    in-out property <int> current-index: 0;
+    in property <string> placeholder: "Select…";
+    in property <bool> enabled: true;
+    in property <string> accessible-name: "";
+    out property <bool> has-focus: focus.has-focus;
+    callback selected(int, string);
+
+    height: Theme.input-height;
+    min-width: 140px;
+    border-radius: Theme.radius-sm;
+    background: !root.enabled ? Theme.bg-subtle
+        : (touch.has-hover ? Theme.bg-hover : Theme.bg-surface);
+    border-width: 1px;
+    border-color: touch.has-hover && root.enabled ? Theme.border-strong : Theme.border;
+
+    accessible-role: combobox;
+    accessible-enabled: root.enabled;
+    accessible-label: root.accessible-name != "" ? root.accessible-name : root.placeholder;
+
+    animate background, border-color {
+        duration: Theme.motion-fast;
+        easing: ease-out;
+    }
+
+    focus := FocusScope {
+        enabled: root.enabled;
+        key-pressed(ev) => {
+            if (ev.text == Key.Return || ev.text == " " || ev.text == Key.DownArrow || ev.text == Key.UpArrow) {
+                if (root.options.length > 0) {
+                    popup.show();
+                }
+                return accept;
+            }
+            return reject;
+        }
+    }
+
+    HorizontalLayout {
+        padding-left: Theme.space-12;
+        padding-right: Theme.space-8;
+        spacing: Theme.space-8;
+
+        Text {
+            text: (root.current-index >= 0 && root.current-index < root.options.length)
+                ? root.options[root.current-index]
+                : root.placeholder;
+            font-family: Theme.font-body;
+            font-size: Theme.text-body;
+            font-weight: 500;
+            color: (root.enabled && root.current-index >= 0 && root.current-index < root.options.length)
+                ? Theme.ink-primary : Theme.ink-muted;
+            vertical-alignment: center;
+            overflow: elide;
+            horizontal-stretch: 1;
+        }
+
+        VerticalLayout {
+            alignment: center;
+            Image {
+                width: Theme.icon-inline;
+                height: Theme.icon-inline;
+                source: @image-url("icons/chevron-down.svg");
+                colorize: Theme.ink-secondary;
+            }
+        }
+    }
+
+    touch := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: root.enabled ? pointer : default;
+        clicked => {
+            if root.options.length > 0 {
+                popup.show();
+            }
+        }
+    }
+
+    FocusRing {
+        active: focus.has-focus;
+        radius: Theme.radius-sm;
+    }
+
+    popup := PopupWindow {
+        x: 0px;
+        y: root.height + Theme.space-4;
+        width: root.width;
+
+        Rectangle {
+            width: root.width;
+            background: Theme.bg-surface;
+            border-radius: Theme.radius-sm;
+            border-width: 1px;
+            border-color: Theme.border;
+            drop-shadow-blur: Theme.shadow-blur;
+            drop-shadow-offset-y: Theme.shadow-offset-y;
+            drop-shadow-color: Theme.shadow-soft;
+
+            VerticalLayout {
+                padding: Theme.space-4;
+                spacing: 2px;
+
+                for opt[idx] in root.options : Rectangle {
+                    height: 28px;
+                    border-radius: Theme.radius-xs;
+                    background: idx == root.current-index ? Theme.bg-nav-active
+                        : (item-touch.has-hover ? Theme.bg-hover : transparent);
+
+                    HorizontalLayout {
+                        padding-left: Theme.space-8;
+                        padding-right: Theme.space-8;
+                        spacing: Theme.space-8;
+
+                        Text {
+                            horizontal-stretch: 1;
+                            text: opt;
+                            font-family: Theme.font-body;
+                            font-size: Theme.text-body;
+                            font-weight: idx == root.current-index ? 600 : 400;
+                            color: Theme.ink-primary;
+                            vertical-alignment: center;
+                            overflow: elide;
+                        }
+
+                        if idx == root.current-index : VerticalLayout {
+                            alignment: center;
+                            Image {
+                                width: Theme.icon-inline;
+                                height: Theme.icon-inline;
+                                source: @image-url("icons/check.svg");
+                                colorize: Theme.ink-primary;
+                            }
+                        }
+                    }
+
+                    item-touch := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => {
+                            root.current-index = idx;
+                            root.selected(idx, opt);
+                            popup.close();
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Standard v1.4 SegmentedControl (32px height).
+export component SegmentedControl inherits Rectangle {
+    in property <[string]> labels;
+    in-out property <int> active-index: 0;
+    in property <bool> enabled: true;
+    in property <string> accessible-name: "Options";
+    out property <bool> has-focus: focus.has-focus;
+    callback changed(int);
+
+    height: 32px;
+    horizontal-stretch: 0;
+    border-radius: Theme.radius-sm;
+    background: Theme.bg-track;
+
+    accessible-role: tab-list;
+    accessible-enabled: root.enabled;
+    accessible-label: root.accessible-name;
+
+    focus := FocusScope {
+        enabled: root.enabled;
+        key-pressed(ev) => {
+            if (ev.text == Key.LeftArrow && root.active-index > 0) {
+                root.active-index -= 1;
+                root.changed(root.active-index);
+                return accept;
+            }
+            if (ev.text == Key.RightArrow && root.active-index < root.labels.length - 1) {
+                root.active-index += 1;
+                root.changed(root.active-index);
+                return accept;
+            }
+            return reject;
+        }
+    }
+
+    HorizontalLayout {
+        padding: 3px;
+        spacing: 2px;
+
+        for lbl[idx] in root.labels : Rectangle {
+            border-radius: Theme.radius-xs;
+            background: idx == root.active-index ? Theme.bg-surface
+                : (seg-touch.has-hover && root.enabled ? Theme.bg-hover : transparent);
+            border-width: idx == root.active-index ? 1px : 0px;
+            border-color: Theme.border;
+
+            animate background {
+                duration: Theme.motion-fast;
+                easing: ease-out;
+            }
+
+            HorizontalLayout {
+                padding-left: Theme.space-12;
+                padding-right: Theme.space-12;
+                alignment: center;
+
+                Text {
+                    text: lbl;
+                    font-family: Theme.font-body;
+                    font-size: Theme.text-meta;
+                    font-weight: idx == root.active-index ? 600 : 500;
+                    color: idx == root.active-index ? Theme.ink-primary : Theme.ink-secondary;
+                    vertical-alignment: center;
+                    overflow: elide;
+                }
+            }
+
+            seg-touch := TouchArea {
+                enabled: root.enabled;
+                mouse-cursor: root.enabled ? pointer : default;
+                clicked => {
+                    root.active-index = idx;
+                    root.changed(idx);
+                }
+            }
+        }
+    }
+
+    FocusRing {
+        active: focus.has-focus;
+        radius: Theme.radius-sm;
+    }
+}
+
+/// Hairline horizontal separator.
+export component HairlineDivider inherits Rectangle {
+    height: 1px;
+    background: Theme.border-subtle;
+}
+
+/// Dense hairline-separated list row container.
+export component ListRow inherits Rectangle {
+    in property <bool> clickable: false;
+    in property <bool> selected: false;
+    in property <bool> show-divider: true;
+    in property <length> min-height-px: 40px;
+    in property <string> accessible-name: "";
+    out property <bool> has-hover: row-touch.has-hover;
+    out property <bool> has-focus: focus.has-focus;
+    callback clicked();
+
+    min-height: root.min-height-px;
+    background: root.selected ? Theme.bg-nav-active
+        : ((root.clickable && row-touch.has-hover) ? Theme.bg-subtle : transparent);
+    border-radius: root.clickable ? Theme.radius-xs : 0px;
+
+    animate background {
+        duration: Theme.motion-fast;
+        easing: ease-out;
+    }
+
+    focus := FocusScope {
+        enabled: root.clickable;
+        key-pressed(ev) => {
+            if (ev.text == Key.Return || ev.text == " ") {
+                root.clicked();
+                return accept;
+            }
+            return reject;
+        }
+    }
+
+    row-touch := TouchArea {
+        enabled: root.clickable;
+        mouse-cursor: root.clickable ? pointer : default;
+        clicked => { root.clicked(); }
+    }
+
+    VerticalLayout {
+        spacing: 0px;
+        HorizontalLayout {
+            vertical-stretch: 1;
+            @children
+        }
+        if root.show-divider : HairlineDivider {}
+    }
+
+    FocusRing {
+        active: root.clickable && focus.has-focus;
+        radius: Theme.radius-xs;
+    }
+}
+
+/// Unified 64px PageHeader used across Hub views.
+/// Title: Manrope Bold 22px (-0.4). Subtitle: Inter 13px secondary. Right slot: @children.
+export component PageHeader inherits Rectangle {
+    in property <string> title;
+    in property <string> subtitle: "";
+    in property <bool> show-divider: true;
+
+    height: Theme.page-header-height;
+    background: transparent;
+
+    VerticalLayout {
+        spacing: 0px;
+
+        HorizontalLayout {
+            vertical-stretch: 1;
+            spacing: Theme.space-16;
+            alignment: space-between;
+
+            VerticalLayout {
+                horizontal-stretch: 1;
+                alignment: center;
+                spacing: 2px;
+
+                Text {
+                    text: root.title;
+                    font-family: Theme.font-heading;
+                    font-size: Theme.text-title;
+                    font-weight: 700;
+                    letter-spacing: Theme.tracking-title;
+                    color: Theme.ink-primary;
+                    overflow: elide;
+                }
+
+                if root.subtitle != "" : Text {
+                    text: root.subtitle;
+                    font-family: Theme.font-body;
+                    font-size: Theme.text-body;
+                    color: Theme.ink-secondary;
+                    overflow: elide;
+                }
+            }
+
+            HorizontalLayout {
+                horizontal-stretch: 0;
+                spacing: Theme.space-8;
+                alignment: end;
+                @children
+            }
+        }
+
+        if root.show-divider : HairlineDivider {}
+    }
+}
+
+/// SectionHeader (Manrope SemiBold 16px). Preserves title/subtitle compatibility with existing views.
+export component SectionHeader inherits VerticalLayout {
+    in property <string> title;
+    in property <string> subtitle: "";
+
+    spacing: Theme.space-4;
+
+    HorizontalLayout {
+        spacing: Theme.space-12;
+        alignment: space-between;
+
+        VerticalLayout {
+            horizontal-stretch: 1;
+            spacing: 2px;
+
+            Text {
+                text: root.title;
+                font-family: Theme.font-heading;
+                font-size: Theme.text-section;
+                font-weight: 600;
+                color: Theme.ink-primary;
+                overflow: elide;
+            }
+
+            if root.subtitle != "" : Text {
+                text: root.subtitle;
+                font-family: Theme.font-body;
+                font-size: Theme.text-body;
+                color: Theme.ink-secondary;
+                wrap: word-wrap;
+            }
+        }
+
+        HorizontalLayout {
+            horizontal-stretch: 0;
+            spacing: Theme.space-8;
+            alignment: end;
+            @children
+        }
+    }
+}
+
+/// Calm EmptyState: 1-line explanation + optional single action.
+export component EmptyState inherits VerticalLayout {
+    in property <string> title;
+    in property <string> subtitle: "";
+    in property <string> action-label: "";
+    in property <string> action-variant: "secondary";
+    in property <bool> show-icon: false;
+    callback action-clicked();
+
+    padding-top: Theme.space-32;
+    padding-bottom: Theme.space-32;
+    padding-left: Theme.space-24;
+    padding-right: Theme.space-24;
+    spacing: Theme.space-8;
+    alignment: center;
+
+    if root.show-icon : HorizontalLayout {
+        alignment: center;
+        padding-bottom: Theme.space-4;
+        Image {
+            width: 32px;
+            height: 32px;
+            source: @image-url("icons/spiral-empty.svg");
+            colorize: Theme.ink-primary;
+            opacity: 0.22;
+            image-fit: contain;
+        }
+    }
+
+    Text {
+        text: root.title;
+        font-family: Theme.font-body;
+        font-size: Theme.text-strong;
+        font-weight: 600;
+        color: Theme.ink-primary;
+        horizontal-alignment: center;
+        wrap: word-wrap;
+    }
+
+    if root.subtitle != "" : Text {
+        text: root.subtitle;
+        font-family: Theme.font-body;
+        font-size: Theme.text-body;
+        color: Theme.ink-secondary;
+        horizontal-alignment: center;
+        wrap: word-wrap;
+    }
+
+    if root.action-label != "" : HorizontalLayout {
+        padding-top: Theme.space-4;
+        alignment: center;
+        Button {
+            label: root.action-label;
+            variant: root.action-variant;
+            clicked => { root.action-clicked(); }
+        }
+    }
+}
+
+/// Animated ProgressBar (zero idle animation; respects Theme.reduce-motion).
+export component ProgressBar inherits Rectangle {
+    in property <float> value: 0.0;
+    in property <length> height-px: 4px;
+    in property <color> track-color: Theme.bg-track;
+    in property <color> fill-color: Theme.accent;
+
+    height: root.height-px;
+    border-radius: root.height-px / 2;
+    background: root.track-color;
+    clip: true;
+
+    Rectangle {
+        x: 0px;
+        y: 0px;
+        height: parent.height;
+        width: parent.width * max(0.0, min(1.0, root.value));
+        border-radius: parent.border-radius;
+        background: root.fill-color;
+
+        animate width {
+            duration: Theme.motion-progress;
+            easing: ease-out;
+        }
+    }
+}
+
+/// Inline status Banner (neutral / info / warning / error / success).
+export component Banner inherits Rectangle {
+    in property <string> tone: "neutral"; // "neutral" | "info" | "warning" | "error" | "success"
+    in property <string> title;
+    in property <string> description: "";
+    in property <float> progress: -1.0; // >= 0.0 shows animated ProgressBar
+    in property <string> action-label: "";
+    in property <string> action-variant: "secondary";
+    in property <string> secondary-action-label: "";
+    callback action-clicked();
+    callback secondary-action-clicked();
+
+    private property <bool> is-warning: root.tone == "warning";
+    private property <bool> is-error: root.tone == "error";
+    private property <bool> is-success: root.tone == "success";
+    private property <bool> is-info: root.tone == "info";
+
+    border-radius: Theme.radius-md;
+    background: root.is-warning ? Theme.warning-soft
+        : root.is-error ? Theme.danger-soft
+        : root.is-success ? Theme.success-soft
+        : root.is-info ? Theme.info-soft
+        : Theme.bg-subtle;
+    border-width: 1px;
+    border-color: root.is-error ? Theme.danger.with-alpha(0.35)
+        : root.is-success ? Theme.success.with-alpha(0.35)
+        : Theme.border;
+
+    VerticalLayout {
+        padding-top: Theme.space-12;
+        padding-bottom: Theme.space-12;
+        padding-left: Theme.space-16;
+        padding-right: Theme.space-16;
+        spacing: Theme.space-8;
+
+        HorizontalLayout {
+            spacing: Theme.space-12;
+
+            VerticalLayout {
+                horizontal-stretch: 1;
+                alignment: center;
+                spacing: 2px;
+
+                Text {
+                    text: root.title;
+                    font-family: Theme.font-body;
+                    font-size: Theme.text-body;
+                    font-weight: 600;
+                    color: root.is-error ? Theme.danger : Theme.ink-primary;
+                    wrap: word-wrap;
+                }
+
+                if root.description != "" : Text {
+                    text: root.description;
+                    font-family: Theme.font-body;
+                    font-size: Theme.text-meta;
+                    color: Theme.ink-secondary;
+                    wrap: word-wrap;
+                }
+            }
+
+            if root.action-label != "" || root.secondary-action-label != "" : VerticalLayout {
+                horizontal-stretch: 0;
+                alignment: center;
+
+                HorizontalLayout {
+                    spacing: Theme.space-8;
+                    alignment: end;
+
+                    if root.secondary-action-label != "" : Button {
+                        label: root.secondary-action-label;
+                        variant: "ghost";
+                        size: "sm";
+                        clicked => { root.secondary-action-clicked(); }
+                    }
+                    if root.action-label != "" : Button {
+                        label: root.action-label;
+                        variant: root.action-variant;
+                        size: "sm";
+                        clicked => { root.action-clicked(); }
+                    }
+                }
+            }
+        }
+
+        if root.progress >= 0.0 : ProgressBar {
+            value: root.progress;
+            height-px: 4px;
+            track-color: Theme.border;
+            fill-color: root.is-error ? Theme.danger : Theme.accent;
+        }
+    }
+}
+
+/// Physical Keycap badge (JetBrains Mono 11px). Supports `lit` for live hotkey verification.
+export component Keycap inherits Rectangle {
+    in property <string> label;
+    in property <bool> lit: false;
+    in property <string> size: "sm"; // "sm" | "md"
+
+    horizontal-stretch: 0;
+    vertical-stretch: 0;
+    border-radius: Theme.radius-xs;
+    background: root.lit ? Theme.brand-ink : Theme.keycap-rim;
+
+    VerticalLayout {
+        padding-bottom: root.lit ? 0px : 2px;
+
+        Rectangle {
+            border-radius: Theme.radius-xs;
+            background: root.lit ? Theme.brand-yellow : Theme.bg-surface;
+            border-width: 1px;
+            border-color: root.lit ? Theme.brand-ink : Theme.border-strong;
+
+            animate background, border-color {
+                duration: Theme.motion-fast;
+                easing: ease-out;
+            }
+
+            HorizontalLayout {
+                padding-left: root.size == "md" ? Theme.space-12 : Theme.space-8;
+                padding-right: root.size == "md" ? Theme.space-12 : Theme.space-8;
+                padding-top: root.size == "md" ? Theme.space-8 : 2px;
+                padding-bottom: root.size == "md" ? Theme.space-8 : 2px;
+                alignment: center;
+
+                Text {
+                    text: root.label;
+                    font-family: Theme.font-mono;
+                    font-size: root.size == "md" ? Theme.text-meta : Theme.text-mono;
+                    font-weight: root.lit ? 600 : 500;
+                    color: root.lit ? Theme.brand-ink : Theme.ink-primary;
+                    vertical-alignment: center;
+                }
+            }
+        }
+    }
+}
+
+/// Compact Badge for engine kind, streaming, status, and model metadata.
+export component Badge inherits Rectangle {
+    in property <string> label;
+    in property <string> variant: "neutral"; // "neutral" | "accent" | "success" | "processing" | "danger" | "outline"
+    in property <bool> mono: true;
+
+    private property <bool> is-accent: root.variant == "accent";
+    private property <bool> is-success: root.variant == "success";
+    private property <bool> is-processing: root.variant == "processing";
+    private property <bool> is-danger: root.variant == "danger";
+    private property <bool> is-outline: root.variant == "outline";
+
+    height: 20px;
+    horizontal-stretch: 0;
+    vertical-stretch: 0;
+    border-radius: Theme.radius-xs;
+    background: root.is-accent ? Theme.accent-soft
+        : root.is-success ? Theme.success-soft
+        : root.is-processing ? Theme.amber-soft
+        : root.is-danger ? Theme.danger-soft
+        : root.is-outline ? transparent
+        : Theme.bg-subtle;
+    border-width: root.is-outline ? 1px : 0px;
+    border-color: Theme.border-strong;
+
+    HorizontalLayout {
+        padding-left: Theme.space-8;
+        padding-right: Theme.space-8;
+        alignment: center;
+
+        Text {
+            text: root.label;
+            font-family: root.mono ? Theme.font-mono : Theme.font-body;
+            font-size: Theme.text-mono;
+            font-weight: 500;
+            color: root.is-success ? Theme.success
+                : root.is-processing ? Theme.amber
+                : root.is-danger ? Theme.danger
+                : root.is-accent ? Theme.ink-primary
+                : Theme.ink-secondary;
+            vertical-alignment: center;
+        }
+    }
+}
+
+/// Floating transient Toast notification (single soft shadow).
+export component Toast inherits Rectangle {
+    in property <string> message;
+    in property <string> action-label: "";
+    in property <string> variant: "default"; // "default" | "success" | "error"
+    callback action-clicked();
+    callback dismiss-clicked();
+
+    height: 40px;
+    border-radius: Theme.radius-sm;
+    background: root.variant == "error" ? Theme.danger : Theme.brand-ink;
+    border-width: 1px;
+    border-color: root.variant == "error" ? Theme.danger : #FFFFFF1A;
+    drop-shadow-blur: Theme.shadow-blur;
+    drop-shadow-offset-y: Theme.shadow-offset-y;
+    drop-shadow-color: Theme.shadow-soft;
+
+    HorizontalLayout {
+        padding-left: Theme.space-12;
+        padding-right: Theme.space-8;
+        spacing: Theme.space-12;
+        alignment: space-between;
+
+        Text {
+            horizontal-stretch: 1;
+            text: root.message;
+            font-family: Theme.font-body;
+            font-size: Theme.text-meta;
+            color: Theme.brand-ivory;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+
+        if root.action-label != "" : VerticalLayout {
+            alignment: center;
+            Rectangle {
+                height: 24px;
+                border-radius: Theme.radius-xs;
+                background: act-touch.has-hover ? Theme.brand-yellow-hover : Theme.brand-yellow;
+
+                HorizontalLayout {
+                    padding-left: Theme.space-8;
+                    padding-right: Theme.space-8;
+                    alignment: center;
+                    Text {
+                        text: root.action-label;
+                        font-family: Theme.font-body;
+                        font-size: Theme.text-mono;
+                        font-weight: 600;
+                        color: Theme.brand-ink;
+                        vertical-alignment: center;
+                    }
+                }
+
+                act-touch := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { root.action-clicked(); }
+                }
+            }
+        }
+    }
+}
+
+/// Sidebar navigation item (32px tall, 16px icon, lemon bg + 2px active bar).
+/// Supports `collapsed` for the 64px icon rail below 900px width.
+export component NavRailItem inherits Rectangle {
+    in property <string> label;
+    in property <image> icon;
+    in property <bool> active: false;
+    in property <bool> collapsed: false;
+    out property <bool> has-focus: focus.has-focus;
+    callback clicked();
+
+    height: Theme.nav-item-height;
+    border-radius: Theme.radius-sm;
+    background: root.active ? Theme.bg-nav-active
+        : (touch.has-hover ? Theme.bg-hover : transparent);
+    clip: true;
+
+    accessible-role: button;
+    accessible-label: root.label;
+
+    animate background {
+        duration: Theme.motion-fast;
+        easing: ease-out;
+    }
+
+    focus := FocusScope {
+        key-pressed(ev) => {
+            if (ev.text == Key.Return || ev.text == " ") {
+                root.clicked();
+                return accept;
+            }
+            return reject;
+        }
+    }
+
+    // Active 2px indicator bar (ink in light mode, yellow in dark mode)
+    if root.active : Rectangle {
+        x: 0px;
+        y: 6px;
+        width: 2px;
+        height: parent.height - 12px;
+        border-radius: 1px;
+        background: Theme.nav-active-bar;
+    }
+
+    HorizontalLayout {
+        padding-left: root.collapsed ? 0px : Theme.space-12;
+        padding-right: root.collapsed ? 0px : Theme.space-8;
+        spacing: root.collapsed ? 0px : Theme.space-8;
+        alignment: root.collapsed ? center : start;
+
+        VerticalLayout {
+            alignment: center;
+            Image {
+                source: root.icon;
+                width: Theme.icon-nav;
+                height: Theme.icon-nav;
+                colorize: root.active ? Theme.ink-primary : Theme.ink-secondary;
+            }
+        }
+
+        if !root.collapsed : Text {
+            horizontal-stretch: 1;
+            text: root.label;
+            font-family: Theme.font-body;
+            font-size: Theme.text-body;
             font-weight: root.active ? 600 : 500;
             color: root.active ? Theme.ink-primary : Theme.ink-secondary;
             vertical-alignment: center;
@@ -84,63 +1244,103 @@ export component NavRailItem inherits Rectangle {
         mouse-cursor: pointer;
         clicked => { root.clicked(); }
     }
-}
 
-export component Keycap inherits Rectangle {
-    in property <string> label;
-
-    horizontal-stretch: 0;
-    vertical-stretch: 0;
-    border-radius: Theme.radius-xs;
-    background: Theme.keycap-rim;
-
-    VerticalLayout {
-        padding-bottom: 2px;
-
-        Rectangle {
-            border-radius: Theme.radius-xs;
-            background: Theme.bg-surface;
-            border-width: 1px;
-            border-color: Theme.border-strong;
-
-            HorizontalLayout {
-                padding-left: 7px;
-                padding-right: 7px;
-                padding-top: 2px;
-                padding-bottom: 2px;
-                alignment: center;
-
-                Text {
-                    text: root.label;
-                    font-family: Theme.font-mono;
-                    font-size: Theme.text-xs;
-                    font-weight: 500;
-                    color: Theme.ink-primary;
-                    vertical-alignment: center;
-                }
-            }
-        }
+    FocusRing {
+        active: focus.has-focus;
+        radius: Theme.radius-sm;
     }
 }
+
+/// Compact 28x28 row icon button (14px inline icon, 2px focus ring).
+export component RowIconBtn inherits Rectangle {
+    in property <image> icon;
+    in property <bool> danger: false;
+    in property <bool> active: false;
+    in property <bool> enabled: true;
+    in property <string> accessible-name: "";
+    out property <bool> has-focus: focus.has-focus;
+    callback clicked();
+    callback focus-changed(bool);
+
+    width: 28px;
+    height: 28px;
+    border-radius: Theme.radius-xs;
+    background: !root.enabled ? transparent
+        : root.active ? Theme.bg-nav-active
+        : (touch.has-hover || focus.has-focus) ? (root.danger ? Theme.danger-soft : Theme.bg-hover)
+        : transparent;
+    border-width: root.active && !focus.has-focus ? 1px : 0px;
+    border-color: Theme.border;
+
+    accessible-role: button;
+    accessible-enabled: root.enabled;
+    accessible-label: root.accessible-name;
+
+    animate background {
+        duration: Theme.motion-fast;
+        easing: ease-out;
+    }
+
+    focus := FocusScope {
+        enabled: root.enabled;
+        changed has-focus => {
+            root.focus-changed(self.has-focus);
+        }
+        key-pressed(ev) => {
+            if (ev.text == Key.Return || ev.text == " ") {
+                root.clicked();
+                return accept;
+            }
+            return reject;
+        }
+    }
+
+    Image {
+        width: Theme.icon-inline;
+        height: Theme.icon-inline;
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        source: root.icon;
+        colorize: !root.enabled ? Theme.ink-secondary.with-alpha(0.4)
+            : (root.danger && (touch.has-hover || focus.has-focus)) ? Theme.danger
+            : (root.active || focus.has-focus) ? Theme.ink-primary
+            : Theme.ink-secondary;
+    }
+
+    touch := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: root.enabled ? pointer : default;
+        clicked => { root.clicked(); }
+    }
+
+    FocusRing {
+        active: focus.has-focus;
+        radius: Theme.radius-xs;
+    }
+}
+
+// ============================================================================
+// Backward-compatibility wrappers for views migrating in parallel (screens / onboarding)
+// ============================================================================
 
 export component EngineChip inherits Rectangle {
     in property <string> label;
     in property <bool> active-dot: true;
     callback clicked();
 
-    height: 26px;
+    height: 28px;
     horizontal-stretch: 0;
     border-radius: Theme.radius-pill;
     background: touch.has-hover ? Theme.bg-hover : Theme.bg-nav-active;
     border-width: 1px;
     border-color: touch.has-hover ? Theme.border-strong : Theme.border;
 
-    animate background, border-color { duration: 110ms; }
+    animate background, border-color { duration: Theme.motion-fast; }
 
     HorizontalLayout {
-        padding-left: 10px;
-        padding-right: 10px;
-        spacing: 7px;
+        padding-left: Theme.space-12;
+        padding-right: Theme.space-12;
+        spacing: Theme.space-8;
         alignment: center;
 
         if root.active-dot : VerticalLayout {
@@ -156,7 +1356,7 @@ export component EngineChip inherits Rectangle {
         Text {
             text: root.label;
             font-family: Theme.font-mono;
-            font-size: Theme.text-xs;
+            font-size: Theme.text-mono;
             font-weight: 500;
             color: Theme.ink-primary;
             vertical-alignment: center;
@@ -177,18 +1377,18 @@ export component TagChip inherits Rectangle {
     height: 20px;
     horizontal-stretch: 0;
     vertical-stretch: 0;
-    border-radius: 4px;
+    border-radius: Theme.radius-xs;
     background: root.bg;
 
     HorizontalLayout {
-        padding-left: 6px;
-        padding-right: 6px;
+        padding-left: Theme.space-8;
+        padding-right: Theme.space-8;
         alignment: center;
 
         Text {
             text: root.label;
             font-family: Theme.font-mono;
-            font-size: 10.5px;
+            font-size: Theme.text-mono;
             font-weight: 500;
             color: root.fg;
             vertical-alignment: center;
@@ -196,558 +1396,25 @@ export component TagChip inherits Rectangle {
     }
 }
 
-export component VellumInput inherits Rectangle {
-    in-out property <string> text;
-    in property <string> placeholder: "";
-    in property <bool> password: false;
-    in property <bool> enabled: true;
-    callback edited(string);
-    callback accepted(string);
+export component VellumInput inherits TextField {}
 
-    height: 32px;
-    border-radius: Theme.radius-sm;
-    background: root.enabled ? Theme.bg-input : Theme.bg-subtle;
-    border-width: input.has-focus ? 1.5px : 1px;
-    border-color: input.has-focus ? Theme.ink-primary
-        : (bg-touch.has-hover && root.enabled ? Theme.border-strong : Theme.border);
-    clip: true;
+export component VellumSearch inherits SearchField {}
 
-    animate border-color { duration: 110ms; }
+export component VellumToggle inherits Toggle {}
 
-    bg-touch := TouchArea {
-        enabled: root.enabled;
-        mouse-cursor: MouseCursor.text;
-        clicked => { input.focus(); }
-    }
+export component VellumDropdown inherits Select {}
 
-    if root.text == "" && root.placeholder != "" : Text {
-        x: 10px;
-        width: parent.width - 20px;
-        height: parent.height;
-        text: root.placeholder;
-        font-family: Theme.font-body;
-        font-size: Theme.text-base;
-        color: Theme.ink-muted;
-        vertical-alignment: center;
-        overflow: elide;
-    }
-
-    input := TextInput {
-        x: 10px;
-        width: parent.width - 20px;
-        height: parent.height;
-        text <=> root.text;
-        read-only: !root.enabled;
-        single-line: true;
-        input-type: root.password ? InputType.password : InputType.text;
-        font-family: Theme.font-body;
-        font-size: Theme.text-base;
-        color: root.enabled ? Theme.ink-primary : Theme.ink-muted;
-        selection-background-color: Theme.selection;
-        selection-foreground-color: Theme.ink-primary;
-        vertical-alignment: center;
-        edited => { root.edited(self.text); }
-        accepted => { root.accepted(self.text); }
-    }
-}
-
-export component VellumSearch inherits Rectangle {
-    in-out property <string> text;
-    in property <string> placeholder: "Search transcripts…";
-    callback edited(string);
-    callback accepted(string);
-
-    public function focus-input() {
-        input.focus();
-    }
-
-    height: 30px;
-    min-width: 130px;
-    border-radius: Theme.radius-sm;
-    background: Theme.bg-input;
-    border-width: input.has-focus ? 1.5px : 1px;
-    border-color: input.has-focus ? Theme.ink-primary
-        : (bg-touch.has-hover ? Theme.border-strong : Theme.border);
-    clip: true;
-
-    animate border-color { duration: 110ms; }
-
-    bg-touch := TouchArea {
-        mouse-cursor: MouseCursor.text;
-        clicked => { input.focus(); }
-    }
-
-    Image {
-        x: 9px;
-        y: (parent.height - self.height) / 2;
-        width: 14px;
-        height: 14px;
-        source: @image-url("icons/search.svg");
-        colorize: input.has-focus ? Theme.ink-primary : Theme.ink-muted;
-    }
-
-    if root.text == "" && root.placeholder != "" : Text {
-        x: 29px;
-        width: parent.width - 39px;
-        height: parent.height;
-        text: root.placeholder;
-        font-family: Theme.font-body;
-        font-size: Theme.text-sm;
-        color: Theme.ink-muted;
-        vertical-alignment: center;
-        overflow: elide;
-    }
-
-    input := TextInput {
-        x: 29px;
-        width: parent.width - 39px;
-        height: parent.height;
-        text <=> root.text;
-        single-line: true;
-        font-family: Theme.font-body;
-        font-size: Theme.text-sm;
-        color: Theme.ink-primary;
-        selection-background-color: Theme.selection;
-        selection-foreground-color: Theme.ink-primary;
-        vertical-alignment: center;
-        edited => { root.edited(self.text); }
-        accepted => { root.accepted(self.text); }
-    }
-}
-
-export component VellumToggle inherits Rectangle {
-    in-out property <bool> checked: false;
-    in property <string> label: "";
-    in property <bool> enabled: true;
-    callback toggled(bool);
-
-    height: 24px;
-    horizontal-stretch: 0;
-    background: transparent;
-
-    HorizontalLayout {
-        spacing: 10px;
-        alignment: start;
-
-        VerticalLayout {
-            alignment: center;
-
-            track := Rectangle {
-                width: 34px;
-                height: 19px;
-                border-radius: 9.5px;
-                background: !root.enabled ? Theme.border
-                    : root.checked ? (touch.has-hover ? Theme.brand-yellow-hover : Theme.brand-yellow)
-                    : (touch.has-hover ? Theme.border-strong : Theme.border);
-                border-width: 1px;
-                border-color: root.checked ? #C9B32A : Theme.border-strong;
-
-                animate background { duration: 120ms; }
-
-                Rectangle {
-                    width: 13px;
-                    height: 13px;
-                    y: 2px;
-                    x: root.checked ? 17px : 2px;
-                    border-radius: 6.5px;
-                    background: root.checked ? Theme.brand-ink : Theme.bg-surface;
-
-                    animate x { duration: 120ms; easing: ease-out; }
-                }
-            }
-        }
-
-        if root.label != "" : Text {
-            text: root.label;
-            font-family: Theme.font-body;
-            font-size: Theme.text-base;
-            font-weight: 500;
-            color: root.enabled ? Theme.ink-primary : Theme.ink-muted;
-            vertical-alignment: center;
-        }
-    }
-
-    touch := TouchArea {
-        enabled: root.enabled;
-        mouse-cursor: root.enabled ? pointer : default;
-        clicked => {
-            root.checked = !root.checked;
-            root.toggled(root.checked);
-        }
-    }
-}
-
-export component VellumDropdown inherits Rectangle {
-    in property <[string]> options;
-    in-out property <int> current-index: 0;
-    in property <bool> enabled: true;
-    callback selected(int, string);
-
-    height: 32px;
-    min-width: 140px;
-    border-radius: Theme.radius-sm;
-    background: !root.enabled ? Theme.bg-subtle
-        : (touch.has-hover ? Theme.bg-hover : Theme.bg-surface);
-    border-width: 1px;
-    border-color: touch.has-hover && root.enabled ? Theme.border-strong : Theme.border;
-
-    animate background, border-color { duration: 110ms; }
-
-    HorizontalLayout {
-        padding-left: 10px;
-        padding-right: 10px;
-        spacing: 8px;
-
-        Text {
-            text: (root.current-index >= 0 && root.current-index < root.options.length)
-                ? root.options[root.current-index]
-                : "";
-            font-family: Theme.font-body;
-            font-size: Theme.text-base;
-            font-weight: 500;
-            color: root.enabled ? Theme.ink-primary : Theme.ink-muted;
-            vertical-alignment: center;
-            overflow: elide;
-            horizontal-stretch: 1;
-        }
-
-        VerticalLayout {
-            alignment: center;
-            Path {
-                width: 10px;
-                height: 6px;
-                viewbox-width: 10;
-                viewbox-height: 6;
-                commands: "M 1 1 L 5 5 L 9 1";
-                stroke: Theme.ink-secondary;
-                stroke-width: 1.5px;
-                fill: transparent;
-            }
-        }
-    }
-
-    touch := TouchArea {
-        enabled: root.enabled;
-        mouse-cursor: root.enabled ? pointer : default;
-        clicked => {
-            if root.options.length > 0 {
-                popup.show();
-            }
-        }
-    }
-
-    popup := PopupWindow {
-        x: 0px;
-        y: root.height + 4px;
-        width: root.width;
-
-        Rectangle {
-            width: root.width;
-            background: Theme.bg-surface;
-            border-radius: Theme.radius-sm;
-            border-width: 1px;
-            border-color: Theme.border;
-            drop-shadow-blur: 14px;
-            drop-shadow-offset-y: 4px;
-            drop-shadow-color: #10101024;
-
-            VerticalLayout {
-                padding: 4px;
-                spacing: 2px;
-
-                for opt[idx] in root.options : Rectangle {
-                    height: 28px;
-                    border-radius: 5px;
-                    background: idx == root.current-index ? Theme.bg-nav-active
-                        : (item-touch.has-hover ? Theme.bg-hover : transparent);
-
-                    HorizontalLayout {
-                        padding-left: 8px;
-                        padding-right: 8px;
-
-                        Text {
-                            text: opt;
-                            font-family: Theme.font-body;
-                            font-size: Theme.text-sm;
-                            font-weight: idx == root.current-index ? 600 : 500;
-                            color: Theme.ink-primary;
-                            vertical-alignment: center;
-                            overflow: elide;
-                        }
-                    }
-
-                    item-touch := TouchArea {
-                        mouse-cursor: pointer;
-                        clicked => {
-                            root.current-index = idx;
-                            root.selected(idx, opt);
-                            popup.close();
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
-export component ActionBtn inherits Rectangle {
-    in property <string> label;
+export component ActionBtn inherits Button {
     in property <bool> primary: false;
     in property <bool> live: false;
     in property <bool> ghost: false;
-    in property <bool> enabled: true;
-    callback clicked();
 
-    height: 30px;
-    horizontal-stretch: 0;
-    border-radius: Theme.radius-sm;
-    background: !root.enabled ? Theme.bg-subtle
-        : root.live ? (touch.has-hover ? #2A2A27 : Theme.brand-ink)
-        : root.primary ? (touch.has-hover ? Theme.brand-yellow-hover : Theme.brand-yellow)
-        : root.ghost ? (touch.has-hover ? Theme.bg-hover : transparent)
-        : (touch.has-hover ? Theme.bg-hover : Theme.bg-surface);
-    border-width: (root.primary || root.live || root.ghost) ? 0px : 1px;
-    border-color: !root.enabled ? Theme.border-subtle
-        : (touch.has-hover ? Theme.border-strong : Theme.border);
-
-    animate background, border-color { duration: 110ms; }
-
-    HorizontalLayout {
-        padding-left: root.ghost ? 8px : 14px;
-        padding-right: root.ghost ? 8px : 14px;
-        spacing: 7px;
-        alignment: center;
-
-        if root.live : VerticalLayout {
-            alignment: center;
-            Rectangle {
-                width: 7px;
-                height: 7px;
-                border-radius: 2px;
-                background: Theme.brand-yellow;
-            }
-        }
-
-        Text {
-            text: root.label;
-            font-family: Theme.font-body;
-            font-size: 12.5px;
-            font-weight: root.ghost ? 500 : 600;
-            // Always high-contrast ink on Agam Yellow; ivory on dark live pill
-            color: !root.enabled ? Theme.ink-muted
-                : root.live ? Theme.brand-ivory
-                : root.primary ? Theme.brand-ink
-                : root.ghost ? Theme.ink-secondary
-                : Theme.ink-primary;
-            vertical-alignment: center;
-        }
-    }
-
-    touch := TouchArea {
-        enabled: root.enabled;
-        mouse-cursor: root.enabled ? pointer : default;
-        clicked => { root.clicked(); }
-    }
+    variant: root.primary ? "primary" : (root.ghost ? "ghost" : "secondary");
 }
 
-export component DestructiveBtn inherits Rectangle {
-    in property <string> label;
-    in property <bool> enabled: true;
-    callback clicked();
-
-    height: 28px;
-    horizontal-stretch: 0;
-    border-radius: Theme.radius-sm;
-    background: (root.enabled && touch.has-hover) ? Theme.danger-soft : transparent;
-
-    animate background { duration: 110ms; }
-
-    HorizontalLayout {
-        padding-left: 8px;
-        padding-right: 8px;
-        alignment: center;
-
-        Text {
-            text: root.label;
-            font-family: Theme.font-body;
-            font-size: Theme.text-sm;
-            font-weight: 500;
-            color: root.enabled ? Theme.danger : Theme.ink-muted;
-            vertical-alignment: center;
-        }
-    }
-
-    touch := TouchArea {
-        enabled: root.enabled;
-        mouse-cursor: root.enabled ? pointer : default;
-        clicked => { root.clicked(); }
-    }
+export component DestructiveBtn inherits Button {
+    variant: "danger";
+    size: "sm";
 }
 
-export component SegmentedTabs inherits Rectangle {
-    in property <[string]> labels;
-    in-out property <int> active-index: 0;
-    callback changed(int);
-
-    height: 34px;
-    horizontal-stretch: 0;
-    border-radius: Theme.radius-sm;
-    background: Theme.bg-track;
-
-    HorizontalLayout {
-        padding: 3px;
-        spacing: 2px;
-
-        for lbl[idx] in root.labels : Rectangle {
-            border-radius: Theme.radius-xs;
-            background: idx == root.active-index ? Theme.bg-surface
-                : (seg-touch.has-hover ? Theme.bg-hover : transparent);
-            border-width: idx == root.active-index ? 1px : 0px;
-            border-color: Theme.border;
-
-            animate background { duration: 110ms; }
-
-            HorizontalLayout {
-                padding-left: 12px;
-                padding-right: 12px;
-                alignment: center;
-
-                Text {
-                    text: lbl;
-                    font-family: Theme.font-body;
-                    font-size: Theme.text-sm;
-                    font-weight: idx == root.active-index ? 600 : 500;
-                    color: idx == root.active-index ? Theme.ink-primary : Theme.ink-secondary;
-                    vertical-alignment: center;
-                }
-            }
-
-            seg-touch := TouchArea {
-                mouse-cursor: pointer;
-                clicked => {
-                    root.active-index = idx;
-                    root.changed(idx);
-                }
-            }
-        }
-    }
-}
-
-export component RowIconBtn inherits Rectangle {
-    in property <image> icon;
-    in property <bool> danger: false;
-    in property <bool> active: false;
-    in property <bool> enabled: true;
-    in property <string> accessible-name: "";
-    out property <bool> has-focus: focus.has-focus;
-    callback clicked();
-    callback focus-changed(bool);
-
-    width: 28px;
-    height: 28px;
-    border-radius: Theme.radius-xs;
-    background: !root.enabled ? transparent
-        : root.active ? Theme.bg-nav-active
-        : (touch.has-hover || focus.has-focus) ? (root.danger ? Theme.danger-soft : Theme.bg-hover)
-        : transparent;
-    border-width: focus.has-focus ? 1.5px : (root.active ? 1px : 0px);
-    border-color: focus.has-focus
-        ? (Theme.dark-mode ? Theme.brand-yellow : Theme.ink-primary)
-        : Theme.border;
-
-    accessible-role: button;
-    accessible-label: root.accessible-name;
-
-    animate background, border-color { duration: 100ms; }
-
-    focus := FocusScope {
-        enabled: root.enabled;
-        changed has-focus => {
-            root.focus-changed(self.has-focus);
-        }
-        key-pressed(ev) => {
-            if (ev.text == Key.Return || ev.text == " ") {
-                root.clicked();
-                return accept;
-            }
-            return reject;
-        }
-    }
-
-    Image {
-        width: 15px;
-        height: 15px;
-        x: (parent.width - self.width) / 2;
-        y: (parent.height - self.height) / 2;
-        source: root.icon;
-        colorize: !root.enabled ? Theme.ink-secondary.with-alpha(0.4)
-            : (root.danger && (touch.has-hover || focus.has-focus)) ? Theme.danger
-            : (root.active || focus.has-focus) ? Theme.ink-primary
-            : Theme.ink-secondary;
-    }
-
-    touch := TouchArea {
-        enabled: root.enabled;
-        mouse-cursor: root.enabled ? pointer : default;
-        clicked => { root.clicked(); }
-    }
-}
-
-export component HairlineDivider inherits Rectangle {
-    height: 1px;
-    background: Theme.border-subtle;
-}
-
-export component SectionHeader inherits VerticalLayout {
-    in property <string> title;
-    in property <string> subtitle: "";
-
-    spacing: 3px;
-
-    Text {
-        text: root.title;
-        font-family: Theme.font-heading;
-        font-size: 24px;
-        font-weight: 700;
-        letter-spacing: -0.5px;
-        color: Theme.ink-primary;
-    }
-
-    if root.subtitle != "" : Text {
-        text: root.subtitle;
-        font-family: Theme.font-body;
-        font-size: 12.5px;
-        color: Theme.ink-secondary;
-    }
-}
-
-export component EmptyState inherits VerticalLayout {
-    in property <string> title;
-    in property <string> subtitle: "";
-
-    padding-top: 32px;
-    padding-bottom: 32px;
-    padding-left: 24px;
-    padding-right: 24px;
-    spacing: 6px;
-    alignment: center;
-
-    Text {
-        text: root.title;
-        font-family: Theme.font-heading;
-        font-size: 14px;
-        font-weight: 600;
-        color: Theme.ink-primary;
-        horizontal-alignment: center;
-        wrap: word-wrap;
-    }
-
-    if root.subtitle != "" : Text {
-        text: root.subtitle;
-        font-family: Theme.font-body;
-        font-size: Theme.text-sm;
-        color: Theme.ink-secondary;
-        horizontal-alignment: center;
-        wrap: word-wrap;
-    }
-}
+export component SegmentedTabs inherits SegmentedControl {}

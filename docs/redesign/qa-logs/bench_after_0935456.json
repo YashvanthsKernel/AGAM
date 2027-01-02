@@ -1,0 +1,1360 @@
+{
+  "schema_version": 1,
+  "environment": {
+    "timestamp_utc": "2027-01-02T08:51:42.8775648Z",
+    "git_commit": "0935456b1e61d451aefe06f746f4342c4a46c18f",
+    "git_dirty": true,
+    "os_caption": "Microsoft Windows 11 Home Single Language",
+    "os_version": "10.0.26300",
+    "os_build": "26300",
+    "os_arch": "64-bit",
+    "cpu_name": "13th Gen Intel(R) Core(TM) i5-13450HX",
+    "cpu_cores": 10,
+    "cpu_logical": 16,
+    "cpu_max_mhz": 2400,
+    "ram_total_gib": 15.71,
+    "gpu": {
+      "name": "NVIDIA GeForce RTX 4050 Laptop GPU",
+      "driver": "581.86",
+      "mem_total_mb": 6141.0
+    },
+    "power_scheme": "Power Scheme GUID: 381b4222-f694-41f0-9685-ff5bb260df2e  (Balanced)",
+    "rustc_version": "rustc 1.100.0 (0ef1bc386 2026-11-09)",
+    "cargo_version": "cargo 1.100.0 (3acc79c0c 2026-11-05)",
+    "user_profile_note": "Redacted as <USERPROFILE>"
+  },
+  "footprint": {
+    "agam_exe_bytes": 45630464,
+    "agam_exe_mib": 43.52,
+    "agam_cli_exe_bytes": 14680064,
+    "agam_cli_exe_mib": 14.0,
+    "binaries_total_mib": 57.52,
+    "installer": null,
+    "optional_models": [
+      {
+        "id": "silero-vad-v5",
+        "kind": "vad",
+        "size_bytes": 2327524,
+        "size_mib": 2.22,
+        "sha256_verified": true
+      },
+      {
+        "id": "sherpa-parakeet",
+        "kind": "asr",
+        "size_bytes": 486539264,
+        "size_mib": 464.0,
+        "sha256_verified": false
+      },
+      {
+        "id": "sherpa-moonshine-base",
+        "kind": "asr",
+        "size_bytes": 128000000,
+        "size_mib": 122.07,
+        "sha256_verified": false
+      },
+      {
+        "id": "whisper-turbo",
+        "kind": "asr",
+        "size_bytes": 574041195,
+        "size_mib": 547.45,
+        "sha256_verified": true
+      },
+      {
+        "id": "whisper-small",
+        "kind": "asr",
+        "size_bytes": 487601967,
+        "size_mib": 465.01,
+        "sha256_verified": true
+      },
+      {
+        "id": "whisper-tiny-en",
+        "kind": "asr",
+        "size_bytes": 77704715,
+        "size_mib": 74.1,
+        "sha256_verified": true
+      },
+      {
+        "id": "whisper-tiny",
+        "kind": "asr",
+        "size_bytes": 77691713,
+        "size_mib": 74.09,
+        "sha256_verified": true
+      },
+      {
+        "id": "whisper-base-en",
+        "kind": "asr",
+        "size_bytes": 147964211,
+        "size_mib": 141.11,
+        "sha256_verified": true
+      },
+      {
+        "id": "whisper-base",
+        "kind": "asr",
+        "size_bytes": 147951465,
+        "size_mib": 141.1,
+        "sha256_verified": true
+      },
+      {
+        "id": "pyannote-segmentation-3.0",
+        "kind": "diarization",
+        "size_bytes": 6000000,
+        "size_mib": 5.72,
+        "sha256_verified": false
+      },
+      {
+        "id": "wespeaker-resnet34",
+        "kind": "diarization",
+        "size_bytes": 26600000,
+        "size_mib": 25.37,
+        "sha256_verified": false
+      }
+    ]
+  },
+  "headless_smoke": {
+    "status": "ok",
+    "reps": 20,
+    "cold_ms": 108.16,
+    "warm_mean_ms": 115.68,
+    "all_stats_ms": {
+      "samples": 20,
+      "mean": 115.306,
+      "min": 9.49,
+      "p95": 312.49,
+      "max": 315.25,
+      "start": 108.16,
+      "end": 71.44,
+      "delta": -36.72
+    },
+    "raw_ms": [
+      108.16,
+      63.82,
+      62.92,
+      11.88,
+      11.03,
+      9.49,
+      46.41,
+      141.02,
+      73.54,
+      125.48,
+      201.56,
+      204.26,
+      204.24,
+      312.49,
+      315.25,
+      163.94,
+      85.79,
+      57.85,
+      35.56,
+      71.44
+    ]
+  },
+  "launch": {
+    "cold": {
+      "time_to_visible_hub_ms": 1406.0,
+      "time_to_visible_overlay_ms": null,
+      "time_to_ready_ms": 2013.0,
+      "startup_private_mib": 91.95,
+      "startup_working_set_mib": 131.14,
+      "startup_handles": 606,
+      "startup_threads": 39
+    },
+    "warm": {
+      "time_to_visible_hub_ms": 1446.0,
+      "time_to_visible_overlay_ms": null,
+      "time_to_ready_ms": 2040.0,
+      "startup_private_mib": 91.91,
+      "startup_working_set_mib": 131.78,
+      "startup_handles": 612,
+      "startup_threads": 39
+    }
+  },
+  "idle": {
+    "requested_idle_seconds": 60,
+    "sample_interval_ms": 1000,
+    "hub_open": {
+      "mode": "hub_open",
+      "status": "ok",
+      "duration_s_actual": 60.03,
+      "cpu_seconds_delta": 0.5938,
+      "cpu_pct_single_core_avg": 0.989,
+      "cpu_pct_total_avg": 0.062,
+      "cpu_pct_total": {
+        "samples": 59,
+        "mean": 0.066,
+        "min": 0.0,
+        "p95": 0.211,
+        "max": 0.357,
+        "start": 0.19,
+        "end": 0.0,
+        "delta": -0.19
+      },
+      "cpu_pct_single_core": {
+        "samples": 59,
+        "mean": 1.055,
+        "min": 0.0,
+        "p95": 3.375,
+        "max": 5.71,
+        "start": 3.047,
+        "end": 0.0,
+        "delta": -3.047
+      },
+      "private_mib": {
+        "samples": 60,
+        "mean": 89.681,
+        "min": 89.379,
+        "p95": 92.219,
+        "max": 92.277,
+        "start": 92.277,
+        "end": 89.379,
+        "delta": -2.898
+      },
+      "working_set_mib": {
+        "samples": 60,
+        "mean": 129.296,
+        "min": 128.656,
+        "p95": 131.445,
+        "max": 131.445,
+        "start": 131.445,
+        "end": 129.133,
+        "delta": -2.312
+      },
+      "handles": {
+        "samples": 60,
+        "mean": 612.683,
+        "min": 605.0,
+        "p95": 615.0,
+        "max": 615.0,
+        "start": 605.0,
+        "end": 608.0,
+        "delta": 3.0
+      },
+      "threads": {
+        "samples": 60,
+        "mean": 39.567,
+        "min": 36.0,
+        "p95": 40.0,
+        "max": 40.0,
+        "start": 39.0,
+        "end": 36.0,
+        "delta": -3.0
+      },
+      "disk_write_bytes": {
+        "samples": 8,
+        "mean": 760.0,
+        "min": 760.0,
+        "p95": 760.0,
+        "max": 760.0,
+        "start": 760.0,
+        "end": 760.0,
+        "delta": 0.0
+      },
+      "gpu_util_pct": {
+        "samples": 6,
+        "mean": 9.667,
+        "min": 3.0,
+        "p95": 33.0,
+        "max": 33.0,
+        "start": 3.0,
+        "end": 9.0,
+        "delta": 6.0
+      },
+      "gpu_mem_used_mb": {
+        "samples": 6,
+        "mean": 468.833,
+        "min": 458.0,
+        "p95": 472.0,
+        "max": 472.0,
+        "start": 458.0,
+        "end": 472.0,
+        "delta": 14.0
+      }
+    },
+    "tray_only": {
+      "mode": "tray_only",
+      "status": "ok",
+      "duration_s_actual": 60.03,
+      "cpu_seconds_delta": 0.5,
+      "cpu_pct_single_core_avg": 0.833,
+      "cpu_pct_total_avg": 0.052,
+      "cpu_pct_total": {
+        "samples": 60,
+        "mean": 0.053,
+        "min": 0.0,
+        "p95": 0.195,
+        "max": 0.338,
+        "start": 0.192,
+        "end": 0.0,
+        "delta": -0.192
+      },
+      "cpu_pct_single_core": {
+        "samples": 60,
+        "mean": 0.849,
+        "min": 0.0,
+        "p95": 3.127,
+        "max": 5.412,
+        "start": 3.075,
+        "end": 0.0,
+        "delta": -3.075
+      },
+      "private_mib": {
+        "samples": 60,
+        "mean": 80.858,
+        "min": 80.715,
+        "p95": 80.855,
+        "max": 81.465,
+        "start": 81.465,
+        "end": 80.715,
+        "delta": -0.75
+      },
+      "working_set_mib": {
+        "samples": 60,
+        "mean": 111.444,
+        "min": 110.961,
+        "p95": 111.477,
+        "max": 111.648,
+        "start": 111.648,
+        "end": 111.438,
+        "delta": -0.21
+      },
+      "handles": {
+        "samples": 60,
+        "mean": 547.783,
+        "min": 540.0,
+        "p95": 550.0,
+        "max": 550.0,
+        "start": 540.0,
+        "end": 543.0,
+        "delta": 3.0
+      },
+      "threads": {
+        "samples": 60,
+        "mean": 39.567,
+        "min": 36.0,
+        "p95": 40.0,
+        "max": 40.0,
+        "start": 39.0,
+        "end": 36.0,
+        "delta": -3.0
+      },
+      "disk_write_bytes": {
+        "samples": 8,
+        "mean": 481.0,
+        "min": 481.0,
+        "p95": 481.0,
+        "max": 481.0,
+        "start": 481.0,
+        "end": 481.0,
+        "delta": 0.0
+      },
+      "gpu_util_pct": {
+        "samples": 6,
+        "mean": 10.833,
+        "min": 7.0,
+        "p95": 19.0,
+        "max": 19.0,
+        "start": 19.0,
+        "end": 8.0,
+        "delta": -11.0
+      },
+      "gpu_mem_used_mb": {
+        "samples": 6,
+        "mean": 475.0,
+        "min": 472.0,
+        "p95": 490.0,
+        "max": 490.0,
+        "start": 472.0,
+        "end": 490.0,
+        "delta": 18.0
+      },
+      "launch_mode": "flag:--tray-only"
+    }
+  },
+  "cli_bench": {
+    "format": "json",
+    "exit_code": 0,
+    "data": {
+      "fixtures_dir": "D:\\AGAM-redesign\\tests\\fixtures",
+      "fixtures": [
+        {
+          "fixture": "silence_1s",
+          "engine": "vad-energy-zcr",
+          "duration_ms": 1000,
+          "latency_ms": 0,
+          "rtf": 0.0,
+          "wer": null,
+          "speech_frames": 0,
+          "vad_match": true,
+          "status": "ok",
+          "preview": null
+        },
+        {
+          "fixture": "silence_1s",
+          "engine": "whisper-base",
+          "duration_ms": 1000,
+          "latency_ms": 0,
+          "rtf": 0.0,
+          "wer": null,
+          "speech_frames": null,
+          "vad_match": null,
+          "vad_short_circuited": false,
+          "warm_latencies_ms": [
+            0.083
+          ],
+          "p50_ms": 0.083,
+          "p95_ms": 0.083,
+          "min_ms": 0.083,
+          "max_ms": 0.083,
+          "status": "ok",
+          "preview": ""
+        },
+        {
+          "fixture": "silence_1s",
+          "engine": "whisper-base-en",
+          "duration_ms": 1000,
+          "latency_ms": null,
+          "rtf": null,
+          "wer": null,
+          "speech_frames": null,
+          "vad_match": null,
+          "status": "unavailable",
+          "preview": null
+        },
+        {
+          "fixture": "silence_1s",
+          "engine": "whisper-small",
+          "duration_ms": 1000,
+          "latency_ms": null,
+          "rtf": null,
+          "wer": null,
+          "speech_frames": null,
+          "vad_match": null,
+          "status": "unavailable",
+          "preview": null
+        },
+        {
+          "fixture": "silence_1s",
+          "engine": "whisper-tiny",
+          "duration_ms": 1000,
+          "latency_ms": null,
+          "rtf": null,
+          "wer": null,
+          "speech_frames": null,
+          "vad_match": null,
+          "status": "unavailable",
+          "preview": null
+        },
+        {
+          "fixture": "silence_1s",
+          "engine": "whisper-tiny-en",
+          "duration_ms": 1000,
+          "latency_ms": null,
+          "rtf": null,
+          "wer": null,
+          "speech_frames": null,
+          "vad_match": null,
+          "status": "unavailable",
+          "preview": null
+        },
+        {
+          "fixture": "silence_1s",
+          "engine": "whisper-turbo",
+          "duration_ms": 1000,
+          "latency_ms": null,
+          "rtf": null,
+          "wer": null,
+          "speech_frames": null,
+          "vad_match": null,
+          "status": "unavailable",
+          "preview": null
+        },
+        {
+          "fixture": "tone_440hz_1s",
+          "engine": "vad-energy-zcr",
+          "duration_ms": 1000,
+          "latency_ms": 0,
+          "rtf": 0.0,
+          "wer": null,
+          "speech_frames": 50,
+          "vad_match": true,
+          "status": "ok",
+          "preview": null
+        },
+        {
+          "fixture": "tone_440hz_1s",
+          "engine": "whisper-base",
+          "duration_ms": 1000,
+          "latency_ms": 4384,
+          "rtf": 4.384,
+          "wer": null,
+          "speech_frames": null,
+          "vad_match": null,
+          "vad_short_circuited": false,
+          "warm_latencies_ms": [
+            4383.7714
+          ],
+          "p50_ms": 4383.771,
+          "p95_ms": 4383.771,
+          "min_ms": 4383.771,
+          "max_ms": 4383.771,
+          "status": "ok",
+          "preview": ""
+        },
+        {
+          "fixture": "tone_440hz_1s",
+          "engine": "whisper-base-en",
+          "duration_ms": 1000,
+          "latency_ms": null,
+          "rtf": null,
+          "wer": null,
+          "speech_frames": null,
+          "vad_match": null,
+          "status": "unavailable",
+          "preview": null
+        },
+        {
+          "fixture": "tone_440hz_1s",
+          "engine": "whisper-small",
+          "duration_ms": 1000,
+          "latency_ms": null,
+          "rtf": null,
+          "wer": null,
+          "speech_frames": null,
+          "vad_match": null,
+          "status": "unavailable",
+          "preview": null
+        },
+        {
+          "fixture": "tone_440hz_1s",
+          "engine": "whisper-tiny",
+          "duration_ms": 1000,
+          "latency_ms": null,
+          "rtf": null,
+          "wer": null,
+          "speech_frames": null,
+          "vad_match": null,
+          "status": "unavailable",
+          "preview": null
+        },
+        {
+          "fixture": "tone_440hz_1s",
+          "engine": "whisper-tiny-en",
+          "duration_ms": 1000,
+          "latency_ms": null,
+          "rtf": null,
+          "wer": null,
+          "speech_frames": null,
+          "vad_match": null,
+          "status": "unavailable",
+          "preview": null
+        },
+        {
+          "fixture": "tone_440hz_1s",
+          "engine": "whisper-turbo",
+          "duration_ms": 1000,
+          "latency_ms": null,
+          "rtf": null,
+          "wer": null,
+          "speech_frames": null,
+          "vad_match": null,
+          "status": "unavailable",
+          "preview": null
+        },
+        {
+          "fixture": "speech_envelope_2s",
+          "engine": "vad-energy-zcr",
+          "duration_ms": 2000,
+          "latency_ms": 0,
+          "rtf": 0.0,
+          "wer": null,
+          "speech_frames": 57,
+          "vad_match": true,
+          "status": "ok",
+          "preview": null
+        },
+        {
+          "fixture": "speech_envelope_2s",
+          "engine": "whisper-base",
+          "duration_ms": 2000,
+          "latency_ms": 1623,
+          "rtf": 0.812,
+          "wer": null,
+          "speech_frames": null,
+          "vad_match": null,
+          "vad_short_circuited": false,
+          "warm_latencies_ms": [
+            1623.1455
+          ],
+          "p50_ms": 1623.146,
+          "p95_ms": 1623.146,
+          "min_ms": 1623.146,
+          "max_ms": 1623.146,
+          "status": "ok",
+          "preview": "Bye."
+        },
+        {
+          "fixture": "speech_envelope_2s",
+          "engine": "whisper-base-en",
+          "duration_ms": 2000,
+          "latency_ms": null,
+          "rtf": null,
+          "wer": null,
+          "speech_frames": null,
+          "vad_match": null,
+          "status": "unavailable",
+          "preview": null
+        },
+        {
+          "fixture": "speech_envelope_2s",
+          "engine": "whisper-small",
+          "duration_ms": 2000,
+          "latency_ms": null,
+          "rtf": null,
+          "wer": null,
+          "speech_frames": null,
+          "vad_match": null,
+          "status": "unavailable",
+          "preview": null
+        },
+        {
+          "fixture": "speech_envelope_2s",
+          "engine": "whisper-tiny",
+          "duration_ms": 2000,
+          "latency_ms": null,
+          "rtf": null,
+          "wer": null,
+          "speech_frames": null,
+          "vad_match": null,
+          "status": "unavailable",
+          "preview": null
+        },
+        {
+          "fixture": "speech_envelope_2s",
+          "engine": "whisper-tiny-en",
+          "duration_ms": 2000,
+          "latency_ms": null,
+          "rtf": null,
+          "wer": null,
+          "speech_frames": null,
+          "vad_match": null,
+          "status": "unavailable",
+          "preview": null
+        },
+        {
+          "fixture": "speech_envelope_2s",
+          "engine": "whisper-turbo",
+          "duration_ms": 2000,
+          "latency_ms": null,
+          "rtf": null,
+          "wer": null,
+          "speech_frames": null,
+          "vad_match": null,
+          "status": "unavailable",
+          "preview": null
+        },
+        {
+          "fixture": "short_command",
+          "engine": "vad-energy-zcr",
+          "duration_ms": 2776,
+          "latency_ms": 0,
+          "rtf": 0.0,
+          "wer": null,
+          "speech_frames": 128,
+          "vad_match": true,
+          "status": "ok",
+          "preview": null
+        },
+        {
+          "fixture": "short_command",
+          "engine": "whisper-base",
+          "duration_ms": 2776,
+          "latency_ms": 2712,
+          "rtf": 0.977,
+          "wer": 0.429,
+          "speech_frames": null,
+          "vad_match": null,
+          "vad_short_circuited": false,
+          "warm_latencies_ms": [
+            2712.1241
+          ],
+          "p50_ms": 2712.124,
+          "p95_ms": 2712.124,
+          "min_ms": 2712.124,
+          "max_ms": 2712.124,
+          "status": "ok",
+          "preview": "ship the single-writer SQLite patch period."
+        },
+        {
+          "fixture": "short_command",
+          "engine": "whisper-base-en",
+          "duration_ms": 2776,
+          "latency_ms": null,
+          "rtf": null,
+          "wer": null,
+          "speech_frames": null,
+          "vad_match": null,
+          "status": "unavailable",
+          "preview": null
+        },
+        {
+          "fixture": "short_command",
+          "engine": "whisper-small",
+          "duration_ms": 2776,
+          "latency_ms": null,
+          "rtf": null,
+          "wer": null,
+          "speech_frames": null,
+          "vad_match": null,
+          "status": "unavailable",
+          "preview": null
+        },
+        {
+          "fixture": "short_command",
+          "engine": "whisper-tiny",
+          "duration_ms": 2776,
+          "latency_ms": null,
+          "rtf": null,
+          "wer": null,
+          "speech_frames": null,
+          "vad_match": null,
+          "status": "unavailable",
+          "preview": null
+        },
+        {
+          "fixture": "short_command",
+          "engine": "whisper-tiny-en",
+          "duration_ms": 2776,
+          "latency_ms": null,
+          "rtf": null,
+          "wer": null,
+          "speech_frames": null,
+          "vad_match": null,
+          "status": "unavailable",
+          "preview": null
+        },
+        {
+          "fixture": "short_command",
+          "engine": "whisper-turbo",
+          "duration_ms": 2776,
+          "latency_ms": null,
+          "rtf": null,
+          "wer": null,
+          "speech_frames": null,
+          "vad_match": null,
+          "status": "unavailable",
+          "preview": null
+        },
+        {
+          "fixture": "note_30s",
+          "engine": "vad-energy-zcr",
+          "duration_ms": 38977,
+          "latency_ms": 10,
+          "rtf": 0.0002565615619467891,
+          "wer": null,
+          "speech_frames": 1578,
+          "vad_match": true,
+          "status": "ok",
+          "preview": null
+        },
+        {
+          "fixture": "note_30s",
+          "engine": "whisper-base",
+          "duration_ms": 38977,
+          "latency_ms": 8706,
+          "rtf": 0.223,
+          "wer": 0.092,
+          "speech_frames": null,
+          "vad_match": null,
+          "vad_short_circuited": false,
+          "warm_latencies_ms": [
+            8706.1478
+          ],
+          "p50_ms": 8706.148,
+          "p95_ms": 8706.148,
+          "min_ms": 8706.148,
+          "max_ms": 8706.148,
+          "status": "ok",
+          "preview": "Weekly Engineering Sync Notes First, we confirmed that local"
+        },
+        {
+          "fixture": "note_30s",
+          "engine": "whisper-base-en",
+          "duration_ms": 38977,
+          "latency_ms": null,
+          "rtf": null,
+          "wer": null,
+          "speech_frames": null,
+          "vad_match": null,
+          "status": "unavailable",
+          "preview": null
+        },
+        {
+          "fixture": "note_30s",
+          "engine": "whisper-small",
+          "duration_ms": 38977,
+          "latency_ms": null,
+          "rtf": null,
+          "wer": null,
+          "speech_frames": null,
+          "vad_match": null,
+          "status": "unavailable",
+          "preview": null
+        },
+        {
+          "fixture": "note_30s",
+          "engine": "whisper-tiny",
+          "duration_ms": 38977,
+          "latency_ms": null,
+          "rtf": null,
+          "wer": null,
+          "speech_frames": null,
+          "vad_match": null,
+          "status": "unavailable",
+          "preview": null
+        },
+        {
+          "fixture": "note_30s",
+          "engine": "whisper-tiny-en",
+          "duration_ms": 38977,
+          "latency_ms": null,
+          "rtf": null,
+          "wer": null,
+          "speech_frames": null,
+          "vad_match": null,
+          "status": "unavailable",
+          "preview": null
+        },
+        {
+          "fixture": "note_30s",
+          "engine": "whisper-turbo",
+          "duration_ms": 38977,
+          "latency_ms": null,
+          "rtf": null,
+          "wer": null,
+          "speech_frames": null,
+          "vad_match": null,
+          "status": "unavailable",
+          "preview": null
+        },
+        {
+          "fixture": "passage_5m",
+          "engine": "vad-energy-zcr",
+          "duration_ms": 299947,
+          "latency_ms": 5,
+          "rtf": 1.6669611631388212E-05,
+          "wer": null,
+          "speech_frames": 12841,
+          "vad_match": true,
+          "status": "ok",
+          "preview": null
+        },
+        {
+          "fixture": "passage_5m",
+          "engine": "whisper-base",
+          "duration_ms": 299947,
+          "latency_ms": 20107,
+          "rtf": 0.067,
+          "wer": 0.048,
+          "speech_frames": null,
+          "vad_match": null,
+          "vad_short_circuited": false,
+          "warm_latencies_ms": [
+            20107.4546
+          ],
+          "p50_ms": 20107.455,
+          "p95_ms": 20107.455,
+          "min_ms": 20107.455,
+          "max_ms": 20107.455,
+          "status": "ok",
+          "preview": "Modern desktop voice tools depend on predictable latency, lo"
+        },
+        {
+          "fixture": "passage_5m",
+          "engine": "whisper-base-en",
+          "duration_ms": 299947,
+          "latency_ms": null,
+          "rtf": null,
+          "wer": null,
+          "speech_frames": null,
+          "vad_match": null,
+          "status": "unavailable",
+          "preview": null
+        },
+        {
+          "fixture": "passage_5m",
+          "engine": "whisper-small",
+          "duration_ms": 299947,
+          "latency_ms": null,
+          "rtf": null,
+          "wer": null,
+          "speech_frames": null,
+          "vad_match": null,
+          "status": "unavailable",
+          "preview": null
+        },
+        {
+          "fixture": "passage_5m",
+          "engine": "whisper-tiny",
+          "duration_ms": 299947,
+          "latency_ms": null,
+          "rtf": null,
+          "wer": null,
+          "speech_frames": null,
+          "vad_match": null,
+          "status": "unavailable",
+          "preview": null
+        },
+        {
+          "fixture": "passage_5m",
+          "engine": "whisper-tiny-en",
+          "duration_ms": 299947,
+          "latency_ms": null,
+          "rtf": null,
+          "wer": null,
+          "speech_frames": null,
+          "vad_match": null,
+          "status": "unavailable",
+          "preview": null
+        },
+        {
+          "fixture": "passage_5m",
+          "engine": "whisper-turbo",
+          "duration_ms": 299947,
+          "latency_ms": null,
+          "rtf": null,
+          "wer": null,
+          "speech_frames": null,
+          "vad_match": null,
+          "status": "unavailable",
+          "preview": null
+        },
+        {
+          "fixture": "silence_2s",
+          "engine": "vad-energy-zcr",
+          "duration_ms": 2000,
+          "latency_ms": 0,
+          "rtf": 0.0,
+          "wer": null,
+          "speech_frames": 0,
+          "vad_match": true,
+          "status": "ok",
+          "preview": null
+        },
+        {
+          "fixture": "silence_2s",
+          "engine": "whisper-base",
+          "duration_ms": 2000,
+          "latency_ms": 0,
+          "rtf": 0.0,
+          "wer": null,
+          "speech_frames": null,
+          "vad_match": null,
+          "vad_short_circuited": false,
+          "warm_latencies_ms": [
+            0.0251
+          ],
+          "p50_ms": 0.025,
+          "p95_ms": 0.025,
+          "min_ms": 0.025,
+          "max_ms": 0.025,
+          "status": "ok",
+          "preview": ""
+        },
+        {
+          "fixture": "silence_2s",
+          "engine": "whisper-base-en",
+          "duration_ms": 2000,
+          "latency_ms": null,
+          "rtf": null,
+          "wer": null,
+          "speech_frames": null,
+          "vad_match": null,
+          "status": "unavailable",
+          "preview": null
+        },
+        {
+          "fixture": "silence_2s",
+          "engine": "whisper-small",
+          "duration_ms": 2000,
+          "latency_ms": null,
+          "rtf": null,
+          "wer": null,
+          "speech_frames": null,
+          "vad_match": null,
+          "status": "unavailable",
+          "preview": null
+        },
+        {
+          "fixture": "silence_2s",
+          "engine": "whisper-tiny",
+          "duration_ms": 2000,
+          "latency_ms": null,
+          "rtf": null,
+          "wer": null,
+          "speech_frames": null,
+          "vad_match": null,
+          "status": "unavailable",
+          "preview": null
+        },
+        {
+          "fixture": "silence_2s",
+          "engine": "whisper-tiny-en",
+          "duration_ms": 2000,
+          "latency_ms": null,
+          "rtf": null,
+          "wer": null,
+          "speech_frames": null,
+          "vad_match": null,
+          "status": "unavailable",
+          "preview": null
+        },
+        {
+          "fixture": "silence_2s",
+          "engine": "whisper-turbo",
+          "duration_ms": 2000,
+          "latency_ms": null,
+          "rtf": null,
+          "wer": null,
+          "speech_frames": null,
+          "vad_match": null,
+          "status": "unavailable",
+          "preview": null
+        },
+        {
+          "fixture": "immediate_speech",
+          "engine": "vad-energy-zcr",
+          "duration_ms": 2505,
+          "latency_ms": 0,
+          "rtf": 0.0,
+          "wer": null,
+          "speech_frames": 110,
+          "vad_match": true,
+          "status": "ok",
+          "preview": null
+        },
+        {
+          "fixture": "immediate_speech",
+          "engine": "whisper-base",
+          "duration_ms": 2505,
+          "latency_ms": 2097,
+          "rtf": 0.837,
+          "wer": 0.143,
+          "speech_frames": null,
+          "vad_match": null,
+          "vad_short_circuited": false,
+          "warm_latencies_ms": [
+            2096.6423999999997
+          ],
+          "p50_ms": 2096.642,
+          "p95_ms": 2096.642,
+          "min_ms": 2096.642,
+          "max_ms": 2096.642,
+          "status": "ok",
+          "preview": "Start capturing from the very first syllable."
+        },
+        {
+          "fixture": "immediate_speech",
+          "engine": "whisper-base-en",
+          "duration_ms": 2505,
+          "latency_ms": null,
+          "rtf": null,
+          "wer": null,
+          "speech_frames": null,
+          "vad_match": null,
+          "status": "unavailable",
+          "preview": null
+        },
+        {
+          "fixture": "immediate_speech",
+          "engine": "whisper-small",
+          "duration_ms": 2505,
+          "latency_ms": null,
+          "rtf": null,
+          "wer": null,
+          "speech_frames": null,
+          "vad_match": null,
+          "status": "unavailable",
+          "preview": null
+        },
+        {
+          "fixture": "immediate_speech",
+          "engine": "whisper-tiny",
+          "duration_ms": 2505,
+          "latency_ms": null,
+          "rtf": null,
+          "wer": null,
+          "speech_frames": null,
+          "vad_match": null,
+          "status": "unavailable",
+          "preview": null
+        },
+        {
+          "fixture": "immediate_speech",
+          "engine": "whisper-tiny-en",
+          "duration_ms": 2505,
+          "latency_ms": null,
+          "rtf": null,
+          "wer": null,
+          "speech_frames": null,
+          "vad_match": null,
+          "status": "unavailable",
+          "preview": null
+        },
+        {
+          "fixture": "immediate_speech",
+          "engine": "whisper-turbo",
+          "duration_ms": 2505,
+          "latency_ms": null,
+          "rtf": null,
+          "wer": null,
+          "speech_frames": null,
+          "vad_match": null,
+          "status": "unavailable",
+          "preview": null
+        },
+        {
+          "fixture": "rapid_release",
+          "engine": "vad-energy-zcr",
+          "duration_ms": 100,
+          "latency_ms": 0,
+          "rtf": 0.0,
+          "wer": null,
+          "speech_frames": 5,
+          "vad_match": true,
+          "status": "ok",
+          "preview": null
+        },
+        {
+          "fixture": "rapid_release",
+          "engine": "whisper-base",
+          "duration_ms": 100,
+          "latency_ms": 888,
+          "rtf": 8.88,
+          "wer": 1.0,
+          "speech_frames": null,
+          "vad_match": null,
+          "vad_short_circuited": false,
+          "warm_latencies_ms": [
+            887.5055
+          ],
+          "p50_ms": 887.506,
+          "p95_ms": 887.506,
+          "min_ms": 887.506,
+          "max_ms": 887.506,
+          "status": "ok",
+          "preview": ""
+        },
+        {
+          "fixture": "rapid_release",
+          "engine": "whisper-base-en",
+          "duration_ms": 100,
+          "latency_ms": null,
+          "rtf": null,
+          "wer": null,
+          "speech_frames": null,
+          "vad_match": null,
+          "status": "unavailable",
+          "preview": null
+        },
+        {
+          "fixture": "rapid_release",
+          "engine": "whisper-small",
+          "duration_ms": 100,
+          "latency_ms": null,
+          "rtf": null,
+          "wer": null,
+          "speech_frames": null,
+          "vad_match": null,
+          "status": "unavailable",
+          "preview": null
+        },
+        {
+          "fixture": "rapid_release",
+          "engine": "whisper-tiny",
+          "duration_ms": 100,
+          "latency_ms": null,
+          "rtf": null,
+          "wer": null,
+          "speech_frames": null,
+          "vad_match": null,
+          "status": "unavailable",
+          "preview": null
+        },
+        {
+          "fixture": "rapid_release",
+          "engine": "whisper-tiny-en",
+          "duration_ms": 100,
+          "latency_ms": null,
+          "rtf": null,
+          "wer": null,
+          "speech_frames": null,
+          "vad_match": null,
+          "status": "unavailable",
+          "preview": null
+        },
+        {
+          "fixture": "rapid_release",
+          "engine": "whisper-turbo",
+          "duration_ms": 100,
+          "latency_ms": null,
+          "rtf": null,
+          "wer": null,
+          "speech_frames": null,
+          "vad_match": null,
+          "status": "unavailable",
+          "preview": null
+        },
+        {
+          "fixture": "final_syllable",
+          "engine": "vad-energy-zcr",
+          "duration_ms": 2402,
+          "latency_ms": 0,
+          "rtf": 0.0,
+          "wer": null,
+          "speech_frames": 115,
+          "vad_match": true,
+          "status": "ok",
+          "preview": null
+        },
+        {
+          "fixture": "final_syllable",
+          "engine": "whisper-base",
+          "duration_ms": 2402,
+          "latency_ms": 1874,
+          "rtf": 0.78,
+          "wer": 0.167,
+          "speech_frames": null,
+          "vad_match": null,
+          "vad_short_circuited": false,
+          "warm_latencies_ms": [
+            1874.437
+          ],
+          "p50_ms": 1874.437,
+          "p95_ms": 1874.437,
+          "min_ms": 1874.437,
+          "max_ms": 1874.437,
+          "status": "ok",
+          "preview": "Keep every single final syllable intact."
+        },
+        {
+          "fixture": "final_syllable",
+          "engine": "whisper-base-en",
+          "duration_ms": 2402,
+          "latency_ms": null,
+          "rtf": null,
+          "wer": null,
+          "speech_frames": null,
+          "vad_match": null,
+          "status": "unavailable",
+          "preview": null
+        },
+        {
+          "fixture": "final_syllable",
+          "engine": "whisper-small",
+          "duration_ms": 2402,
+          "latency_ms": null,
+          "rtf": null,
+          "wer": null,
+          "speech_frames": null,
+          "vad_match": null,
+          "status": "unavailable",
+          "preview": null
+        },
+        {
+          "fixture": "final_syllable",
+          "engine": "whisper-tiny",
+          "duration_ms": 2402,
+          "latency_ms": null,
+          "rtf": null,
+          "wer": null,
+          "speech_frames": null,
+          "vad_match": null,
+          "status": "unavailable",
+          "preview": null
+        },
+        {
+          "fixture": "final_syllable",
+          "engine": "whisper-tiny-en",
+          "duration_ms": 2402,
+          "latency_ms": null,
+          "rtf": null,
+          "wer": null,
+          "speech_frames": null,
+          "vad_match": null,
+          "status": "unavailable",
+          "preview": null
+        },
+        {
+          "fixture": "final_syllable",
+          "engine": "whisper-turbo",
+          "duration_ms": 2402,
+          "latency_ms": null,
+          "rtf": null,
+          "wer": null,
+          "speech_frames": null,
+          "vad_match": null,
+          "status": "unavailable",
+          "preview": null
+        }
+      ],
+      "cycle_bench": {
+        "cycles": 100,
+        "inserts": 50,
+        "cancels": 50,
+        "elapsed_ms": 47.256,
+        "cycle_latency": {
+          "samples": 100,
+          "median_ms": 0.215,
+          "p95_ms": 0.425,
+          "max_ms": 30.61,
+          "total_ms": 47.248
+        }
+      },
+      "history_bench": {
+        "rows": 10000,
+        "db_bytes": 6119424,
+        "insert_batch_ms": 605.094,
+        "fts_search_20x": {
+          "samples": 20,
+          "median_ms": 0.243,
+          "p95_ms": 0.447,
+          "max_ms": 1.154,
+          "total_ms": 6.182
+        },
+        "fts_matches": 40,
+        "list_home_20x": {
+          "samples": 20,
+          "median_ms": 0.439,
+          "p95_ms": 0.504,
+          "max_ms": 0.583,
+          "total_ms": 8.837
+        },
+        "stats_totals_20x": {
+          "samples": 20,
+          "median_ms": 4.963,
+          "p95_ms": 5.754,
+          "max_ms": 5.807,
+          "total_ms": 98.425
+        },
+        "prune_audio_ms": 30.492,
+        "query_plans": [
+          [
+            "list_history_home",
+            "SEARCH history USING INDEX idx_history_archived_created (archived=?)"
+          ],
+          [
+            "stats_totals_range",
+            "SEARCH history USING INDEX idx_history_created_at (created_at>? AND created_at<?)"
+          ],
+          [
+            "prune_audio_blobs",
+            "SEARCH history USING INDEX idx_history_audio_created (created_at<?)"
+          ],
+          [
+            "list_history_fts",
+            "SCAN history_fts VIRTUAL TABLE INDEX 0:M2 | SEARCH h USING INTEGER PRIMARY KEY (rowid=?) | USE TEMP B-TREE FOR ORDER BY"
+          ]
+        ]
+      }
+    }
+  }
+}
