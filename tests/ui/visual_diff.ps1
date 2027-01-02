@@ -24,7 +24,21 @@ $ErrorActionPreference = "Stop"
 Add-Type -AssemblyName System.Drawing
 
 if (-not ("AgamVisualDiff" -as [type])) {
-    Add-Type -ReferencedAssemblies "System.Drawing" -TypeDefinition @"
+    $drawRefs = @("System.Drawing")
+    if ($PSVersionTable.PSVersion.Major -ge 6) {
+        $drawRefs = @("System.Drawing.Common", "System.Drawing.Primitives", "System.Runtime.InteropServices")
+        if ([AppDomain]::CurrentDomain.GetAssemblies() | Where-Object { $_.GetName().Name -eq "System.Private.Windows.GdiPlus" }) {
+            $drawRefs += "System.Private.Windows.GdiPlus"
+        }
+        try {
+            Add-Type -AssemblyName System.Private.Windows.Core -ErrorAction SilentlyContinue
+            $core = [AppDomain]::CurrentDomain.GetAssemblies() | Where-Object { $_.GetName().Name -eq "System.Private.Windows.Core" }
+            if ($core) { $drawRefs += "System.Private.Windows.Core" }
+            $gdi = [AppDomain]::CurrentDomain.GetAssemblies() | Where-Object { $_.GetName().Name -eq "System.Private.Windows.GdiPlus" }
+            if ($gdi -and ($drawRefs -notcontains "System.Private.Windows.GdiPlus")) { $drawRefs += "System.Private.Windows.GdiPlus" }
+        } catch {}
+    }
+    Add-Type -ReferencedAssemblies $drawRefs -TypeDefinition @"
 using System;
 using System.Drawing;
 using System.Drawing.Imaging;
@@ -52,6 +66,9 @@ public static class AgamVisualDiff {
             int ch = Math.Max(bmpA.Height, bmpB.Height);
             int mw = Math.Min(bmpA.Width, bmpB.Width);
             int mh = Math.Min(bmpA.Height, bmpB.Height);
+            long changed = 0;
+            double sumDelta = 0.0;
+            long total = (long)cw * (long)ch;
 
             using (var normA = new Bitmap(cw, ch, PixelFormat.Format32bppArgb))
             using (var normB = new Bitmap(cw, ch, PixelFormat.Format32bppArgb))
@@ -63,10 +80,6 @@ public static class AgamVisualDiff {
                 var dataA = normA.LockBits(rect, ImageLockMode.ReadOnly, PixelFormat.Format32bppArgb);
                 var dataB = normB.LockBits(rect, ImageLockMode.ReadOnly, PixelFormat.Format32bppArgb);
                 var dataD = diffBmp.LockBits(rect, ImageLockMode.WriteOnly, PixelFormat.Format32bppArgb);
-
-                long changed = 0;
-                double sumDelta = 0.0;
-                long total = (long)cw * (long)ch;
 
                 try {
                     int bytes = Math.Abs(dataA.Stride) * ch;

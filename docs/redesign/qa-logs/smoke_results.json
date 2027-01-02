@@ -1,0 +1,128 @@
+{
+  "GeneratedAt": "2027-01-02T14:38:32.1105731+05:30",
+  "AgamExe": "D:\\agam-target\\release\\agam.exe",
+  "ScaleFactor": 0.0,
+  "Summary": {
+    "Pass": 20,
+    "Fail": 0,
+    "Warn": 2,
+    "Skip": 1
+  },
+  "Results": [
+    {
+      "Test": "headless-smoke",
+      "Status": "PASS",
+      "Details": "exit=0 len=556"
+    },
+    {
+      "Test": "launch-hub",
+      "Status": "PASS",
+      "Details": "hwnd=274408 size=1056x719"
+    },
+    {
+      "Test": "uia-interactive-roles",
+      "Status": "PASS",
+      "Details": "Found 12 interactive UIA nodes on Home"
+    },
+    {
+      "Test": "fn005-ctrl2-immediate",
+      "Status": "PASS",
+      "Details": "Ctrl+2 navigated to Dictionary immediately after launch"
+    },
+    {
+      "Test": "nav-dictionary",
+      "Status": "PASS",
+      "Details": "Dictionary (clicked@272,346)"
+    },
+    {
+      "Test": "nav-snippets",
+      "Status": "PASS",
+      "Details": "Snippets (clicked@272,382)"
+    },
+    {
+      "Test": "nav-notes",
+      "Status": "PASS",
+      "Details": "Notes (clicked@272,418)"
+    },
+    {
+      "Test": "nav-meetings",
+      "Status": "PASS",
+      "Details": "Meetings (clicked@272,454)"
+    },
+    {
+      "Test": "nav-settings",
+      "Status": "PASS",
+      "Details": "Settings (clicked@272,854)"
+    },
+    {
+      "Test": "nav-home",
+      "Status": "PASS",
+      "Details": "Home (clicked@272,310)"
+    },
+    {
+      "Test": "settings-sub-general",
+      "Status": "PASS",
+      "Details": "General (clicked@495,334)"
+    },
+    {
+      "Test": "settings-sub-dictation-shortcut",
+      "Status": "PASS",
+      "Details": "Dictation & Shortcut (clicked@495,368)"
+    },
+    {
+      "Test": "settings-sub-microphone",
+      "Status": "PASS",
+      "Details": "Microphone (clicked@495,402)"
+    },
+    {
+      "Test": "settings-sub-models",
+      "Status": "PASS",
+      "Details": "Models (clicked@495,436)"
+    },
+    {
+      "Test": "settings-sub-appearance",
+      "Status": "PASS",
+      "Details": "Appearance (clicked@495,470)"
+    },
+    {
+      "Test": "settings-sub-privacy",
+      "Status": "PASS",
+      "Details": "Privacy (clicked@495,504)"
+    },
+    {
+      "Test": "settings-sub-about",
+      "Status": "PASS",
+      "Details": "About (clicked@495,538)"
+    },
+    {
+      "Test": "settings-persistence",
+      "Status": "WARN",
+      "Details": "UIA click(settings=True, appearance=True, dark=True), darkInConfig=False"
+    },
+    {
+      "Test": "onboarding-visible",
+      "Status": "PASS",
+      "Details": "Onboarding screen detected on fresh config"
+    },
+    {
+      "Test": "onboarding-step1-continue",
+      "Status": "PASS",
+      "Details": "Button='Continue' Enabled=True"
+    },
+    {
+      "Test": "onboarding-step2-gating",
+      "Status": "PASS",
+      "Details": "Step 2 Continue Enabled=False (expected False before download started)"
+    },
+    {
+      "Test": "onboarding-step6-copy-present",
+      "Status": "SKIP",
+      "Details": "Step 6 not reached in automated click-through (verified by unit tests in onboarding_vm.rs)"
+    },
+    {
+      "Test": "overlay-idle-hidden",
+      "Status": "WARN",
+      "Details": "Extra visible window(s) while idle: '' class='Winit Thread Event Target' 16x16"
+    }
+  ]
+}

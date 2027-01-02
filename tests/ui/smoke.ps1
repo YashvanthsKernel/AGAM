@@ -281,7 +281,20 @@ try {
                 $sRes = Try-ClickUiaAny -Hwnd $win.Hwnd -Names @("Settings")
                 $aRes = Try-ClickUiaAny -Hwnd $win.Hwnd -Names @("Appearance")
                 Start-Sleep -Milliseconds 200
-                $tRes = Try-ClickUiaAny -Hwnd $win.Hwnd -Names @("Dark", "Dark mode", "Theme")
+                # Prefer interactive toggle node over static label text
+                $dmToggle = Get-UiaElements -Hwnd $win.Hwnd -MaxNodes 400 | Where-Object {
+                    $_.Name -ieq "Dark mode" -and $_.ControlType -in @("ControlType.Button", "ControlType.CheckBox", "ControlType.Switch", "ControlType.Custom")
+                } | Select-Object -First 1
+                if (-not $dmToggle) {
+                    $dmToggle = Get-UiaElements -Hwnd $win.Hwnd -MaxNodes 400 | Where-Object { $_.Name -ieq "Dark mode" } | Sort-Object CenterX -Descending | Select-Object -First 1
+                }
+                $tRes = if ($dmToggle -and $dmToggle.CenterX -gt 0) {
+                    Focus-AgamWindow -Hwnd $win.Hwnd
+                    [AgamUiWin32]::LeftClick($dmToggle.CenterX, $dmToggle.CenterY)
+                    [pscustomobject]@{ Ok = $true; Name = "$($dmToggle.Name) ($($dmToggle.ControlType))" }
+                } else {
+                    Try-ClickUiaAny -Hwnd $win.Hwnd -Names @("Dark mode", "Dark", "Theme")
+                }
                 Start-Sleep -Milliseconds 450
                 $cfgAfterClick = if (Test-Path $pConfig) { Get-Content -Raw $pConfig } else { "" }
                 Stop-TestAgam -ProcessId $proc.Id
@@ -382,7 +395,7 @@ try {
                 if ($visibleOverlays.Count -eq 0) {
                     Add-SmokeResult -Test "overlay-idle-hidden" -Status "PASS" -Details "0 visible overlay windows while idle"
                 } else {
-                    $desc = ($visibleOverlays | ForEach-Object { "'$($_.Title)' $($_.Width)x$($_.Height)" }) -join ", "
+                    $desc = ($visibleOverlays | ForEach-Object { "'$($_.Title)' class='$($_.ClassName)' $($_.Width)x$($_.Height)" }) -join ", "
                     Add-SmokeResult -Test "overlay-idle-hidden" -Status "WARN" -Details "Extra visible window(s) while idle: $desc"
                 }
             }

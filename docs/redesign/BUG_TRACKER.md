@@ -63,3 +63,60 @@ Baseline live desktop product audit of clean `main` (`redesign/experience` @ `c4
 | UI-029 | Settings / About | P3 | Inspect Settings sub-nav tabs | `General`, `Dictation & Shortcut`, `Microphone`, `Models`, `Appearance`, `Privacy`, `About` | Only 4 segmented tabs exist (`General`, `Speech & Diagnostics`, `Audio & Hotkeys`, `Privacy & Keys`); no `About` section (version, license, logs path, links) | `screenshots/before/settings@1.0.png` | screens | open |
 | UI-030 | Notes | P3 | View Notes left sidebar list with long note title | Comfortable readable row or tooltip on truncation | `"Tamil Dictation Test Phrases"` truncates to `"Tamil Dictation Test Phra..."` with no tooltip | `screenshots/before/notes@1.0.png` | screens | open |
 | UI-031 | Shell / Branding | P3 | Compare `hub.slint` sidebar width & nav item height vs `DESIGN_DIRECTION.md` | Sidebar `216 px`, nav item height `32 px`, PageHeader `64 px` | Sidebar is `208 px`, nav item height `38 px`, PageHeader padding/heights vary slightly across views | `screenshots/before/home@1.0.png` | shell | open |
+
+## QA Pass 1 — After Redesign (`7eac742`)
+
+### Verified Closed (key P0/P1s)
+- `FN-001` (P0) — **verified fixed** for roles: Home exposes 12 interactive UIA nodes (`smoke.ps1`). Remaining `accessible-enabled` gap tracked as `FN-011`.
+- `UI-001` (P0) — **verified fixed**: Meetings transcript rows auto-size cleanly at `1000x700`, `1366x768`, and `820x560` (`meetings-detail@1.0.png`, `meetings-detail-1366x768@1.0.png`, `meetings-detail-820x560@1.0.png`).
+- `FN-005` (P1) — **verified fixed** (`Ctrl+2` navigates immediately on startup).
+- `UI-003` (P1) — **verified fixed**: Dictionary/Snippets columns align razor-sharply (`dictionary@1.0.png`, `snippets@1.0.png`).
+- `UI-006` (P1) — **verified fixed**: Sidebar collapses to 64 px icon rail at `820x560` (`home-820x560@1.0.png`).
+- `UI-017` (P2) — **verified fixed**: Meetings split view at ≥1100 px (`1366x768`), push view with Back `<1100 px` (`1000x700`, `820x560`).
+- `UI-022` (P2) — **verified fixed**: Onboarding Steps 1–7 render as full-window takeover with no sidebar, 7-segment progress bar, 520 px stage (`onboarding-step1..7@1.0.png`).
+
+### New Defects Found in QA Pass 1
+
+| ID | Screen | Severity | Repro | Expected | Actual | Screenshot | Owner | Status |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| UI-032 | Settings (all 7 sub-pages) | P0 | Open Settings (any sub-page: General, Dictation, Mic, Models, Appearance, Privacy, About) at `1000x700` | Sub-nav anchored left of the 880 px column; right settings pane fills remaining ~660 px cleanly | `settings.slint:165-172` uses `HorizontalLayout { alignment: center; VerticalLayout { horizontal-stretch: 1; max-width: Theme.content-max-width; } }` with no explicit `width`, collapsing inner container to ~290 px min width: huge left void, right pane crushed to ~40 px, all labels overlap and all toggles/controls (`Dark mode`, `CURRENT MODEL`, API keys) clip offscreen. Also breaks `smoke.ps1` `settings-persistence` | `screenshots/after/settings-general@1.0.png`, `screenshots/after/models@1.0.png`, `screenshots/after/settings-appearance@1.0.png`, `screenshots/after/settings-privacy@1.0.png` | screens | open |
+| UI-033 | Home | P1 | Hover any row in Home Recent dictations | Floating hover action bar (`Copy` / `Archive` / `Delete`) hugs top-right corner of the row without obscuring text | `home.slint:512-525` omits `width` on the floating action `Rectangle`, so Slint stretches it to `parent.width` (100% of row), covering and clipping the dictation text line underneath on hover | `screenshots/after/home@1.0.png` (repro on hover) | shell | open |
+| FN-011 | Global / Accessibility | P1 | Inspect UIA `IsEnabled` on disabled `Button` (e.g., Onboarding Step 2 `Continue` before download starts) | AccessKit/UIA exposes `IsEnabled=false` when `enabled: false` | `components.slint:105` (and `Toggle`/`Select`/`RowIconBtn`) omits `accessible-enabled: root.enabled;`, so UIA reports `Enabled=True` on visually disabled buttons (`smoke.ps1` `onboarding-step2-gating` WARN) | `screenshots/after/onboarding-step2@1.0.png` | shell | open |
+| UI-034 | Home | P1 | Maximize Hub window at `1920x1080` / `1936x1045` | Content column spans up to `880 px` centered | `home.slint:79-83` uses `alignment: center` + `max-width` without explicit `width: min(root.width - 2 * gutter, Theme.content-max-width)`, narrowing Home content column below 880 px on wide screens | `screenshots/after/home-maximized@1.0.png` | shell | open |
+| UI-035 | Snippets | P2 | Open Snippets at `1000x700` | `"Search snippets..."` placeholder fits cleanly | Placeholder truncates to `"Search snippet..."` inside narrow `SearchField` | `screenshots/after/snippets@1.0.png` | screens | open |
+| UI-036 | Meetings | P2 | Open Meetings detail push view in dark mode (`1000x700`) | Transcript text clears right ScrollView scrollbar cleanly | Faint vertical scrollbar grazes rightmost character of wrapped transcript lines (`"ellipsis"`) | `screenshots/after/meetings-detail@1.0-dark.png` | screens | open |
+| UI-037 | Onboarding (Step 7) | P2 | View Onboarding Step 7 (`Setup saved`) at `1000x700` and `820x560` | Summary card + title + subtitle fit cleanly above footer without grazing hairline | `"Skipped or pending steps can be finished anytime from Home."` sits ~2 px from footer hairline at `1000x700`, and scrolls off at `820x560`. Tighten Step 7 row padding/spacing slightly | `screenshots/after/onboarding-step7@1.0.png`, `screenshots/after/onboarding-step7-820x560@1.0.png` | onboarding | open |
+| UI-038 | Home | P2 | View Home with unfinished-setup banner visible | Single primary yellow CTA (`Dictate`) | Both `Dictate` and `Resume setup` use primary yellow fill simultaneously | (repro when `onboarding_completed=false` + history > 0) | shell | open |
+| UI-039 | Shell / Overlay | P3 | Launch Hub while idle (`smoke.ps1` `overlay-idle-hidden`) | Zero visible overlay windows while idle | One extra visible unnamed `16x16` window (`'' 16x16`) detected on process; verify whether Windows tray helper or hidden stub | N/A | shell | open |
+
+## QA Pass 2 — After Redesign (`0935456`)
+
+### Verified Closed from Pass 1
+- `UI-032` (P0) — **verified fixed**: Settings width no longer collapses (`settings-general@1.0.png`, `settings-general@1.0-dark.png`, `settings-appearance@1.0-dark.png`, `settings-mic@1.0.png`).
+- `UI-033` (P1) — **verified fixed**: Home floating hover action bar hugs top-right corner with zero text occlusion (`home-row-hover@1.0.png`).
+- `FN-011` (P1) — **verified fixed**: Disabled `Button` exposes `Enabled=False` in UIA (`smoke.ps1` `onboarding-step2-gating` **PASS**).
+- `UI-034` (P1) — **verified fixed**: Home content column spans full 880 px max-width cleanly at `1936x1045` (`home-maximized@1.0.png`).
+- `UI-035` (P2) — **verified fixed**: `"Search snippets..."` fits cleanly (`snippets@1.0.png`).
+- `UI-036` (P2) — **verified fixed**: Meetings transcript scrollbar clears text cleanly in dark mode (`meetings-detail@1.0-dark.png`).
+- `UI-037` (P2) — **verified fixed**: Onboarding Step 7 `"Setup saved"` clears footer cleanly at `1000x700` (`onboarding-step7@1.0.png`).
+- `UI-039` (P3) — **verified non-defect**: Unnamed `16x16` window is `class='Winit Thread Event Target'` (OS/winit helper, not `Agam Overlay`).
+
+### New Defects Found in QA Pass 2
+
+| ID | Screen | Severity | Repro | Expected | Actual | Screenshot | Owner | Status |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| UI-040 | Settings (`Dictation & Shortcut`, any wrapped row) | P0 | Open Settings → Dictation & Shortcut at `1000x700` | Every `SettingsRow` grows vertically to fit wrapped label/description with crisp spacing and hairline | `component SettingsRow inherits Rectangle` (`settings.slint:28-78`) uses `min-height: 48px;` with no `height` binding (`max(48px, inner.preferred-height)`), compressing wrapped rows so `"Push-to-talk preset"` collides directly over `"Push-to-talk"` | `screenshots/after/settings-dictation@1.0.png` | screens | fixed (Pass 3) |
+| UI-041 | Settings (all long sub-pages: `Models`, `Dictation`, `Privacy`, `About`) | P0 | Open Settings → `Models`, `Dictation & Shortcut`, `Privacy`, or `About` at `1000x700` | Right `ScrollView` and vertical divider stretch to full window height (~580 px); language-grouped Model catalog, Gemini/Cloud ASR keys, and full About paths are visible & scrollable | `HorizontalLayout` (`settings.slint:201`) + right `ScrollView` (`settings.slint:260`) clip around `y ≈ 350px` (~250 px tall = height of the 7-item left sub-nav!). Entire language-grouped model catalog list is clipped offscreen on `Models`; Gemini/Cloud ASR API keys clipped on `Privacy`; `Configuration file` clipped on `About` | `screenshots/after/models@1.0.png`, `screenshots/after/models@1.0-dark.png`, `screenshots/after/settings-dictation@1.0.png`, `screenshots/after/settings-privacy@1.0.png`, `screenshots/after/settings-about@1.0.png` | screens | fixed (Pass 3) |
+
+## QA Pass 3 — Final Verification (`9098d79`)
+
+### Verified Closed
+- `UI-040` (P0) — **verified fixed**: All `SettingsRow` items auto-size cleanly (`settings-dictation@1.0.png`, zero overlap).
+- `UI-041` (P0) — **verified fixed**: Full-height right `ScrollView` + vertical divider; language-grouped Model catalog (`English`, `Multilingual`), all 3 API keys (`OpenAI-compatible`, `Gemini`, `Cloud ASR`), and full `About` paths render cleanly (`models@1.0.png`, `models@1.0-dark.png`, `settings-privacy@1.0.png`, `settings-about@1.0.png`).
+
+### Remaining Minor / Non-Blocking P2–P3 Notes
+- `UI-042` (P3, `screens`): In Settings → `Dictation & Shortcut` → `Hands-free toggle`, the `2×` `Keycap` stretches to row height instead of matching `Ctrl`/`Win` (wrap in `VerticalLayout { alignment: center; ... }`).
+- `UI-043` (P3, `screens`): `Settings` → `Dictation & Shortcut` → `Hands-free` input text `"Ctrl+Super double-tap"` slightly clips the final `p` inside the 160 px mono field (`settings-dictation@1.0.png`).
+- `UI-021` (P2, `shell` / `agam-store`): Deferred lightweight SQL `audio_opus IS NOT NULL` boolean query so Home Replay button lights up without loading 200 blobs into RAM.
+- `UI-016` (P2, OS/env note): Under simulated `SLINT_SCALE_FACTOR=1.5`/`2.0` at physical `820x560`, Windows does not update min-track size so logical viewport drops below `820x560` (minor eliding on Home stats strip). Real Windows scaling on this host is `96 DPI` (100%).
+- **P0 open: 0 | P1 open: 0.**
