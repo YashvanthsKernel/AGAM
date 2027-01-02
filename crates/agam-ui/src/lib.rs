@@ -2425,7 +2425,7 @@ impl UiApp {
                     let mut st = state.lock().expect("state");
                     if !st.onboarding_checked {
                         st.onboarding_checked = true;
-                        total_history == 0 && !st.config.onboarding_completed
+                        OnboardingVm::should_auto_open_on_start(total_history, &st.config)
                     } else {
                         false
                     }
