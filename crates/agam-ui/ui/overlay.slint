@@ -1,56 +1,70 @@
 import { Theme } from "theme.slint";
 
+// Agam v1.4 — Floating non-activating overlay pill.
+// Spec (DESIGN_DIRECTION.md & ASR_UI_CONTRACT.md):
+// - Bottom-centre, above taskbar, real monitor DPI, never steals focus
+// - Base size: 200x40, radius 14
+// - Hidden when idle (zero idle animation!)
+// - Listening: 7 yellow bars driven by real mic RMS level
+// - Processing: pulsing lavender #B9A7FF dot trio (animated ONLY while processing)
+// - Done: green check for 600ms, then fade
+// - Error: red icon + <=40-char message; click opens Hub
+// - Streaming partial text (when streaming-enabled): widens smoothly to <=520px, single-line tail
+
 export component OverlayWindow inherits Window {
     title: "Agam Overlay";
     no-frame: true;
     always-on-top: true;
     background: transparent;
-    width: 296px;
-    height: 50px;
+    width: 520px;
+    height: 56px;
     default-font-family: Theme.font-body;
 
     in property <string> pill-state: "idle"; // "idle" | "listening" | "processing" | "done" | "error"
-    in property <string> status-text: "Ready";
+    in property <string> status-text: "";
     in property <string> partial-text: "";
     in property <string> shortcut-label: "Ctrl + Win";
+    in property <bool> streaming-enabled: false;
     in property <float> audio-level: 0.0;
-    in property <[float]> wave-bars: [0.16, 0.28, 0.48, 0.72, 0.92, 0.72, 0.48, 0.28, 0.16];
+    in property <[float]> wave-bars: [0.15, 0.25, 0.4, 0.55, 0.4, 0.25, 0.15];
+    in property <int> processing-dot: 0; // 0..3 pulsed by Rust timer strictly while processing
     in property <bool> show-cancel: false;
+    in property <bool> reduce-motion <=> Theme.reduce-motion;
 
     callback cancel-clicked();
     callback pill-clicked();
 
-    property <bool> is-idle: root.pill-state == "idle";
-    property <bool> is-listening: root.pill-state == "listening";
-    property <bool> is-processing: root.pill-state == "processing";
-    property <bool> is-done: root.pill-state == "done";
-    property <bool> is-error: root.pill-state == "error";
+    private property <bool> is-idle: root.pill-state == "idle";
+    private property <bool> is-listening: root.pill-state == "listening";
+    private property <bool> is-processing: root.pill-state == "processing";
+    private property <bool> is-done: root.pill-state == "done";
+    private property <bool> is-error: root.pill-state == "error";
+    private property <bool> show-stream:
+        root.streaming-enabled && root.partial-text != "" && (root.is-listening || root.is-processing);
 
-    property <length> target-width: root.is-idle
-        ? (pill-touch.has-hover ? 124px : 72px)
-        : (root.partial-text != "" ? min(280px, max(184px, 120px + root.partial-text.character-count * 6.5px)) : 188px);
-    property <length> target-height: root.is-idle
-        ? (pill-touch.has-hover ? 24px : 12px)
-        : 36px;
+    private property <length> target-width: root.is-idle ? 200px
+        : root.show-stream ? min(520px, max(200px, 96px + root.partial-text.character-count * 7px))
+        : (root.is-error ? min(340px, max(200px, 72px + root.status-text.character-count * 7px)) : 200px);
 
+    // Hidden when idle — zero idle animation or compositing overhead
     pill := Rectangle {
+        visible: !root.is-idle;
+        opacity: root.is-idle ? 0.0 : 1.0;
         width: root.target-width;
-        height: root.target-height;
+        height: 40px;
         x: (root.width - self.width) / 2;
-        y: root.height - self.height - 6px;
-        border-radius: Theme.radius-pill;
-        background: root.is-idle
-            ? (pill-touch.has-hover ? #101010F5 : #101010CC)
-            : #101010F5;
+        y: root.height - self.height - 8px;
+        border-radius: Theme.radius-lg; // 14px (overlay & onboarding only)
+        background: #101010F5;
         border-width: 1px;
-        border-color: #FFFFFF1F;
-        drop-shadow-blur: root.is-idle ? 4px : 16px;
-        drop-shadow-offset-y: root.is-idle ? 2px : 4px;
-        drop-shadow-color: root.is-idle ? #1010101E : #10101038;
+        border-color: root.is-error ? #F46B6566 : #FFFFFF1F;
+        drop-shadow-blur: Theme.shadow-blur;
+        drop-shadow-offset-y: Theme.shadow-offset-y;
+        drop-shadow-color: Theme.shadow-soft;
         clip: true;
 
-        animate width, height, x, y, background {
-            duration: 140ms;
+        animate width, x, opacity {
+            duration: Theme.motion-panel;
             easing: ease-out;
         }
 
@@ -59,139 +73,163 @@ export component OverlayWindow inherits Window {
             clicked => { root.pill-clicked(); }
         }
 
-        // Idle whisper bar hover cue (zero animation at rest!)
-        if root.is-idle && pill-touch.has-hover : HorizontalLayout {
-            padding-left: 10px;
-            padding-right: 10px;
-            spacing: 6px;
+        HorizontalLayout {
+            padding-left: Theme.space-16;
+            padding-right: Theme.space-12;
+            spacing: Theme.space-12;
             alignment: center;
 
-            VerticalLayout {
-                alignment: center;
-                Rectangle {
-                    width: 5px;
-                    height: 5px;
-                    border-radius: 2.5px;
-                    background: Theme.brand-yellow;
-                }
-            }
-
-            Text {
-                text: root.shortcut-label;
-                font-family: Theme.font-mono;
-                font-size: 10.5px;
-                font-weight: 500;
-                color: Theme.pill-fg;
-                vertical-alignment: center;
-            }
-        }
-
-        // Expanded active states (listening / processing / done / error)
-        if !root.is-idle : HorizontalLayout {
-            padding-left: 12px;
-            padding-right: 10px;
-            spacing: 10px;
-            alignment: center;
-
-            // Left state indicator dot / crisp symbol
-            VerticalLayout {
-                alignment: center;
-
-                if root.is-processing : Rectangle {
-                    width: 8px;
-                    height: 8px;
-                    border-radius: 4px;
-                    background: Theme.state-processing;
-                }
-
-                if root.is-done : Rectangle {
-                    width: 14px;
-                    height: 14px;
-                    border-radius: 7px;
-                    background: #49C98B33;
-
-                    Path {
-                        x: 2.5px;
-                        y: 3px;
-                        width: 9px;
-                        height: 8px;
-                        viewbox-width: 10;
-                        viewbox-height: 8;
-                        commands: "M 1 4.2 L 3.8 7 L 9 1";
-                        stroke: Theme.state-success;
-                        stroke-width: 1.7px;
-                        fill: transparent;
-                    }
-                }
-
-                if root.is-error : Rectangle {
-                    width: 14px;
-                    height: 14px;
-                    border-radius: 7px;
-                    background: Theme.state-error;
-
-                    Text {
-                        text: "!";
-                        font-family: Theme.font-mono;
-                        font-size: 10px;
-                        font-weight: 700;
-                        color: Theme.brand-ink;
-                        horizontal-alignment: center;
-                        vertical-alignment: center;
-                    }
-                }
-            }
-
-            // 9 sharp 2px Agam Yellow waveform bars driven strictly by real AudioLevel
+            // Listening: 7 Agam Yellow bars driven strictly by real AudioLevel
             if root.is-listening : HorizontalLayout {
-                spacing: 2px;
+                horizontal-stretch: 0;
+                spacing: 4px;
                 height: 20px;
                 alignment: center;
 
                 for bar in root.wave-bars : VerticalLayout {
                     alignment: center;
                     Rectangle {
-                        width: 2px;
-                        height: max(3px, min(18px, bar * 18px));
-                        border-radius: 1px;
+                        width: 3px;
+                        height: max(4px, min(20px, bar * 20px));
+                        border-radius: 1.5px;
                         background: Theme.state-listening;
                     }
                 }
             }
 
-            // Caption / partial text
-            if root.partial-text != "" || !root.is-listening : Text {
-                horizontal-stretch: 1;
-                text: root.partial-text != "" ? root.partial-text
-                    : root.is-processing ? "Transcribing…"
-                    : root.is-done ? "Inserted"
-                    : root.status-text;
-                font-family: Theme.font-body;
-                font-size: 12px;
-                font-weight: 500;
-                color: root.is-error ? Theme.state-error : Theme.pill-fg;
-                overflow: elide;
-                vertical-alignment: center;
+            // Processing: pulsing lavender #B9A7FF dot trio
+            if root.is-processing : HorizontalLayout {
+                horizontal-stretch: 0;
+                spacing: 6px;
+                height: 20px;
+                alignment: center;
+
+                for idx in [0, 1, 2] : VerticalLayout {
+                    alignment: center;
+                    Rectangle {
+                        width: 6px;
+                        height: 6px;
+                        border-radius: 3px;
+                        background: Theme.state-processing;
+                        opacity: Theme.reduce-motion ? 0.85 : (root.processing-dot == idx ? 1.0 : 0.35);
+
+                        animate opacity {
+                            duration: Theme.motion-fast;
+                            easing: ease-out;
+                        }
+                    }
+                }
             }
 
-            if root.partial-text == "" && root.is-listening : Text {
+            // Done: green check
+            if root.is-done : HorizontalLayout {
+                horizontal-stretch: 0;
+                spacing: Theme.space-8;
+                alignment: center;
+
+                VerticalLayout {
+                    alignment: center;
+                    Rectangle {
+                        width: 18px;
+                        height: 18px;
+                        border-radius: 9px;
+                        background: #49C98B2E;
+
+                        Image {
+                            x: 3px;
+                            y: 3px;
+                            width: 12px;
+                            height: 12px;
+                            source: @image-url("icons/check.svg");
+                            colorize: Theme.state-success;
+                        }
+                    }
+                }
+
+                Text {
+                    text: "Done";
+                    font-family: Theme.font-body;
+                    font-size: Theme.text-body;
+                    font-weight: 500;
+                    color: Theme.pill-fg;
+                    vertical-alignment: center;
+                }
+            }
+
+            // Error: red icon + <=40-char message (click opens Hub)
+            if root.is-error : HorizontalLayout {
                 horizontal-stretch: 1;
+                spacing: Theme.space-8;
+                alignment: center;
+
+                VerticalLayout {
+                    alignment: center;
+                    Image {
+                        width: Theme.icon-inline;
+                        height: Theme.icon-inline;
+                        source: @image-url("icons/alert-circle.svg");
+                        colorize: Theme.state-error;
+                    }
+                }
+
+                Text {
+                    horizontal-stretch: 1;
+                    text: root.status-text;
+                    font-family: Theme.font-body;
+                    font-size: Theme.text-meta;
+                    font-weight: 500;
+                    color: Theme.state-error;
+                    overflow: elide;
+                    vertical-alignment: center;
+                }
+            }
+
+            // Streaming partial text (single-line tail when active_asr_streaming)
+            if root.show-stream : Rectangle {
+                horizontal-stretch: 1;
+                clip: true;
+
+                Text {
+                    width: parent.width;
+                    text: root.partial-text;
+                    font-family: Theme.font-body;
+                    font-size: Theme.text-body;
+                    font-weight: 400;
+                    color: Theme.pill-fg;
+                    horizontal-alignment: right;
+                    overflow: clip;
+                    vertical-alignment: center;
+                }
+            }
+
+            // Compact non-streaming state label
+            if !root.show-stream && root.is-listening : Text {
                 text: "Listening";
                 font-family: Theme.font-body;
-                font-size: 12px;
+                font-size: Theme.text-body;
                 font-weight: 500;
                 color: Theme.pill-fg;
-                overflow: elide;
                 vertical-alignment: center;
             }
 
-            // Stop/Cancel yellow square badge matching Brand Kit desktop concept
-            if root.show-cancel : VerticalLayout {
+            if !root.show-stream && root.is-processing : Text {
+                text: "Thinking…";
+                font-family: Theme.font-body;
+                font-size: Theme.text-body;
+                font-weight: 500;
+                color: Theme.pill-fg;
+                vertical-alignment: center;
+            }
+
+            // Compact stop/cancel button while active
+            if root.show-cancel && (root.is-listening || root.is-processing) : VerticalLayout {
+                horizontal-stretch: 0;
                 alignment: center;
+
                 Rectangle {
-                    width: 18px;
-                    height: 18px;
-                    border-radius: 5px;
+                    width: 20px;
+                    height: 20px;
+                    border-radius: Theme.radius-xs;
                     background: cancel-touch.has-hover ? #FFEA5833 : transparent;
 
                     if root.is-listening : Rectangle {
@@ -203,17 +241,13 @@ export component OverlayWindow inherits Window {
                         background: Theme.brand-yellow;
                     }
 
-                    if !root.is-listening : Path {
-                        x: 5px;
-                        y: 5px;
-                        width: 8px;
-                        height: 8px;
-                        viewbox-width: 8;
-                        viewbox-height: 8;
-                        commands: "M 1 1 L 7 7 M 7 1 L 1 7";
-                        stroke: Theme.pill-muted;
-                        stroke-width: 1.4px;
-                        fill: transparent;
+                    if root.is-processing : Image {
+                        x: 4px;
+                        y: 4px;
+                        width: 12px;
+                        height: 12px;
+                        source: @image-url("icons/x.svg");
+                        colorize: Theme.pill-muted;
                     }
 
                     cancel-touch := TouchArea {
