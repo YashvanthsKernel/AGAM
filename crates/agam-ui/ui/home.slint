@@ -66,21 +66,23 @@ export component HomeView inherits Rectangle {
 
     background: Theme.bg-canvas;
 
+    private property <length> gutter: root.compact-layout ? Theme.gutter-narrow : Theme.gutter-wide;
+    private property <length> inner-width: max(200px, min(root.width - 2 * root.gutter, Theme.content-max-width));
+
     // Centered single-column workspace (max 880px, 32px gutters / 20px below 900px)
     HorizontalLayout {
         x: 0px;
         y: 0px;
         width: parent.width;
         height: parent.height;
-        padding-left: root.compact-layout ? Theme.gutter-narrow : Theme.gutter-wide;
-        padding-right: root.compact-layout ? Theme.gutter-narrow : Theme.gutter-wide;
+        padding-left: root.gutter;
+        padding-right: root.gutter;
         padding-top: Theme.space-16;
         padding-bottom: Theme.space-16;
         alignment: center;
 
         VerticalLayout {
-            horizontal-stretch: 1;
-            max-width: Theme.content-max-width;
+            width: root.inner-width;
             spacing: 0px;
 
             // 1. Unified 64px header: greeting + real shortcut hint + status badge + Dictate CTA
@@ -180,7 +182,7 @@ export component HomeView inherits Rectangle {
                     title: "Finish setup · " + root.onboarding-completed-steps + " of " + root.onboarding-total-steps;
                     description: "Complete the remaining checks so dictation works reliably in every app.";
                     action-label: "Resume setup";
-                    action-variant: "primary";
+                    action-variant: "secondary";
                     action-clicked => { root.resume-onboarding(); }
                 }
             }
@@ -512,6 +514,7 @@ export component HomeView inherits Rectangle {
                             Rectangle {
                                 x: parent.width - self.width - Theme.space-4;
                                 y: Theme.space-8;
+                                width: actions-row.preferred-width;
                                 height: 32px;
                                 border-radius: Theme.radius-sm;
                                 background: show-actions ? Theme.bg-subtle : transparent;
@@ -524,7 +527,7 @@ export component HomeView inherits Rectangle {
                                     easing: ease-out;
                                 }
 
-                                HorizontalLayout {
+                                actions-row := HorizontalLayout {
                                     padding-left: 2px;
                                     padding-right: 2px;
                                     spacing: 2px;
