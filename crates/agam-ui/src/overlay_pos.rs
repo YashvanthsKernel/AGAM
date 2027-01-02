@@ -96,33 +96,77 @@ fn find_window_by_title(window_title: &str) -> Option<windows::Win32::Foundation
     ctx.found
 }
 
+/// Query whether OS client-area animations are enabled (Windows `SPI_GETCLIENTAREAANIMATION`).
+/// Returns `true` when animations should run, `false` when reduced motion is preferred.
+#[cfg(target_os = "windows")]
+pub fn system_animations_enabled() -> bool {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        SPI_GETCLIENTAREAANIMATION, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SystemParametersInfoW,
+    };
+
+    let mut enabled: i32 = 1;
+    let ok = unsafe {
+        SystemParametersInfoW(
+            SPI_GETCLIENTAREAANIMATION,
+            0,
+            Some((&mut enabled as *mut i32).cast()),
+            SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
+        )
+        .is_ok()
+    };
+    if ok { enabled != 0 } else { true }
+}
+
 /// Locate the current process's overlay window by `window_title`, make it non-activating
 /// and tool-window styled (`WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW`, clearing `WS_EX_APPWINDOW`),
-/// promote it to topmost, and position it bottom-center inside the primary work area.
+/// promote it to topmost, and position it bottom-center inside the monitor work area using
+/// real monitor DPI (`GetDpiForWindow`).
 #[cfg(target_os = "windows")]
 pub fn position_and_configure_overlay(
     window_title: &str,
     logical_w: f32,
     logical_h: f32,
-    scale_factor: f32,
+    fallback_scale_factor: f32,
 ) -> bool {
     use windows::Win32::Foundation::RECT;
+    use windows::Win32::Graphics::Gdi::{
+        GetMonitorInfoW, MONITOR_DEFAULTTOPRIMARY, MONITORINFO, MonitorFromWindow,
+    };
+    use windows::Win32::UI::HiDpi::GetDpiForWindow;
     use windows::Win32::UI::WindowsAndMessaging::{
         GWL_EXSTYLE, GetWindowLongPtrW, HWND_TOPMOST, SPI_GETWORKAREA, SWP_FRAMECHANGED,
         SWP_NOACTIVATE, SWP_NOSIZE, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SetWindowLongPtrW,
         SetWindowPos, SystemParametersInfoW, WS_EX_APPWINDOW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
     };
 
-    let mut rect = RECT::default();
-    let area = unsafe {
-        if SystemParametersInfoW(
-            SPI_GETWORKAREA,
-            0,
-            Some(&mut rect as *mut _ as *mut core::ffi::c_void),
-            SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
-        )
-        .is_ok()
-        {
+    let Some(hwnd) = find_window_by_title(window_title) else {
+        return false;
+    };
+
+    let monitor = unsafe { MonitorFromWindow(hwnd, MONITOR_DEFAULTTOPRIMARY) };
+    let mut mi = MONITORINFO {
+        cbSize: core::mem::size_of::<MONITORINFO>() as u32,
+        ..Default::default()
+    };
+    let area = if !monitor.0.is_null() && unsafe { GetMonitorInfoW(monitor, &mut mi).as_bool() } {
+        let r = mi.rcWork;
+        WorkArea {
+            left: r.left,
+            top: r.top,
+            width: (r.right - r.left).max(0),
+            height: (r.bottom - r.top).max(0),
+        }
+    } else {
+        let mut rect = RECT::default();
+        if unsafe {
+            SystemParametersInfoW(
+                SPI_GETWORKAREA,
+                0,
+                Some(&mut rect as *mut _ as *mut core::ffi::c_void),
+                SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
+            )
+            .is_ok()
+        } {
             WorkArea {
                 left: rect.left,
                 top: rect.top,
@@ -134,18 +178,18 @@ pub fn position_and_configure_overlay(
         }
     };
 
-    let Some(hwnd) = find_window_by_title(window_title) else {
-        return false;
-    };
-
-    let scale = if scale_factor.is_finite() && scale_factor > 0.0 {
-        scale_factor
+    // Prefer real per-monitor DPI from GetDpiForWindow (96 DPI = 1.0x).
+    let win_dpi = unsafe { GetDpiForWindow(hwnd) };
+    let scale = if win_dpi >= 48 {
+        (win_dpi as f32) / 96.0
+    } else if fallback_scale_factor.is_finite() && fallback_scale_factor > 0.0 {
+        fallback_scale_factor
     } else {
         1.0
     };
     let phys_w = (logical_w.max(0.0) * scale).round() as i32;
     let phys_h = (logical_h.max(0.0) * scale).round() as i32;
-    let margin = (14.0 * scale).round() as i32;
+    let margin = (16.0 * scale).round() as i32;
     let (x, y) = compute_bottom_center(area, phys_w, phys_h, margin);
 
     unsafe {
@@ -277,6 +321,11 @@ pub fn restore_and_focus_hub(window_title: &str, dark_mode: bool) -> bool {
 #[cfg(target_os = "windows")]
 pub fn style_hub_window(window_title: &str) -> bool {
     style_hub_window_themed(window_title, false)
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn system_animations_enabled() -> bool {
+    true
 }
 
 #[cfg(not(target_os = "windows"))]

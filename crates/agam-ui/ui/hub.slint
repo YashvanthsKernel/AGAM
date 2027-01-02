@@ -21,8 +21,8 @@ export component HubWindow inherits Window {
     title: "Agam";
     min-width: 820px;
     min-height: 560px;
-    preferred-width: 980px;
-    preferred-height: 660px;
+    preferred-width: 1040px;
+    preferred-height: 680px;
     background: Theme.bg-canvas;
     default-font-family: Theme.font-body;
 
@@ -30,7 +30,11 @@ export component HubWindow inherits Window {
     in-out property <int> current-tab: 0;
     in-out property <int> settings-sub-tab: 0;
     in-out property <bool> dark-mode <=> Theme.dark-mode;
+    in-out property <bool> reduce-motion <=> Theme.reduce-motion;
     in-out property <string> user-name: "";
+
+    // Responsive rail collapse below 900px window width
+    private property <bool> compact-rail: root.width < 900px;
 
     // Global engine, greeting & dynamic shortcut state
     in property <string> greeting: "Good evening.";
@@ -42,7 +46,7 @@ export component HubWindow inherits Window {
     in property <bool> model-downloading: false;
     in property <float> model-download-progress: 0.0;
     in property <string> state-label: "Ready";
-    in property <string> active-asr: "whisper-base";
+    in property <string> active-asr: "";
     in property <string> active-llm: "rules";
     in property <string> active-mic: "System Default";
     in property <float> mic-level: 0.0;
@@ -65,6 +69,11 @@ export component HubWindow inherits Window {
     in property <[DictItem]> snippet-entries;
     in property <[SuggestionItem]> suggestions;
     in property <string> dict-feedback: "";
+    in property <bool> dict-feedback-error: false;
+    in property <bool> dict-loading: false;
+    in property <string> dict-error: "";
+    in-out property <string> dict-query: "";
+    in-out property <string> snippet-query: "";
 
     // Notes
     in property <[NoteItem]> notes;
@@ -72,6 +81,10 @@ export component HubWindow inherits Window {
     in-out property <string> note-title: "";
     in-out property <string> note-content: "";
     in property <string> note-feedback: "";
+    in property <bool> note-feedback-error: false;
+    in property <bool> notes-loading: false;
+    in property <string> notes-error: "";
+    in-out property <string> notes-query: "";
 
     // Meetings
     in property <[MeetingListItem]> meetings;
@@ -81,9 +94,13 @@ export component HubWindow inherits Window {
     in property <string> selected-meeting-title: "";
     in property <string> selected-meeting-summary: "";
     in property <string> meeting-feedback: "";
+    in property <bool> meeting-feedback-error: false;
+    in property <bool> meetings-loading: false;
+    in property <string> meetings-error: "";
+    in-out property <string> meetings-query: "";
 
-    // Settings
-    in property <[string]> asr-backends: ["whisper-base", "whisper-tiny-en", "whisper-tiny", "whisper-base-en", "whisper-small", "whisper-turbo", "cloud-openai", "cloud-deepgram"];
+    // Settings & Models
+    in property <[string]> asr-backends: [];
     in-out property <int> selected-asr-index: 0;
     in property <[string]> llm-backends: ["rules", "off", "ollama", "openai_compat", "gemini"];
     in-out property <int> selected-llm-index: 0;
@@ -108,10 +125,20 @@ export component HubWindow inherits Window {
     in property <bool> key-gemini-saved: false;
     in property <bool> key-cloud-asr-saved: false;
     in property <[ModelItem]> models;
+    in property <bool> models-loading: false;
+    in property <string> models-error: "";
     in property <string> settings-feedback: "";
     in property <bool> settings-feedback-error: false;
+    in property <string> settings-save-status: "";
+    in property <string> app-version: "";
+    in property <string> data-dir: "";
+    in property <string> config-path: "";
 
-    // Onboarding
+    // Onboarding state & Home resume-banner contract
+    in property <bool> onboarding-skipped: false;
+    in property <int> onboarding-completed-steps: 0;
+    in property <int> onboarding-total-steps: 7;
+    in-out property <int> onboarding-step: 0;
     in property <bool> mic-testing: false;
     in property <string> mic-status: "Speak normally for a second to confirm your microphone responds.";
     in property <bool> step1-done: false;
@@ -122,6 +149,7 @@ export component HubWindow inherits Window {
     // Callbacks
     callback tab-changed(int);
     callback open-engines();
+    callback resume-onboarding();
     callback download-recommended-model();
     callback toggle-dictation();
     callback toggle-dark-mode(bool);
@@ -149,6 +177,8 @@ export component HubWindow inherits Window {
     callback meeting-select(string);
     callback meeting-rename-speaker(int, string);
     callback meeting-export(string);
+    callback meeting-copy(string);
+    callback meeting-delete(string);
     callback meeting-refresh();
 
     callback select-asr-backend(string);
@@ -162,6 +192,9 @@ export component HubWindow inherits Window {
     callback remove-secret(string);
     callback download-model(string);
     callback verify-model(string);
+    callback model-activate(string);
+    callback model-delete(string);
+    callback model-retry(string);
     callback save-settings();
 
     callback test-mic();
@@ -176,6 +209,11 @@ export component HubWindow inherits Window {
         key-pressed(ev) => {
             if (ev.modifiers.control && (ev.text == "q" || ev.text == "Q")) {
                 root.quit-requested();
+                return accept;
+            }
+            if (ev.modifiers.control && ev.text == ",") {
+                root.current-tab = 5;
+                root.tab-changed(5);
                 return accept;
             }
             if (ev.modifiers.control && (ev.text == "f" || ev.text == "F")) {
@@ -208,58 +246,98 @@ export component HubWindow inherits Window {
             return reject;
         }
 
-        HorizontalLayout {
+        // Full-window takeover for Onboarding (no sidebar!)
+        if root.current-tab == 6 : OnboardingView {
+            width: parent.width;
+            height: parent.height;
+            shortcut-keycaps: root.shortcut-keycaps;
+            shortcut-label: root.shortcut-label;
+            asr-ready: root.asr-ready;
+            model-downloading: root.model-downloading;
+            model-download-progress: root.model-download-progress;
+            asr-setup-message: root.asr-setup-message;
+            mic-level: root.mic-level;
+            mic-testing: root.mic-testing;
+            mic-status: root.mic-status;
+            step1-done: root.step1-done;
+            step2-done: root.step2-done;
+            step3-done: root.step3-done;
+            step4-done: root.step4-done;
+            download-recommended-model => { root.download-recommended-model(); }
+            open-models => { root.open-engines(); }
+            test-mic => { root.test-mic(); }
+            run-first-dictation => { root.toggle-dictation(); }
+            copy-sample-prompt => { root.copy-sample-prompt(); }
+            skip-onboarding => { root.onboarding-skip(); }
+            finish-onboarding => { root.onboarding-complete(); }
+        }
+
+        // Main shell with 216px sidebar collapsing to 64px icon rail below 900px
+        if root.current-tab != 6 : HorizontalLayout {
             spacing: 0px;
 
-            // Left navigation rail (208px)
+            // Left navigation rail (216px wide, 64px icon rail < 900px)
             Rectangle {
-                width: 208px;
+                width: root.compact-rail ? Theme.sidebar-rail-width : Theme.sidebar-width;
                 background: Theme.bg-sidebar;
 
-                VerticalLayout {
-                    padding-top: 18px;
-                    padding-bottom: 14px;
-                    padding-left: 12px;
-                    padding-right: 12px;
-                    spacing: 2px;
+                animate width {
+                    duration: Theme.motion-panel;
+                    easing: ease-out;
+                }
 
-                    // Approved Agam spiral tile + lowercase `agam` wordmark
+                VerticalLayout {
+                    padding-top: Theme.space-16;
+                    padding-bottom: Theme.space-12;
+                    padding-left: root.compact-rail ? Theme.space-12 : Theme.space-12;
+                    padding-right: root.compact-rail ? Theme.space-12 : Theme.space-12;
+                    spacing: Theme.space-4;
+
+                    // Brand lockup (spiral tile + lowercase wordmark; spiral only when collapsed)
                     HorizontalLayout {
-                        padding-left: 10px;
-                        padding-right: 8px;
-                        padding-bottom: 16px;
-                        alignment: start;
-                        BrandLockup {}
+                        height: 36px;
+                        padding-left: root.compact-rail ? 0px : Theme.space-8;
+                        padding-right: root.compact-rail ? 0px : Theme.space-8;
+                        padding-bottom: Theme.space-12;
+                        alignment: root.compact-rail ? center : start;
+                        BrandLockup {
+                            compact: root.compact-rail;
+                        }
                     }
 
                     NavRailItem {
                         label: "Home";
                         icon: @image-url("icons/home.svg");
                         active: root.current-tab == 0;
+                        collapsed: root.compact-rail;
                         clicked => { root.current-tab = 0; root.tab-changed(0); }
                     }
                     NavRailItem {
                         label: "Dictionary";
                         icon: @image-url("icons/book.svg");
                         active: root.current-tab == 1;
+                        collapsed: root.compact-rail;
                         clicked => { root.current-tab = 1; root.tab-changed(1); }
                     }
                     NavRailItem {
                         label: "Snippets";
                         icon: @image-url("icons/code.svg");
                         active: root.current-tab == 2;
+                        collapsed: root.compact-rail;
                         clicked => { root.current-tab = 2; root.tab-changed(2); }
                     }
                     NavRailItem {
                         label: "Notes";
                         icon: @image-url("icons/note.svg");
                         active: root.current-tab == 3;
+                        collapsed: root.compact-rail;
                         clicked => { root.current-tab = 3; root.tab-changed(3); }
                     }
                     NavRailItem {
                         label: "Meetings";
                         icon: @image-url("icons/clock.svg");
                         active: root.current-tab == 4;
+                        collapsed: root.compact-rail;
                         clicked => { root.current-tab = 4; root.tab-changed(4); }
                     }
 
@@ -269,19 +347,21 @@ export component HubWindow inherits Window {
                         height: 1px;
                         background: Theme.border;
                     }
-                    Rectangle { height: 8px; background: transparent; }
+                    Rectangle { height: Theme.space-8; background: transparent; }
 
                     NavRailItem {
                         label: "Settings";
                         icon: @image-url("icons/settings.svg");
                         active: root.current-tab == 5;
+                        collapsed: root.compact-rail;
                         clicked => { root.current-tab = 5; root.tab-changed(5); }
                     }
                     NavRailItem {
                         label: "Get Started";
                         icon: @image-url("icons/check-circle.svg");
-                        active: root.current-tab == 6;
-                        clicked => { root.current-tab = 6; root.tab-changed(6); }
+                        active: false;
+                        collapsed: root.compact-rail;
+                        clicked => { root.resume-onboarding(); }
                     }
                 }
             }
@@ -296,17 +376,20 @@ export component HubWindow inherits Window {
             Rectangle {
                 horizontal-stretch: 1;
                 background: Theme.bg-canvas;
+                clip: true;
 
                 // Kept mounted with `visible` so Ctrl+F can always focus search directly
                 home-view := HomeView {
                     visible: root.current-tab == 0;
-                    wide-layout: root.width >= 960px;
+                    opacity: root.current-tab == 0 ? 1.0 : 0.0;
+                    y: root.current-tab == 0 ? 0px : 8px;
+                    compact-layout: root.compact-rail;
                     greeting: root.greeting;
                     shortcut-keycaps: root.shortcut-keycaps;
                     shortcut-label: root.shortcut-label;
                     words-today: root.words-today;
+                    avg-wpm: root.avg-wpm;
                     streak-label: root.streak-label;
-                    notes-count: root.notes-count;
                     time-saved: root.time-saved;
                     is-active: root.is-active;
                     asr-ready: root.asr-ready;
@@ -314,6 +397,9 @@ export component HubWindow inherits Window {
                     model-downloading: root.model-downloading;
                     model-download-progress: root.model-download-progress;
                     state-label: root.state-label;
+                    onboarding-skipped: root.onboarding-skipped;
+                    onboarding-completed-steps: root.onboarding-completed-steps;
+                    onboarding-total-steps: root.onboarding-total-steps;
                     items: root.history-items;
                     search-query <=> root.history-query;
                     show-archived <=> root.history-archived;
@@ -322,7 +408,7 @@ export component HubWindow inherits Window {
                     undo-message: root.undo-message;
                     toggle-dictation => { root.toggle-dictation(); }
                     open-engines => { root.open-engines(); }
-                    open-onboarding => { root.current-tab = 6; root.tab-changed(6); }
+                    resume-onboarding => { root.resume-onboarding(); }
                     download-recommended-model => { root.download-recommended-model(); }
                     search-changed(q) => { root.history-search(q); }
                     toggle-archived(v) => { root.history-toggle-archived(v); }
@@ -331,6 +417,12 @@ export component HubWindow inherits Window {
                     archive-item(id, a) => { root.history-archive(id, a); }
                     delete-item(id) => { root.history-delete(id); }
                     undo-delete => { root.undo-delete(); }
+                    dismiss-undo => { root.dismiss-undo(); }
+
+                    animate opacity, y {
+                        duration: Theme.motion-panel;
+                        easing: ease-out;
+                    }
                 }
 
                 if root.current-tab == 1 : DictionaryView {
@@ -428,29 +520,6 @@ export component HubWindow inherits Window {
                     download-model(id) => { root.download-model(id); }
                     verify-model(id) => { root.verify-model(id); }
                     save-settings => { root.save-settings(); }
-                }
-
-                if root.current-tab == 6 : OnboardingView {
-                    shortcut-keycaps: root.shortcut-keycaps;
-                    shortcut-label: root.shortcut-label;
-                    asr-ready: root.asr-ready;
-                    model-downloading: root.model-downloading;
-                    model-download-progress: root.model-download-progress;
-                    asr-setup-message: root.asr-setup-message;
-                    mic-level: root.mic-level;
-                    mic-testing: root.mic-testing;
-                    mic-status: root.mic-status;
-                    step1-done: root.step1-done;
-                    step2-done: root.step2-done;
-                    step3-done: root.step3-done;
-                    step4-done: root.step4-done;
-                    download-recommended-model => { root.download-recommended-model(); }
-                    open-models => { root.open-engines(); }
-                    test-mic => { root.test-mic(); }
-                    run-first-dictation => { root.toggle-dictation(); }
-                    copy-sample-prompt => { root.copy-sample-prompt(); }
-                    skip-onboarding => { root.onboarding-skip(); }
-                    finish-onboarding => { root.onboarding-complete(); }
                 }
             }
         }

@@ -1,7 +1,21 @@
 //! Clean-room tray and app icon loading from embedded PNG/SVG bytes.
+//!
+//! UI icon family standard (v1.4 "Warm Quiet Studio"):
+//! - Stroke width: 1.5px (`UI_ICON_STROKE_WIDTH`)
+//! - Nav rail size: 16px (`UI_ICON_NAV_PX`)
+//! - Inline action size: 14px (`UI_ICON_INLINE_PX`)
 
 use agam_core::{AgamError, Result};
 use tray_icon::Icon;
+
+/// Consistent stroke width for all inline/nav SVG icons in `crates/agam-ui/ui/icons/`.
+pub const UI_ICON_STROKE_WIDTH: f32 = 1.5;
+
+/// Logical pixel size for navigation rail icons.
+pub const UI_ICON_NAV_PX: u32 = 16;
+
+/// Logical pixel size for inline control/action icons.
+pub const UI_ICON_INLINE_PX: u32 = 14;
 
 /// Embedded SVG emblem for documentation and desktop icon export.
 pub const AGAM_SVG: &[u8] = include_bytes!("../../../assets/icons/agam.svg");
@@ -17,6 +31,9 @@ pub const TRAY_LISTENING_PNG: &[u8] =
 pub const TRAY_PROCESSING_PNG: &[u8] =
     include_bytes!("../../../assets/icons/agam-tray-processing.png");
 
+/// Embedded 32x32 RGBA PNG for the paused tray icon.
+pub const TRAY_PAUSED_PNG: &[u8] = include_bytes!("../../../assets/icons/agam-tray-paused.png");
+
 /// Visual tray icon state mapped from the dictation orchestrator state.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum TrayVisualState {
@@ -24,6 +41,7 @@ pub enum TrayVisualState {
     Idle,
     Listening,
     Processing,
+    Paused,
 }
 
 impl TrayVisualState {
@@ -32,6 +50,7 @@ impl TrayVisualState {
             Self::Idle => TRAY_IDLE_PNG,
             Self::Listening => TRAY_LISTENING_PNG,
             Self::Processing => TRAY_PROCESSING_PNG,
+            Self::Paused => TRAY_PAUSED_PNG,
         }
     }
 }
@@ -194,6 +213,7 @@ pub fn validate_embedded_icons() -> Result<usize> {
         TrayVisualState::Idle,
         TrayVisualState::Listening,
         TrayVisualState::Processing,
+        TrayVisualState::Paused,
     ] {
         let img = decode_rgba_png(state.png_bytes())?;
         if img.width != 32 || img.height != 32 || img.rgba.len() != 32 * 32 * 4 {
@@ -203,7 +223,7 @@ pub fn validate_embedded_icons() -> Result<usize> {
             )));
         }
     }
-    Ok(4) // svg + 3 tray pngs
+    Ok(5) // svg + 4 tray pngs
 }
 
 #[cfg(test)]
@@ -212,14 +232,17 @@ mod tests {
 
     #[test]
     fn embedded_icons_decode_and_differ() {
-        assert_eq!(validate_embedded_icons().unwrap(), 4);
+        assert_eq!(validate_embedded_icons().unwrap(), 5);
         let idle = decode_rgba_png(TRAY_IDLE_PNG).unwrap();
         let listening = decode_rgba_png(TRAY_LISTENING_PNG).unwrap();
         let processing = decode_rgba_png(TRAY_PROCESSING_PNG).unwrap();
+        let paused = decode_rgba_png(TRAY_PAUSED_PNG).unwrap();
 
         assert_ne!(idle.rgba, listening.rgba);
         assert_ne!(idle.rgba, processing.rgba);
+        assert_ne!(idle.rgba, paused.rgba);
         assert_ne!(listening.rgba, processing.rgba);
         assert!(idle.rgba.as_chunks::<4>().0.iter().any(|px| px[3] > 200));
+        assert!(paused.rgba.as_chunks::<4>().0.iter().any(|px| px[3] > 200));
     }
 }

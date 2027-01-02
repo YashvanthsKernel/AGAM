@@ -1,6 +1,6 @@
 ---
-name: Agam — Spiral Brand System
-description: Calm, crisp, on-device Windows dictation studio anchored by Agam Yellow (#FFEA58), Ink Black (#101010), Warm Ivory (#FAF9F5), and full light/dark polarity.
+name: Agam v1.4 — Warm Quiet Studio
+description: Quiet, warm, hairline-separated on-device Windows dictation studio anchored by Warm Ivory (#FAF9F5), Ink Black (#101010), and restrained Agam Yellow (#FFEA58), with full light/dark polarity.
 colors:
   brand-yellow: "#FFEA58"
   brand-yellow-hover: "#F5DE3E"
@@ -17,6 +17,7 @@ colors:
   light-ink-secondary: "#62625C"
   light-border: "#E5E4DE"
   light-border-strong: "#D0CFC8"
+  light-focus-ring: "#101010"
   dark-bg-canvas: "#101010"
   dark-bg-surface: "#1A1A1A"
   dark-bg-sidebar: "#151515"
@@ -26,89 +27,124 @@ colors:
   dark-ink-secondary: "#B5B5AD"
   dark-border: "#2C2C2C"
   dark-border-strong: "#3E3E3A"
+  dark-focus-ring: "#FFEA58"
   state-listening: "#FFEA58"
   state-processing: "#B9A7FF"
   state-success: "#49C98B"
   state-error: "#F46B65"
 typography:
-  heading:
-    fontFamily: "Manrope, system-ui, sans-serif"
-    fontSize: "26px"
-    fontWeight: 700
-    lineHeight: 1.2
-    letterSpacing: "-0.6px"
-  body:
-    fontFamily: "Inter, system-ui, sans-serif"
-    fontSize: "13px"
-    fontWeight: 400
-    lineHeight: 1.45
-  tamil:
-    fontFamily: "Noto Sans Tamil, sans-serif"
-    fontSize: "14px"
-    fontWeight: 400
-  mono:
-    fontFamily: "JetBrains Mono, monospace"
-    fontSize: "11px"
-    fontWeight: 400
-    lineHeight: 1.35
-rounded:
+  mono: "JetBrains Mono 11px"
+  meta: "Inter 12px"
+  body: "Inter 13px / 1.45"
+  strong: "Inter SemiBold 14px"
+  section: "Manrope SemiBold 16px"
+  title: "Manrope Bold 22px / -0.4px"
+  display: "Manrope Bold 32px / -0.8px"
+  tamil: "Noto Sans Tamil 14px"
+radii:
   xs: "5px"
   sm: "7px"
   md: "10px"
-  pill: "999px"
-spacing:
-  xs: "4px"
-  sm: "8px"
-  md: "12px"
-  lg: "16px"
-  xl: "24px"
-  2xl: "32px"
+  lg: "14px (onboarding & overlay only)"
+spacing: "4 / 8 / 12 / 16 / 20 / 24 / 32 / 48 px"
+controls:
+  button-sm: "28px"
+  button-md: "32px (default)"
+  button-lg: "40px (onboarding primary only)"
+  input: "32px"
+  nav-item: "32px"
+  page-header: "64px"
+  icon-nav: "16px (1.5px stroke)"
+  icon-inline: "14px (1.5px stroke)"
+  focus-ring: "2px"
 ---
 
-# Design System: Agam — Spiral Brand System
+# Agam v1.4 Design System — "Warm Quiet Studio"
 
-Agam (அகம், *"From within"*) is an on-device Windows dictation and meeting assistant built in pure Rust and Slint 1.19. Its visual identity centers on the approved inward spiral mark representing a thought taking shape.
+Agam (அகம், *"From within"*) is an on-device Windows dictation and meeting assistant built in Rust + Slint 1.19. **Warm Quiet Studio** blends Linear-dense hairline structure with warm ivory editorial calm. Source of truth: [DESIGN_DIRECTION.md](docs/redesign/DESIGN_DIRECTION.md).
 
-## 1. Identity & Usage Rules
-- **Spiral tile (`icons/agam.svg`, `assets/icons/agam.ico`):** Equal-dimension `#FFEA58` Agam Yellow tile with the `#101010` inward spiral path. Embedded as the PE icon of `agam.exe` (`apps/agam/build.rs`, 9 DPI sizes: `16..256`).
-- **Wordmark (`wordmark-ink.svg` / `wordmark-ivory.svg`):** Always lowercase `agam` in lockups; use capitalized `Agam` in prose.
-- **Clear space:** Leave space around the lockup equal to at least **¼** of the tile width.
-- **Contrast rule:** Always pair `#FFEA58` yellow fills with `#101010` ink text. Never use yellow alone for small text on ivory. `#888882` Stone is decorative only.
-- **Motion discipline:** Reserve the spiral for identity and the animated `#FFEA58` waveform bars strictly for active listening (zero idle animation/polling).
+## 1. Strict Yellow & Elevation Rules
 
-## 2. Polarity & Tokens (`crates/agam-ui/ui/theme.slint`)
-Default polarity is **Light** (`#FAF9F5` Warm Ivory), with a live **Dark Mode** toggle in `Settings → General` (`Theme.dark-mode`) that also updates the Windows DWM title bar via `overlay_pos::style_hub_window_themed`.
+**Yellow (`#FFEA58`) is allowed ONLY for:**
+1. Primary CTA button fill (always paired with `#101010` ink text).
+2. Active **listening** state (overlay waveform bars, live indicator).
+3. Active sidebar nav bar in **dark mode**.
+4. **Focus rings** in **dark mode** (2 px `#FFEA58`).
 
-| Role | Light | Dark |
+**Focus rings:** 2 px (`#101010` in light mode, `#FFEA58` in dark mode) on every focusable control.
+
+**Elevation:** Hairline borders (`1px`) everywhere. A single soft shadow (`Theme.shadow-soft`) is reserved strictly for floating popovers, menus, toasts, and the overlay pill. **No card grids.** Sections are separated by 24–32 px spacing and hairlines; cards are only for actionable objects (model cards, current-model panel, onboarding panels).
+
+## 2. Spacing, Radii & Type Scale (`crates/agam-ui/ui/theme.slint`)
+
+- **Spacing (4 px base):** Only `4 / 8 / 12 / 16 / 20 / 24 / 32 / 48 px` (`Theme.space-4` … `Theme.space-48`).
+- **Radii:** `5` (`radius-xs`), `7` (`radius-sm`), `10` (`radius-md`), `14` (`radius-lg` — onboarding & overlay only).
+- **Fonts (bundled OFL-1.1 static TTFs in `crates/agam-ui/ui/fonts/`):**
+
+| Role | Token | Font | Size / Weight | Extra |
+|---|---|---|---|---|
+| Caption / Mono | `text-mono` | JetBrains Mono | 11 px | timestamps, keycaps, badges |
+| Meta | `text-meta` | Inter | 12 px | labels, hints |
+| Body | `text-body` | Inter | 13 px | line height 1.45 |
+| List title / strong | `text-strong` | Inter SemiBold | 14 px | row titles, stats values |
+| Section title | `text-section` | Manrope SemiBold | 16 px | section headers |
+| Page title | `text-title` | Manrope Bold | 22 px | letter-spacing −0.4 px |
+| Onboarding display | `text-display` | Manrope Bold | 32 px | letter-spacing −0.8 px |
+| Tamil | `text-tamil` | Noto Sans Tamil | 14 px | always used for Tamil text |
+
+- **Icons (`crates/agam-ui/ui/icons/`, `crates/agam-ui/src/icons.rs`):** One consistent `1.5 px` stroke family (`24×24` viewBox, round caps/joins). `16 px` in navigation rail, `14 px` inline.
+
+## 3. Component Library (`crates/agam-ui/ui/components.slint`)
+
+- `Button`: `size` `"sm" | "md" | "lg"`, `variant` `"primary" | "secondary" | "ghost" | "danger"`, optional icon, 2 px focus ring.
+- `TextField` / `SearchField`: `32 px` tall, inline clear button on search, `mono`/`tamil`/`error` modes, 2 px focus ring.
+- `Toggle`: monochrome accent track (`#101010` light / `#FFEA58` dark), keyboard Space/Enter + 2 px focus ring.
+- `Select`: `32 px` dropdown trigger, soft-shadow popover menu, keyboard arrow/Enter support.
+- `SegmentedControl`: `32 px` track with arrow-key switching and 2 px focus ring.
+- `ListRow`: hairline-separated dense row container supporting click, selection, and keyboard activation.
+- `PageHeader`: unified `64 px` tall header (22 px Manrope Bold title, 13 px subtitle, right-aligned `@children` action slot).
+- `SectionHeader`: Manrope SemiBold 16 px heading + optional subtitle and trailing action slot.
+- `EmptyState`: calm 1-line explanation + optional single action button.
+- `Banner`: inline status strip (`neutral | info | warning | error | success`) with optional animated `ProgressBar` and actions.
+- `ProgressBar`: animated progress bar (`Theme.motion-progress`, 0 ms with `reduce-motion`).
+- `Keycap`: JetBrains Mono 11 px physical keycap badge with `lit: bool` state for real key-down verification.
+- `Badge`: compact status/engine/streaming pill (`neutral | accent | success | processing | danger | outline`).
+- `Toast`: floating transient feedback bar with single soft shadow and optional action button.
+- `FocusRing`: reusable 2 px focus indicator (`Theme.focus-ring`).
+- `NavRailItem`: `32 px` tall sidebar item with lemon active bg + 2 px active bar and `collapsed` icon-rail mode.
+
+## 4. Shell, Home, Overlay & Tray
+
+- **Shell (`hub.slint`):** `216 px` sidebar collapsing to `64 px` icon rail below `900 px` width; hidden during Onboarding full-window takeover. Active nav item uses lemon bg + 2 px bar (ink light / yellow dark). Content column max `880 px` centered with `32 px` gutters (`20 px` < `900 px`).
+- **Home (`home.slint`):** Greeting + real shortcut keycaps in a 64 px header, unfinished-setup `Banner` (`"Finish setup · X of 7"`) when onboarding was skipped, ONE inline stats strip with hairline dividers (`words today · avg WPM · streak · time saved`), dense Recent dictations list (app name · relative time, 2-line preview, hover/focus actions copy/replay/archive/delete), 1-line empty state + single action.
+- **Overlay (`overlay.slint`, `overlay_pos.rs`):** Bottom-centre above taskbar using real monitor DPI (`GetDpiForWindow` + `MonitorFromWindow`/`GetMonitorInfoW`), non-activating (`WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW`), `200×40`, radius `14`. **Hidden when idle.**
+  - Listening: 7 yellow bars driven by real mic RMS level.
+  - Processing: pulsing lavender `#B9A7FF` dot trio (timer runs strictly while processing).
+  - Done: green check held 600 ms, then hidden.
+  - Error: red icon + ≤40-char message; click opens Hub.
+  - Streaming partial text (when `streaming-enabled`): widens smoothly to ≤520 px showing single-line tail.
+- **Tray (`tray.rs`, `icons.rs`):** `Open Agam · Start dictation (<shortcut>) · Model: <name> ▸ · Pause/Resume Agam · Microphone ▸ · Settings · Quit`. Spiral icon with paused variant (`agam-tray-paused.png`). Event-driven menu dispatch + dirty-checked setters. OS notifications are reserved **only** for model download complete/failed and blocking errors.
+
+## 5. Motion Discipline
+
+| Use | Token | Duration |
 |---|---|---|
-| Canvas | `#FAF9F5` | `#101010` |
-| Surface | `#FFFFFF` | `#1A1A1A` |
-| Sidebar rail | `#F3F2ED` | `#151515` |
-| Active nav / Selection | `#FFF8CE` | `#2B2814` |
-| Primary ink | `#101010` | `#F7F6F2` |
-| Secondary / Muted ink | `#62625C` | `#B5B5AD` |
-| Border / Divider | `#E5E4DE` | `#2C2C2C` |
+| Hover / press | `Theme.motion-fast` | `120 ms` ease-out |
+| Page / step transitions | `Theme.motion-panel` | `200 ms` fade + `8 px` slide |
+| Progress changes | `Theme.motion-progress` | `180 ms` ease-out |
+| Overlay Done hold | `Theme.motion-done` | `600 ms` |
 
-## 3. State Colors (always paired with text or symbol)
-- **Listening:** `#FFEA58` waveform bars + `"Listening"` + stop square
-- **Processing:** `#B9A7FF` indicator + `"Transcribing…"`
-- **Success:** `#49C98B` check + `"Inserted"`
-- **Error:** `#F46B65` `!` badge + concise error message
+- **Zero idle animation:** No timers or animations run while idle or hidden. Overlay window is hidden when idle. Waveform timer runs strictly while recording; processing-dot timer runs strictly while processing.
+- **OS accessibility:** `Theme.reduce-motion` is initialized from Windows `SPI_GETCLIENTAREAANIMATION` (`overlay_pos::system_animations_enabled()`). When animations are off, all durations collapse to `0 ms`.
 
-## 4. Bundled Typography (`crates/agam-ui/ui/fonts/`, OFL-1.1 static TTFs)
-- **Manrope** (`400`, `500`, `600`, `700`) — display headings, greetings, section titles
-- **Inter** (`400`, `500`, `600`) — UI prose, controls, lists
-- **Noto Sans Tamil** (`400`, `500`) — Tamil script (`அகம்`)
-- **JetBrains Mono** (`400`, `500`) — keycaps, timestamps, WPM, engine & latency tags
+## 6. Do / Don't
 
-## 5. Desktop Shell (`960×640`, min `820×560`)
-- `196px` rail with `BrandLockup`, 5 primary SVG views (`Home`, `Dictionary`, `Snippets`, `Notes`, `Meetings`), and 2 bottom-anchored items (`Settings`, `Get Started`).
-- **Home** merges stats strip + dynamic hotkey bar (parsed from `config.hotkeys.push_to_talk` into `Keycap` chips) + FTS5 transcript feed with `Archived` toggle and isolated `Delete`.
-- **Settings** uses 4 `SegmentedTabs` (`General` incl. `Dark mode`, `Engines & Models`, `Audio & Hotkeys`, `Privacy & Keys`).
-- **Overlay Pill** (`248×48` transparent non-activating `WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW` bottom-center): quiet `#101010` whisper capsule at rest (`72×12`), morphs only when active (`196×36` / `240×36`).
-
-## 6. Performance Architecture (`agam-ui`)
-- **Event-driven tray:** `MenuEvent::set_event_handler` + dirty-checked `TrayDirtyState` setters — zero 50 ms idle polling.
-- **Recording-only animation:** `wave_timer` runs only while `DictationState::Recording` and stops immediately otherwise.
-- **Lazy tab hydration:** Only Home hydrates on startup; secondary tabs hydrate on first open.
-- **Tray-only launch:** `agam.exe --tray-only` starts without opening the Hub window.
+- **Do** use only `4 / 8 / 12 / 16 / 20 / 24 / 32 / 48` px spacing and `5 / 7 / 10 / 14` px radii.
+- **Do** keep `14 px` radius strictly for onboarding and overlay surfaces.
+- **Do** keep `40 px` `lg` buttons strictly for onboarding primary CTAs.
+- **Do** pair yellow fills with `#101010` ink text and provide a 2 px focus ring on every focusable control.
+- **Do** use `Noto Sans Tamil` at `14 px` for Tamil script.
+- **Don't** build 4-card stat grids or wrap list views in nested elevated cards.
+- **Don't** use yellow for text on ivory, decorative fills, or idle animations.
+- **Don't** hard-code model IDs, sizes, engine kinds, or `"whisper-base"` in UI code.
+- **Don't** mark onboarding steps complete from button clicks or clipboard copies.
