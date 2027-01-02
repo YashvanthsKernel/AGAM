@@ -194,9 +194,6 @@ export component TextField inherits Rectangle {
         : (bg-touch.has-hover && root.enabled ? Theme.border-strong : Theme.border);
     clip: true;
 
-    accessible-role: text-input;
-    accessible-label: root.accessible-name != "" ? root.accessible-name : root.placeholder;
-
     animate border-color {
         duration: Theme.motion-fast;
         easing: ease-out;
@@ -227,6 +224,7 @@ export component TextField inherits Rectangle {
         text <=> root.text;
         read-only: !root.enabled;
         single-line: true;
+        accessible-label: root.accessible-name != "" ? root.accessible-name : root.placeholder;
         input-type: root.password ? InputType.password : InputType.text;
         font-family: root.tamil ? Theme.font-tamil : (root.mono ? Theme.font-mono : Theme.font-body);
         font-size: root.tamil ? Theme.text-tamil : (root.mono ? Theme.text-mono : Theme.text-body);
@@ -265,9 +263,6 @@ export component SearchField inherits Rectangle {
     border-width: 1px;
     border-color: bg-touch.has-hover && root.enabled ? Theme.border-strong : Theme.border;
     clip: true;
-
-    accessible-role: text-input;
-    accessible-label: root.accessible-name;
 
     animate border-color {
         duration: Theme.motion-fast;
@@ -308,6 +303,7 @@ export component SearchField inherits Rectangle {
         text <=> root.text;
         read-only: !root.enabled;
         single-line: true;
+        accessible-label: root.accessible-name;
         font-family: Theme.font-body;
         font-size: Theme.text-body;
         color: root.enabled ? Theme.ink-primary : Theme.ink-muted;
