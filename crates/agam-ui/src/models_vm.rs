@@ -1,23 +1,20 @@
 //! Pure-Rust view-model formatters and state-mapping helpers.
 
+use std::collections::{HashMap, HashSet};
+
 use agam_core::{DictationState, RetentionPolicy};
-use agam_models::{ModelKind, ModelStatus};
+use agam_models::{ModelCatalog, ModelKind, ModelSpec, ModelStatus};
 use agam_platform::PermissionStatus;
 use chrono::{DateTime, Local, Timelike, Utc};
 
 use crate::icons::TrayVisualState;
 
-/// Default selectable ASR backend IDs surfaced in Settings and the system tray submenu.
-pub const DEFAULT_ASR_BACKENDS: &[&str] = &[
-    "whisper-base",
-    "whisper-tiny-en",
-    "whisper-tiny",
-    "whisper-base-en",
-    "whisper-small",
-    "whisper-turbo",
-    "cloud-openai",
-    "cloud-deepgram",
-];
+/// Temporary compatibility slice for `UiConfig::default()` until `lib.rs` switches to
+/// [`default_asr_backends`]. Callers should prefer deriving backend IDs from [`ModelCatalog`].
+pub const DEFAULT_ASR_BACKENDS: &[&str] = &[];
+
+/// Cloud ASR backend IDs surfaced alongside local catalog models.
+pub const CLOUD_ASR_BACKENDS: &[&str] = &["cloud-openai", "cloud-deepgram"];
 
 /// Default selectable LLM refiner backend IDs surfaced in Settings and the system tray submenu.
 pub const DEFAULT_LLM_BACKENDS: &[&str] = &["rules", "off", "ollama", "openai_compat", "gemini"];
@@ -25,6 +22,551 @@ pub const DEFAULT_LLM_BACKENDS: &[&str] = &["rules", "off", "ollama", "openai_co
 /// One-click push-to-talk presets surfaced in Settings and Onboarding.
 /// Order matches [`preset_to_binding`] and [`binding_to_preset_index`].
 pub const SHORTCUT_PRESETS: &[&str] = &["Ctrl + Win", "Hold Caps Lock", "Hold Alt", "Custom"];
+
+/// Normalized engine family used for badges and descriptor-driven UI behavior.
+///
+/// Mirrors the confirmed TinyASR contract in `docs/redesign/ASR_UI_CONTRACT.md`:
+/// `"tinyasr" | "whisper" | "sherpa" | "cloud" | "vad" | "lid" | "punctuation" | "diarization"`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum EngineKind {
+    TinyAsr,
+    Whisper,
+    Sherpa,
+    Cloud,
+    Vad,
+    Lid,
+    Punctuation,
+    Diarization,
+    Llm,
+    Other,
+}
+
+impl EngineKind {
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "tinyasr" => Some(Self::TinyAsr),
+            "whisper" => Some(Self::Whisper),
+            "sherpa" => Some(Self::Sherpa),
+            "cloud" => Some(Self::Cloud),
+            "vad" => Some(Self::Vad),
+            "lid" => Some(Self::Lid),
+            "punctuation" | "punct" => Some(Self::Punctuation),
+            "diarization" | "diar" => Some(Self::Diarization),
+            "llm" => Some(Self::Llm),
+            _ => None,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::TinyAsr => "tinyasr",
+            Self::Whisper => "whisper",
+            Self::Sherpa => "sherpa",
+            Self::Cloud => "cloud",
+            Self::Vad => "vad",
+            Self::Lid => "lid",
+            Self::Punctuation => "punctuation",
+            Self::Diarization => "diarization",
+            Self::Llm => "llm",
+            Self::Other => "other",
+        }
+    }
+
+    pub fn badge_label(self) -> &'static str {
+        match self {
+            Self::TinyAsr => "TinyASR",
+            Self::Whisper => "Whisper",
+            Self::Sherpa => "Sherpa",
+            Self::Cloud => "Cloud",
+            Self::Vad => "VAD",
+            Self::Lid => "LID",
+            Self::Punctuation => "Punct",
+            Self::Diarization => "Diar",
+            Self::Llm => "LLM",
+            Self::Other => "Model",
+        }
+    }
+}
+
+/// UI lifecycle state for a model row (per `ASR_UI_CONTRACT.md` §1.2).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ModelUiState {
+    Available,
+    Downloading,
+    Verifying,
+    Installed,
+    Active,
+    Failed,
+}
+
+impl ModelUiState {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Available => "available",
+            Self::Downloading => "downloading",
+            Self::Verifying => "verifying",
+            Self::Installed => "installed",
+            Self::Active => "active",
+            Self::Failed => "failed",
+        }
+    }
+}
+
+/// Download phase reported by `agam_models::DownloadProgress` once TinyASR merges.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum UiDownloadPhase {
+    #[default]
+    Downloading,
+    Verifying,
+    Unpacking,
+}
+
+impl UiDownloadPhase {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Downloading => "Downloading",
+            Self::Verifying => "Verifying…",
+            Self::Unpacking => "Unpacking…",
+        }
+    }
+}
+
+/// Clean adapter seam for the additive `ModelSpec` fields confirmed in `ASR_UI_CONTRACT.md` (#15).
+///
+/// On clean `main`, these fields are populated with empty/default values and inferred from the
+/// descriptor's `kind` / `id` prefix. Once `feat/tinyasr-integration` merges into `agam-models`,
+/// populate this struct directly from `spec.{engine_kind, streaming, compression, requires,
+/// archive_size_bytes}` with zero changes to downstream view-model or Slint code.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ModelDescriptorExtras {
+    pub engine_kind: Option<String>,
+    pub streaming: Option<bool>,
+    pub compression: Option<String>,
+    pub requires: Vec<String>,
+    pub archive_size_bytes: u64,
+    pub speed_label: Option<String>,
+    pub accuracy_label: Option<String>,
+}
+
+/// Descriptor-driven view model for a single row in Settings → Models.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ModelDescriptorView {
+    pub id: String,
+    pub display_name: String,
+    pub kind: ModelKind,
+    pub kind_label: &'static str,
+    pub engine_kind: EngineKind,
+    pub engine_badge: &'static str,
+    pub languages: Vec<String>,
+    pub language_group: &'static str,
+    pub languages_label: String,
+    pub show_group_header: bool,
+    pub download_size_bytes: u64,
+    pub size_label: String,
+    pub disk_size_label: String,
+    pub streaming: bool,
+    pub speed_label: String,
+    pub accuracy_label: String,
+    pub requires_label: String,
+    pub recommended: bool,
+    pub experimental: bool,
+    pub state: ModelUiState,
+    pub status_label: String,
+    pub error_message: String,
+    pub progress: f32,
+    pub can_activate: bool,
+    pub can_delete: bool,
+}
+
+/// Build the default list of ASR backend IDs directly from the embedded [`ModelCatalog`]
+/// plus known cloud ASR backends (no hard-coded local model IDs).
+pub fn default_asr_backends() -> Vec<String> {
+    match ModelCatalog::embedded() {
+        Ok(cat) => catalog_asr_backend_ids(&cat),
+        Err(_) => CLOUD_ASR_BACKENDS.iter().map(|s| (*s).to_string()).collect(),
+    }
+}
+
+/// Extract selectable ASR backend IDs from a [`ModelCatalog`] (non-experimental first,
+/// recommended first, then experimental), followed by cloud backends.
+pub fn catalog_asr_backend_ids(catalog: &ModelCatalog) -> Vec<String> {
+    let mut specs: Vec<&ModelSpec> = catalog.by_kind(ModelKind::Asr);
+    specs.sort_by_key(|s| (s.experimental, !s.recommended, s.size_bytes, s.id.as_str()));
+    let mut out: Vec<String> = specs.into_iter().map(|s| s.id.clone()).collect();
+    for cloud in CLOUD_ASR_BACKENDS {
+        if !out.iter().any(|existing| existing == cloud) {
+            out.push((*cloud).to_string());
+        }
+    }
+    out
+}
+
+/// Return the catalog's recommended non-experimental ASR model ID, if any.
+pub fn recommended_asr_id(catalog: &ModelCatalog) -> Option<String> {
+    catalog
+        .recommended(ModelKind::Asr)
+        .map(|spec| spec.id.clone())
+}
+
+/// Infer the [`EngineKind`] for a model descriptor, honoring explicit `extras.engine_kind` first.
+pub fn infer_engine_kind(spec: &ModelSpec, extras: &ModelDescriptorExtras) -> EngineKind {
+    if let Some(raw) = extras.engine_kind.as_deref()
+        && let Some(kind) = EngineKind::parse(raw)
+    {
+        return kind;
+    }
+    match spec.kind {
+        ModelKind::Vad => {
+            if spec.id.starts_with("tinyasr-lid") || spec.id.starts_with("tinylid") {
+                EngineKind::Lid
+            } else {
+                EngineKind::Vad
+            }
+        }
+        ModelKind::Punctuation => EngineKind::Punctuation,
+        ModelKind::Diarization => EngineKind::Diarization,
+        ModelKind::Llm => EngineKind::Llm,
+        ModelKind::Asr => infer_engine_kind_from_id(&spec.id),
+    }
+}
+
+/// Infer [`EngineKind`] purely from family prefix when a descriptor omits `engine_kind`.
+pub fn infer_engine_kind_from_id(id: &str) -> EngineKind {
+    let lower = id.trim().to_ascii_lowercase();
+    if lower.starts_with("tinyasr-") || lower == "tinyasr" {
+        EngineKind::TinyAsr
+    } else if lower.starts_with("whisper-") || lower == "whisper" {
+        EngineKind::Whisper
+    } else if lower.starts_with("sherpa-") {
+        EngineKind::Sherpa
+    } else if lower.starts_with("cloud-") {
+        EngineKind::Cloud
+    } else {
+        EngineKind::Other
+    }
+}
+
+/// Determine whether a model supports live streaming partials.
+///
+/// Honors runtime `active_asr_streaming` for the active backend, then `extras.streaming`
+/// from the descriptor, and finally falls back to family knowledge (`TinyAsr`).
+pub fn infer_streaming(
+    spec: &ModelSpec,
+    engine_kind: EngineKind,
+    extras: &ModelDescriptorExtras,
+    active_asr: &str,
+    active_asr_streaming: Option<bool>,
+) -> bool {
+    if spec.kind != ModelKind::Asr {
+        return false;
+    }
+    if spec.id == active_asr
+        && let Some(live) = active_asr_streaming
+    {
+        return live;
+    }
+    if let Some(desc_streaming) = extras.streaming {
+        return desc_streaming;
+    }
+    matches!(engine_kind, EngineKind::TinyAsr)
+}
+
+/// Group label for organizing models on the Models screen.
+pub fn language_group_for(spec: &ModelSpec) -> &'static str {
+    if spec.kind != ModelKind::Asr {
+        return "Supporting Models";
+    }
+    if spec.languages.len() == 1 && spec.languages[0].eq_ignore_ascii_case("en") {
+        return "English";
+    }
+    if spec
+        .languages
+        .iter()
+        .any(|l| l.eq_ignore_ascii_case("ta") || l.to_ascii_lowercase().starts_with("ta-"))
+    {
+        return "Tamil & South Indian";
+    }
+    if spec
+        .languages
+        .iter()
+        .any(|l| l.eq_ignore_ascii_case("hi") || l.to_ascii_lowercase().starts_with("hi-"))
+    {
+        return "Hindi & Devanagari";
+    }
+    if spec
+        .languages
+        .iter()
+        .any(|l| l.eq_ignore_ascii_case("gu") || l.eq_ignore_ascii_case("bn"))
+    {
+        return "Indic";
+    }
+    if spec.languages.iter().any(|l| l.eq_ignore_ascii_case("mul")) || spec.languages.len() > 4 {
+        return "Multilingual";
+    }
+    if spec.languages.iter().any(|l| {
+        matches!(
+            l.to_ascii_lowercase().as_str(),
+            "es" | "it" | "pt" | "fr" | "de"
+        )
+    }) {
+        return "European";
+    }
+    "Multilingual"
+}
+
+fn language_group_order(group: &str) -> u8 {
+    match group {
+        "English" => 0,
+        "Tamil & South Indian" => 1,
+        "Multilingual" => 2,
+        "Hindi & Devanagari" => 3,
+        "Indic" => 4,
+        "European" => 5,
+        "Supporting Models" => 6,
+        _ => 7,
+    }
+}
+
+/// Format a model's language list into a compact meta string.
+pub fn format_languages_label(languages: &[String]) -> String {
+    if languages.is_empty() {
+        return "—".to_string();
+    }
+    if languages.iter().any(|l| l.eq_ignore_ascii_case("mul")) {
+        return "Multilingual".to_string();
+    }
+    if languages.len() > 5 {
+        return format!("{} languages", languages.len());
+    }
+    let mut seen = HashSet::new();
+    let mut parts = Vec::new();
+    for lang in languages {
+        let base = lang
+            .split(['-', '_'])
+            .next()
+            .unwrap_or(lang)
+            .to_ascii_uppercase();
+        if !base.is_empty() && seen.insert(base.clone()) {
+            parts.push(base);
+        }
+    }
+    if parts.is_empty() {
+        "—".to_string()
+    } else {
+        parts.join(" · ")
+    }
+}
+
+/// Format optional dependency list (e.g. TinyASR's `requires = ["silero-vad-v5"]`).
+pub fn format_requires_label(requires: &[String], catalog: &ModelCatalog) -> String {
+    if requires.is_empty() {
+        return String::new();
+    }
+    let names: Vec<String> = requires
+        .iter()
+        .map(|dep_id| {
+            catalog
+                .by_id(dep_id)
+                .map(|s| format!("{} ({})", s.display_name, format_bytes(s.size_bytes)))
+                .unwrap_or_else(|| dep_id.clone())
+        })
+        .collect();
+    format!("Includes {}", names.join(", "))
+}
+
+/// Build the sorted, grouped list of [`ModelDescriptorView`] entries for Settings → Models.
+#[allow(clippy::too_many_arguments)]
+pub fn build_model_descriptors<F>(
+    catalog: &ModelCatalog,
+    statuses: &HashMap<String, ModelStatus>,
+    download_phases: &HashMap<String, UiDownloadPhase>,
+    failed_errors: &HashMap<String, String>,
+    active_asr: &str,
+    active_asr_streaming: Option<bool>,
+    mut extras_for: F,
+) -> Vec<ModelDescriptorView>
+where
+    F: FnMut(&ModelSpec) -> ModelDescriptorExtras,
+{
+    let mut rows: Vec<(u8, bool, bool, u64, String, ModelDescriptorView)> = catalog
+        .all()
+        .iter()
+        .map(|spec| {
+            let extras = extras_for(spec);
+            let engine_kind = infer_engine_kind(spec, &extras);
+            let streaming =
+                infer_streaming(spec, engine_kind, &extras, active_asr, active_asr_streaming);
+            let group = language_group_for(spec);
+            let group_ord = language_group_order(group);
+            let download_size = if extras.archive_size_bytes > 0 {
+                extras.archive_size_bytes
+            } else {
+                spec.size_bytes
+            };
+
+            let status = statuses
+                .get(&spec.id)
+                .cloned()
+                .unwrap_or(ModelStatus::NotInstalled);
+            let phase = download_phases.get(&spec.id).copied();
+            let err_override = failed_errors.get(&spec.id).cloned();
+
+            let (state, status_label, progress, error_message, disk_bytes) =
+                resolve_model_ui_state(
+                    spec,
+                    &status,
+                    phase,
+                    err_override,
+                    active_asr,
+                    download_size,
+                );
+
+            let is_installed = matches!(state, ModelUiState::Installed | ModelUiState::Active);
+            let is_active = state == ModelUiState::Active;
+            let is_failed = state == ModelUiState::Failed;
+
+            let speed_label = extras.speed_label.clone().unwrap_or_default();
+            let accuracy_label = extras.accuracy_label.clone().unwrap_or_default();
+            let requires_label = format_requires_label(&extras.requires, catalog);
+            let disk_size_label = if disk_bytes > 0 && disk_bytes != download_size {
+                format_bytes(disk_bytes)
+            } else {
+                String::new()
+            };
+
+            let view = ModelDescriptorView {
+                id: spec.id.clone(),
+                display_name: spec.display_name.clone(),
+                kind: spec.kind,
+                kind_label: model_kind_label(spec.kind),
+                engine_kind,
+                engine_badge: engine_kind.badge_label(),
+                languages: spec.languages.clone(),
+                language_group: group,
+                languages_label: format_languages_label(&spec.languages),
+                show_group_header: false,
+                download_size_bytes: download_size,
+                size_label: format_bytes(download_size),
+                disk_size_label,
+                streaming,
+                speed_label,
+                accuracy_label,
+                requires_label,
+                recommended: spec.recommended && !spec.experimental,
+                experimental: spec.experimental,
+                state,
+                status_label,
+                error_message,
+                progress,
+                can_activate: spec.kind == ModelKind::Asr && is_installed && !is_active,
+                can_delete: is_installed || is_failed,
+            };
+
+            (
+                group_ord,
+                spec.experimental,
+                !view.recommended,
+                download_size,
+                spec.id.clone(),
+                view,
+            )
+        })
+        .collect();
+
+    rows.sort_by(|a, b| (a.0, a.1, a.2, a.3, &a.4).cmp(&(b.0, b.1, b.2, b.3, &b.4)));
+
+    let mut out = Vec::with_capacity(rows.len());
+    let mut prev_group: Option<&'static str> = None;
+    for (_, _, _, _, _, mut view) in rows {
+        if prev_group != Some(view.language_group) {
+            view.show_group_header = true;
+            prev_group = Some(view.language_group);
+        }
+        out.push(view);
+    }
+    out
+}
+
+fn resolve_model_ui_state(
+    spec: &ModelSpec,
+    status: &ModelStatus,
+    phase: Option<UiDownloadPhase>,
+    err_override: Option<String>,
+    active_asr: &str,
+    fallback_total: u64,
+) -> (ModelUiState, String, f32, String, u64) {
+    if let Some(err) = err_override {
+        return (ModelUiState::Failed, "Failed".to_string(), 0.0, err, 0);
+    }
+    if matches!(phase, Some(UiDownloadPhase::Verifying)) {
+        return (
+            ModelUiState::Verifying,
+            "Verifying…".to_string(),
+            1.0,
+            String::new(),
+            0,
+        );
+    }
+    if matches!(phase, Some(UiDownloadPhase::Unpacking)) {
+        return (
+            ModelUiState::Verifying,
+            "Unpacking…".to_string(),
+            1.0,
+            String::new(),
+            0,
+        );
+    }
+    match status {
+        ModelStatus::Downloading { downloaded, total } => {
+            let denom = total.filter(|&t| t > 0).unwrap_or(fallback_total);
+            let frac = if denom > 0 {
+                (*downloaded as f64 / denom as f64).clamp(0.0, 1.0) as f32
+            } else {
+                0.0
+            };
+            (
+                ModelUiState::Downloading,
+                format!("Downloading {:.0}%", frac * 100.0),
+                frac,
+                String::new(),
+                0,
+            )
+        }
+        ModelStatus::Installed { size_bytes, .. } => {
+            if spec.kind == ModelKind::Asr && spec.id == active_asr {
+                (
+                    ModelUiState::Active,
+                    "Active".to_string(),
+                    1.0,
+                    String::new(),
+                    *size_bytes,
+                )
+            } else {
+                (
+                    ModelUiState::Installed,
+                    "Installed".to_string(),
+                    1.0,
+                    String::new(),
+                    *size_bytes,
+                )
+            }
+        }
+        ModelStatus::Corrupt { reason } => (
+            ModelUiState::Failed,
+            "Failed".to_string(),
+            0.0,
+            reason.clone(),
+            0,
+        ),
+        ModelStatus::NotInstalled => (
+            ModelUiState::Available,
+            "Available".to_string(),
+            0.0,
+            String::new(),
+            0,
+        ),
+    }
+}
 
 /// Map a preset selector index to its canonical hotkey binding string.
 /// Returns `None` for the `Custom` option (`3` or out of range).
@@ -162,7 +704,7 @@ pub fn format_short_time_ms(ts_ms: i64) -> String {
     dt.with_timezone(&Local).format("%H:%M").to_string()
 }
 
-/// Return the compact pill state color key and label for overlay pill rendering checks.
+/// Return parsed shortcut keycap labels for rendering hotkey hints.
 pub fn parse_shortcut_keycaps(binding: &str) -> Vec<String> {
     let trimmed = binding.trim();
     if trimmed.is_empty() {
@@ -198,21 +740,14 @@ pub fn format_shortcut_display(binding: &str) -> String {
     parse_shortcut_keycaps(binding).join(" + ")
 }
 
-/// Return a compact monospace engine + optional latency tag (e.g. `"parakeet · 410ms"`).
+/// Return a compact monospace engine + optional latency tag derived purely by family prefix
+/// (no hard-coded individual model IDs).
 pub fn format_engine_tag(asr: &str, latency_ms: Option<i64>) -> String {
-    let compact = match asr.trim() {
-        "sherpa-parakeet" => "parakeet",
-        "sherpa-moonshine-base" => "moonshine",
-        "whisper-tiny-en" => "whisper-tiny-en",
-        "whisper-tiny" => "whisper-tiny",
-        "whisper-base-en" => "whisper-base-en",
-        "whisper-turbo" => "whisper",
-        "whisper-small" => "whisper-sm",
-        "whisper-base" => "whisper-base",
-        "cloud-openai" => "openai",
-        "cloud-deepgram" => "deepgram",
-        other => other,
-    };
+    let trimmed = asr.trim();
+    let compact = trimmed
+        .strip_prefix("cloud-")
+        .or_else(|| trimmed.strip_prefix("sherpa-"))
+        .unwrap_or(trimmed);
     match latency_ms {
         Some(ms) if ms >= 0 => format!("{compact} · {ms}ms"),
         _ => compact.to_string(),
@@ -330,9 +865,38 @@ pub fn model_status_info(status: &ModelStatus) -> (String, bool, bool, bool, f32
     }
 }
 
+/// Case-insensitive substring filter for Dictionary and Snippets rows.
+pub fn matches_query(query: &str, fields: &[&str]) -> bool {
+    let q = query.trim().to_ascii_lowercase();
+    if q.is_empty() {
+        return true;
+    }
+    fields.iter().any(|f| f.to_lowercase().contains(&q))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn spec(id: &str, kind: ModelKind, langs: &[&str], size: u64, rec: bool) -> ModelSpec {
+        ModelSpec {
+            id: id.into(),
+            display_name: id.into(),
+            kind,
+            version: "1".into(),
+            download_url: "https://example.com/m".into(),
+            sha256: String::new(),
+            sha256_verified: false,
+            size_bytes: size,
+            min_vram_mb: 0,
+            license: "Apache-2.0".into(),
+            languages: langs.iter().map(|s| (*s).to_string()).collect(),
+            recommended: rec,
+            experimental: false,
+            filename: "m.bin".into(),
+            files: vec![],
+        }
+    }
 
     #[test]
     fn formatters_produce_expected_output() {
@@ -356,6 +920,96 @@ mod tests {
         assert_eq!(format_count(999), "999");
         assert_eq!(format_count(12_345), "12,345");
         assert_eq!(format_count(1_234_567), "1,234,567");
+    }
+
+    #[test]
+    fn descriptor_layer_infers_engines_streaming_and_groups() {
+        let cat = ModelCatalog::from_specs(vec![
+            spec("tinyasr-ta", ModelKind::Asr, &["ta", "te"], 38_700_000, true),
+            spec("tinyasr-en", ModelKind::Asr, &["en"], 33_400_000, true),
+            spec("whisper-sample", ModelKind::Asr, &["mul"], 140_000_000, false),
+            spec("silero-vad-v5", ModelKind::Vad, &["mul"], 2_300_000, true),
+        ]);
+
+        let mut statuses = HashMap::new();
+        statuses.insert(
+            "tinyasr-ta".into(),
+            ModelStatus::Installed {
+                path: "/m/ta".into(),
+                size_bytes: 55_000_000,
+            },
+        );
+        statuses.insert(
+            "whisper-sample".into(),
+            ModelStatus::Downloading {
+                downloaded: 35_000_000,
+                total: None,
+            },
+        );
+
+        let mut phases = HashMap::new();
+        phases.insert("silero-vad-v5".into(), UiDownloadPhase::Verifying);
+
+        let mut errors = HashMap::new();
+        errors.insert("tinyasr-en".into(), "network timeout".into());
+
+        let views = build_model_descriptors(
+            &cat,
+            &statuses,
+            &phases,
+            &errors,
+            "tinyasr-ta",
+            Some(true),
+            |s| {
+                if s.id == "tinyasr-ta" {
+                    ModelDescriptorExtras {
+                        engine_kind: Some("tinyasr".into()),
+                        streaming: Some(true),
+                        requires: vec!["silero-vad-v5".into()],
+                        archive_size_bytes: 38_700_000,
+                        speed_label: Some("Fast".into()),
+                        ..Default::default()
+                    }
+                } else {
+                    ModelDescriptorExtras::default()
+                }
+            },
+        );
+
+        assert_eq!(views.len(), 4);
+        assert!(views[0].show_group_header);
+        assert_eq!(views[0].language_group, "English");
+        assert_eq!(views[0].state, ModelUiState::Failed);
+        assert_eq!(views[0].error_message, "network timeout");
+        assert!(views[0].can_delete);
+
+        let ta = views.iter().find(|v| v.id == "tinyasr-ta").unwrap();
+        assert_eq!(ta.engine_kind, EngineKind::TinyAsr);
+        assert_eq!(ta.engine_badge, "TinyASR");
+        assert!(ta.streaming);
+        assert_eq!(ta.state, ModelUiState::Active);
+        assert!(!ta.can_activate);
+        assert!(ta.can_delete);
+        assert!(ta.requires_label.contains("silero-vad-v5"));
+        assert!(!ta.disk_size_label.is_empty());
+
+        let ws = views.iter().find(|v| v.id == "whisper-sample").unwrap();
+        assert_eq!(ws.engine_kind, EngineKind::Whisper);
+        assert!(!ws.streaming);
+        assert_eq!(ws.state, ModelUiState::Downloading);
+        assert!((ws.progress - 0.25).abs() < 1e-4);
+
+        let vad = views.iter().find(|v| v.id == "silero-vad-v5").unwrap();
+        assert_eq!(vad.state, ModelUiState::Verifying);
+        assert_eq!(vad.status_label, "Verifying…");
+    }
+
+    #[test]
+    fn default_asr_backends_comes_from_catalog() {
+        let ids = default_asr_backends();
+        assert!(ids.iter().any(|id| id == "cloud-openai"));
+        assert!(ids.iter().any(|id| id == "cloud-deepgram"));
+        assert!(ids.len() > 2);
     }
 
     #[test]
@@ -448,21 +1102,27 @@ mod tests {
     }
 
     #[test]
-    fn engine_tag_compacts_known_ids_and_formats_latency() {
+    fn engine_tag_strips_known_prefixes_and_formats_latency() {
         assert_eq!(
             format_engine_tag("sherpa-parakeet", Some(410)),
             "parakeet · 410ms"
         );
         assert_eq!(
             format_engine_tag("whisper-turbo", Some(820)),
-            "whisper · 820ms"
+            "whisper-turbo · 820ms"
         );
-        assert_eq!(
-            format_engine_tag("sherpa-moonshine-base", None),
-            "moonshine"
-        );
+        assert_eq!(format_engine_tag("cloud-deepgram", None), "deepgram");
+        assert_eq!(format_engine_tag("tinyasr-ta", Some(120)), "tinyasr-ta · 120ms");
         assert_eq!(format_engine_tag("custom-asr", Some(-1)), "custom-asr");
         assert_eq!(format_engine_tag("custom-asr", Some(0)), "custom-asr · 0ms");
+    }
+
+    #[test]
+    fn matches_query_supports_unicode_and_tamil() {
+        assert!(matches_query("", &["anything"]));
+        assert!(matches_query("agama", &["AgamAI", "notes"]));
+        assert!(matches_query("வணக்கம்", &["vanakkam", "வணக்கம் நண்பா"]));
+        assert!(!matches_query("missing", &["alpha", "beta"]));
     }
 
     #[test]
