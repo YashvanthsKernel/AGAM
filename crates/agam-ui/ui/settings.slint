@@ -30,10 +30,12 @@ component SettingsRow inherits Rectangle {
     in property <string> description: "";
     in property <bool> show-divider: true;
 
-    min-height: 48px;
+    height: max(48px, inner.preferred-height);
+    vertical-stretch: 0;
     background: transparent;
 
-    VerticalLayout {
+    inner := VerticalLayout {
+        width: parent.width;
         spacing: 0px;
 
         HorizontalLayout {
@@ -163,12 +165,15 @@ export component SettingsView inherits Rectangle {
     background: Theme.bg-canvas;
 
     HorizontalLayout {
+        width: root.width;
+        height: root.height;
         alignment: center;
         padding-left: root.gutter;
         padding-right: root.gutter;
 
         VerticalLayout {
             width: root.inner-width;
+            height: parent.height;
             padding-bottom: Theme.space-16;
             spacing: Theme.space-16;
 
@@ -205,6 +210,7 @@ export component SettingsView inherits Rectangle {
                 VerticalLayout {
                     width: root.compact-nav ? 148px : 188px;
                     horizontal-stretch: 0;
+                    alignment: start;
                     spacing: 2px;
 
                     NavRailItem {
@@ -259,9 +265,12 @@ export component SettingsView inherits Rectangle {
                 // Right settings pane
                 ScrollView {
                     horizontal-stretch: 1;
+                    vertical-stretch: 1;
+                    content-height: pane.preferred-height;
 
-                    VerticalLayout {
-                        padding-right: Theme.space-8;
+                    pane := VerticalLayout {
+                        width: parent.visible-width;
+                        padding-right: Theme.space-16;
                         padding-bottom: Theme.space-24;
                         spacing: Theme.space-24;
 
