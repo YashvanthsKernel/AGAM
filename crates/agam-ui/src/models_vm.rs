@@ -183,7 +183,10 @@ pub struct ModelDescriptorView {
 pub fn default_asr_backends() -> Vec<String> {
     match ModelCatalog::embedded() {
         Ok(cat) => catalog_asr_backend_ids(&cat),
-        Err(_) => CLOUD_ASR_BACKENDS.iter().map(|s| (*s).to_string()).collect(),
+        Err(_) => CLOUD_ASR_BACKENDS
+            .iter()
+            .map(|s| (*s).to_string())
+            .collect(),
     }
 }
 
@@ -411,15 +414,14 @@ where
             let phase = download_phases.get(&spec.id).copied();
             let err_override = failed_errors.get(&spec.id).cloned();
 
-            let (state, status_label, progress, error_message, disk_bytes) =
-                resolve_model_ui_state(
-                    spec,
-                    &status,
-                    phase,
-                    err_override,
-                    active_asr,
-                    download_size,
-                );
+            let (state, status_label, progress, error_message, disk_bytes) = resolve_model_ui_state(
+                spec,
+                &status,
+                phase,
+                err_override,
+                active_asr,
+                download_size,
+            );
 
             let is_installed = matches!(state, ModelUiState::Installed | ModelUiState::Active);
             let is_active = state == ModelUiState::Active;
@@ -925,9 +927,21 @@ mod tests {
     #[test]
     fn descriptor_layer_infers_engines_streaming_and_groups() {
         let cat = ModelCatalog::from_specs(vec![
-            spec("tinyasr-ta", ModelKind::Asr, &["ta", "te"], 38_700_000, true),
+            spec(
+                "tinyasr-ta",
+                ModelKind::Asr,
+                &["ta", "te"],
+                38_700_000,
+                true,
+            ),
             spec("tinyasr-en", ModelKind::Asr, &["en"], 33_400_000, true),
-            spec("whisper-sample", ModelKind::Asr, &["mul"], 140_000_000, false),
+            spec(
+                "whisper-sample",
+                ModelKind::Asr,
+                &["mul"],
+                140_000_000,
+                false,
+            ),
             spec("silero-vad-v5", ModelKind::Vad, &["mul"], 2_300_000, true),
         ]);
 
@@ -1112,7 +1126,10 @@ mod tests {
             "whisper-turbo · 820ms"
         );
         assert_eq!(format_engine_tag("cloud-deepgram", None), "deepgram");
-        assert_eq!(format_engine_tag("tinyasr-ta", Some(120)), "tinyasr-ta · 120ms");
+        assert_eq!(
+            format_engine_tag("tinyasr-ta", Some(120)),
+            "tinyasr-ta · 120ms"
+        );
         assert_eq!(format_engine_tag("custom-asr", Some(-1)), "custom-asr");
         assert_eq!(format_engine_tag("custom-asr", Some(0)), "custom-asr · 0ms");
     }

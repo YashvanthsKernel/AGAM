@@ -500,7 +500,12 @@ async fn dictionary_notes_polish_meetings_speakers_crud() {
             .expect("segments deleted")
             .is_empty()
     );
-    assert!(!store.delete_meeting(&meeting_id).await.expect("delete missing"));
+    assert!(
+        !store
+            .delete_meeting(&meeting_id)
+            .await
+            .expect("delete missing")
+    );
 }
 
 #[tokio::test]
