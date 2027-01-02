@@ -1,4 +1,5 @@
-// Bundled OFL-1.1 static TrueType fonts (verified sfnt=00010000, non-variable, exact OS/2 weights)
+// Agam v1.4 — "Warm Quiet Studio" design tokens.
+// Bundled OFL-1.1 static TrueType fonts (verified sfnt=00010000, non-variable, exact OS/2 weights).
 import "./fonts/Manrope-SemiBold.ttf";
 import "./fonts/Manrope-Bold.ttf";
 import "./fonts/Inter-Regular.ttf";
@@ -9,8 +10,12 @@ import "./fonts/JetBrainsMono-Regular.ttf";
 import "./fonts/JetBrainsMono-Medium.ttf";
 
 export global Theme {
-    // Theme switch (default: Light Warm Ivory #FAF9F5)
+    // Theme polarity (default: Light Warm Ivory #FAF9F5)
     in-out property <bool> dark-mode: false;
+
+    // Motion accessibility flag driven from Windows SPI_GETCLIENTAREAANIMATION.
+    // When true, all animation durations collapse to 0ms.
+    in-out property <bool> reduce-motion: false;
 
     // Agam Brand Kit core constants
     out property <color> brand-yellow: #FFEA58;
@@ -28,11 +33,12 @@ export global Theme {
     out property <color> bg-nav-active: root.dark-mode ? #2B2814 : #FFF8CE;
     out property <color> bg-subtle: root.dark-mode ? #1A1A1A : #F3F2ED;
     out property <color> bg-hover: root.dark-mode ? #242424 : #ECEBE5;
+    out property <color> bg-pressed: root.dark-mode ? #2D2D2B : #E2E1DA;
     out property <color> bg-input: root.dark-mode ? #161616 : #FFFFFF;
     out property <color> bg-track: root.dark-mode ? #222220 : #ECEBE5;
     out property <color> selection: root.dark-mode ? #2B2814 : #FFF8CE;
 
-    // Borders & hairline seams
+    // Borders & hairline seams (primary elevation mechanism)
     out property <color> border: root.dark-mode ? #2C2C2C : #E5E4DE;
     out property <color> border-strong: root.dark-mode ? #3E3E3A : #D0CFC8;
     out property <color> border-subtle: root.dark-mode ? #242424 : #ECEBE5;
@@ -47,6 +53,15 @@ export global Theme {
     out property <color> text-primary: root.ink-primary;
     out property <color> text-secondary: root.ink-secondary;
     out property <color> text-muted: root.ink-muted;
+
+    // Strict yellow usage tokens:
+    // Yellow is reserved ONLY for:
+    //   1. Primary CTA fill (always paired with #101010 ink text)
+    //   2. Listening state
+    //   3. Active nav indicator bar in dark mode
+    //   4. Dark-mode focus ring
+    out property <color> focus-ring: root.dark-mode ? #FFEA58 : #101010;
+    out property <color> nav-active-bar: root.dark-mode ? #FFEA58 : #101010;
 
     // Semantic accents (never yellow text alone on ivory!)
     out property <color> accent: root.dark-mode ? #FFEA58 : #101010;
@@ -67,6 +82,12 @@ export global Theme {
     out property <color> amber: root.dark-mode ? #B9A7FF : #5B43B8;
     out property <color> amber-soft: root.dark-mode ? #231D38 : #F1EDFF;
 
+    out property <color> info: root.dark-mode ? #B9A7FF : #5B43B8;
+    out property <color> info-soft: root.dark-mode ? #231D38 : #F1EDFF;
+
+    out property <color> warning: root.dark-mode ? #F5DE3E : #62625C;
+    out property <color> warning-soft: root.dark-mode ? #2B2814 : #FFF8CE;
+
     out property <color> success: root.dark-mode ? #49C98B : #1E6B47;
     out property <color> success-soft: root.dark-mode ? #142B20 : #E6F6EE;
 
@@ -77,6 +98,11 @@ export global Theme {
     out property <color> pill-bg: #101010;
     out property <color> pill-fg: #FAF9F5;
     out property <color> pill-muted: #B5B5AD;
+
+    // Single soft shadow reserved ONLY for overlay, popovers, and menus
+    out property <color> shadow-soft: root.dark-mode ? #00000066 : #1010101F;
+    out property <length> shadow-blur: 16px;
+    out property <length> shadow-offset-y: 4px;
 
     // High-contrast meeting speaker colors (readable in both modes)
     out property <color> speaker-0: root.dark-mode ? #FFEA58 : #101010;
@@ -93,7 +119,16 @@ export global Theme {
     out property <string> font-serif: "Manrope";
     out property <string> font-sans: "Inter";
 
-    // 4px spacing scale
+    // Strict 4px spacing scale (ONLY allowed steps: 4 / 8 / 12 / 16 / 20 / 24 / 32 / 48)
+    out property <length> space-4: 4px;
+    out property <length> space-8: 8px;
+    out property <length> space-12: 12px;
+    out property <length> space-16: 16px;
+    out property <length> space-20: 20px;
+    out property <length> space-24: 24px;
+    out property <length> space-32: 32px;
+    out property <length> space-48: 48px;
+    // Named aliases matching existing views
     out property <length> space-xs: 4px;
     out property <length> space-sm: 8px;
     out property <length> space-md: 12px;
@@ -101,17 +136,52 @@ export global Theme {
     out property <length> space-xl: 24px;
     out property <length> space-2xl: 32px;
 
-    // Radii
+    // Radii: 5 / 7 / 10 / 14 (14 is for onboarding & overlay surfaces only)
     out property <length> radius-xs: 5px;
     out property <length> radius-sm: 7px;
     out property <length> radius-md: 10px;
+    out property <length> radius-lg: 14px;
     out property <length> radius-pill: 999px;
 
-    // Typography scale
+    // Control heights & layout metrics
+    out property <length> btn-height-sm: 28px;
+    out property <length> btn-height-md: 32px;
+    out property <length> btn-height-lg: 40px; // onboarding primary only
+    out property <length> input-height: 32px;
+    out property <length> nav-item-height: 32px;
+    out property <length> page-header-height: 64px;
+    out property <length> sidebar-width: 216px;
+    out property <length> sidebar-rail-width: 64px;
+    out property <length> content-max-width: 880px;
+    out property <length> gutter-wide: 32px;
+    out property <length> gutter-narrow: 20px;
+    out property <length> icon-nav: 16px;
+    out property <length> icon-inline: 14px;
+    out property <length> focus-ring-width: 2px;
+
+    // Type scale (exact DESIGN_DIRECTION.md table)
+    out property <length> text-mono: 11px;      // JetBrains Mono 11
+    out property <length> text-meta: 12px;      // Inter 12
+    out property <length> text-body: 13px;      // Inter 13, line-height 1.45
+    out property <length> text-strong: 14px;    // Inter SemiBold 14
+    out property <length> text-section: 16px;   // Manrope SemiBold 16
+    out property <length> text-title: 22px;     // Manrope Bold 22, -0.4
+    out property <length> text-display: 32px;   // Manrope Bold 32, -0.8
+    out property <length> text-tamil: 14px;     // Noto Sans Tamil 14
+    out property <float> line-height-body: 1.45;
+    out property <length> tracking-title: -0.4px;
+    out property <length> tracking-display: -0.8px;
+    // Legacy aliases retained for view compatibility
     out property <length> text-xs: 11px;
     out property <length> text-sm: 12px;
     out property <length> text-base: 13px;
-    out property <length> text-md: 13.5px;
-    out property <length> text-lg: 18px;
-    out property <length> text-xl: 26px;
+    out property <length> text-md: 14px;
+    out property <length> text-lg: 16px;
+    out property <length> text-xl: 22px;
+
+    // Motion durations (0ms when reduce-motion is enabled; zero idle animation!)
+    out property <duration> motion-fast: root.reduce-motion ? 0ms : 120ms;     // hover & press
+    out property <duration> motion-panel: root.reduce-motion ? 0ms : 200ms;    // 180-240ms page/step transitions
+    out property <duration> motion-progress: root.reduce-motion ? 0ms : 180ms; // progress bar changes
+    out property <duration> motion-done: root.reduce-motion ? 0ms : 600ms;     // overlay Done check hold
 }

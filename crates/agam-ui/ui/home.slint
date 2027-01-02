@@ -1,23 +1,27 @@
-import { ListView, ScrollView } from "std-widgets.slint";
+import { ListView } from "std-widgets.slint";
 import { Theme } from "theme.slint";
 import {
-    ActionBtn,
+    Badge,
+    Banner,
+    Button,
+    EmptyState,
     HairlineDivider,
     Keycap,
     RowIconBtn,
-    VellumSearch,
-    VellumToggle,
+    SearchField,
+    Toast,
+    Toggle,
 } from "components.slint";
 import { HistoryItem } from "types.slint";
 
 export component HomeView inherits Rectangle {
-    in property <bool> wide-layout: true;
+    in property <bool> compact-layout: false;
     in property <string> greeting: "Good evening.";
     in property <[string]> shortcut-keycaps: ["Ctrl", "Win"];
     in property <string> shortcut-label: "Ctrl + Win";
     in property <string> words-today: "0";
+    in property <string> avg-wpm: "0";
     in property <string> streak-label: "0 days";
-    in property <string> notes-count: "0";
     in property <string> time-saved: "0s";
     in property <bool> is-active: false;
     in property <bool> asr-ready: true;
@@ -26,16 +30,26 @@ export component HomeView inherits Rectangle {
     in property <float> model-download-progress: 0.0;
     in property <string> state-label: "Ready";
 
+    // Unfinished-setup banner contract (coordinated with onboarding)
+    in property <bool> onboarding-skipped: false;
+    in property <int> onboarding-completed-steps: 0;
+    in property <int> onboarding-total-steps: 7;
+
     in property <[HistoryItem]> items;
     in-out property <string> search-query: "";
     in-out property <bool> show-archived: false;
     in property <string> status-note: "";
     in property <bool> undo-visible: false;
     in property <string> undo-message: "Dictation removed";
+    in property <int> focus-search-nonce: 0;
+
+    changed focus-search-nonce => {
+        search-box.focus-input();
+    }
 
     callback toggle-dictation();
     callback open-engines();
-    callback open-onboarding();
+    callback resume-onboarding();
     callback download-recommended-model();
     callback search-changed(string);
     callback toggle-archived(bool);
@@ -44,6 +58,7 @@ export component HomeView inherits Rectangle {
     callback archive-item(string, bool);
     callback delete-item(string);
     callback undo-delete();
+    callback dismiss-undo();
 
     public function focus-search() {
         search-box.focus-input();
@@ -51,706 +66,513 @@ export component HomeView inherits Rectangle {
 
     background: Theme.bg-canvas;
 
-    // Centered responsive content shell (max-width 1080px).
-    // Explicit x/y/width/height breaks Slint's layout-size feedback loop with `wide-layout`.
+    // Centered single-column workspace (max 880px, 32px gutters / 20px below 900px)
     HorizontalLayout {
         x: 0px;
         y: 0px;
         width: parent.width;
         height: parent.height;
-        padding-left: 20px;
-        padding-right: 20px;
-        padding-top: 22px;
-        padding-bottom: 16px;
+        padding-left: root.compact-layout ? Theme.gutter-narrow : Theme.gutter-wide;
+        padding-right: root.compact-layout ? Theme.gutter-narrow : Theme.gutter-wide;
+        padding-top: Theme.space-16;
+        padding-bottom: Theme.space-16;
         alignment: center;
 
         VerticalLayout {
             horizontal-stretch: 1;
-            max-width: 1080px;
-            spacing: 14px;
+            max-width: Theme.content-max-width;
+            spacing: 0px;
 
-            // 1. Calm masthead: personalized greeting + plain-language status pill
-            HorizontalLayout {
-                spacing: 12px;
+            // 1. Unified 64px header: greeting + real shortcut hint + status badge + Dictate CTA
+            Rectangle {
+                height: Theme.page-header-height;
+                background: transparent;
 
-                VerticalLayout {
-                    horizontal-stretch: 1;
-                    spacing: 8px;
+                HorizontalLayout {
+                    spacing: Theme.space-16;
+                    alignment: space-between;
 
-                    Text {
-                        text: root.greeting;
-                        font-family: Theme.font-heading;
-                        font-size: Theme.text-xl;
-                        font-weight: 700;
-                        letter-spacing: -0.6px;
-                        color: Theme.ink-primary;
-                        overflow: elide;
-                    }
-
-                    HorizontalLayout {
-                        spacing: 6px;
-                        alignment: start;
+                    VerticalLayout {
+                        horizontal-stretch: 1;
+                        alignment: center;
+                        spacing: Theme.space-4;
 
                         Text {
-                            text: root.is-active
-                                ? "Listening — press"
-                                : (root.wide-layout ? "What's on your mind? Hold" : "Hold");
-                            font-family: Theme.font-body;
-                            font-size: Theme.text-base;
-                            color: Theme.ink-secondary;
-                            vertical-alignment: center;
+                            text: root.greeting;
+                            font-family: Theme.font-heading;
+                            font-size: Theme.text-title;
+                            font-weight: 700;
+                            letter-spacing: Theme.tracking-title;
+                            color: Theme.ink-primary;
+                            overflow: elide;
                         }
 
-                        for key[idx] in root.shortcut-keycaps : HorizontalLayout {
-                            spacing: 6px;
+                        HorizontalLayout {
+                            spacing: Theme.space-4;
                             alignment: start;
-                            if idx > 0 : Text {
-                                text: "+";
-                                font-family: Theme.font-mono;
-                                font-size: 11px;
+
+                            Text {
+                                text: root.is-active ? "Listening — press" : "Hold";
+                                font-family: Theme.font-body;
+                                font-size: Theme.text-body;
                                 color: Theme.ink-secondary;
                                 vertical-alignment: center;
                             }
-                            Keycap { label: key; }
-                        }
 
-                        Text {
-                            text: root.is-active ? "or Stop to finish." : "to start speaking.";
-                            font-family: Theme.font-body;
-                            font-size: Theme.text-base;
-                            color: Theme.ink-secondary;
-                            vertical-alignment: center;
-                            overflow: elide;
-                        }
-                    }
-                }
-
-                // Right cluster: plain-language status pill + primary Dictate/Stop button
-                HorizontalLayout {
-                    horizontal-stretch: 0;
-                    spacing: 8px;
-                    alignment: end;
-
-                    VerticalLayout {
-                        alignment: center;
-                        Rectangle {
-                            height: 28px;
-                            border-radius: Theme.radius-pill;
-                            background: status-pill-touch.has-hover ? Theme.bg-hover : Theme.bg-surface;
-                            border-width: 1px;
-                            border-color: status-pill-touch.has-hover ? Theme.border-strong : Theme.border;
-
-                            animate background, border-color { duration: 110ms; }
-
-                            HorizontalLayout {
-                                padding-left: 11px;
-                                padding-right: 11px;
-                                spacing: 7px;
-                                alignment: center;
-
-                                VerticalLayout {
-                                    alignment: center;
-                                    Rectangle {
-                                        width: 7px;
-                                        height: 7px;
-                                        border-radius: 3.5px;
-                                        background: root.is-active ? Theme.state-listening
-                                            : (root.asr-ready ? Theme.state-success : Theme.amber);
-                                        border-width: root.is-active ? 1px : 0px;
-                                        border-color: Theme.brand-ink;
-                                    }
-                                }
-
-                                Text {
-                                    text: root.is-active ? root.state-label
-                                        : (root.asr-ready ? "On-device" : "Setup needed");
-                                    font-family: Theme.font-body;
-                                    font-size: Theme.text-xs;
-                                    font-weight: 600;
-                                    color: Theme.ink-primary;
-                                    vertical-alignment: center;
-                                }
-                            }
-
-                            status-pill-touch := TouchArea {
-                                mouse-cursor: pointer;
-                                clicked => { root.open-engines(); }
-                            }
-                        }
-                    }
-
-                    VerticalLayout {
-                        alignment: center;
-                        ActionBtn {
-                            label: root.is-active ? "Stop" : "Dictate";
-                            primary: !root.is-active;
-                            live: root.is-active;
-                            enabled: root.asr-ready || root.is-active;
-                            clicked => { root.toggle-dictation(); }
-                        }
-                    }
-                }
-            }
-
-            // 2. Compact setup banner when no local speech model is installed
-            if !root.asr-ready : Rectangle {
-                background: Theme.bg-nav-active;
-                border-radius: Theme.radius-md;
-                border-width: 1px;
-                border-color: Theme.border-strong;
-
-                VerticalLayout {
-                    padding-top: 11px;
-                    padding-bottom: 11px;
-                    padding-left: 16px;
-                    padding-right: 14px;
-                    spacing: 8px;
-
-                    HorizontalLayout {
-                        spacing: 12px;
-
-                        VerticalLayout {
-                            horizontal-stretch: 1;
-                            spacing: 2px;
-                            Text {
-                                text: root.asr-setup-message != ""
-                                    ? root.asr-setup-message
-                                    : "One step left — download your speech model";
-                                font-family: Theme.font-body;
-                                font-size: Theme.text-base;
-                                font-weight: 600;
-                                color: Theme.ink-primary;
-                                wrap: word-wrap;
-                            }
-                            Text {
-                                text: "Download Whisper Base (141 MB) for private, offline dictation on this PC.";
-                                font-family: Theme.font-body;
-                                font-size: Theme.text-xs;
-                                color: Theme.ink-secondary;
-                                wrap: word-wrap;
-                            }
-                        }
-
-                        VerticalLayout {
-                            horizontal-stretch: 0;
-                            alignment: center;
-                            HorizontalLayout {
-                                spacing: 6px;
-                                alignment: end;
-                                ActionBtn {
-                                    label: root.wide-layout ? "Browse models" : "Browse";
-                                    ghost: true;
-                                    clicked => { root.open-engines(); }
-                                }
-                                ActionBtn {
-                                    label: root.model-downloading ? "Downloading…" : "Download model";
-                                    primary: true;
-                                    enabled: !root.model-downloading;
-                                    clicked => { root.download-recommended-model(); }
-                                }
-                            }
-                        }
-                    }
-
-                    if root.model-downloading : Rectangle {
-                        height: 4px;
-                        border-radius: 2px;
-                        background: Theme.border;
-                        Rectangle {
-                            x: 0px;
-                            width: parent.width * max(0.0, min(1.0, root.model-download-progress));
-                            height: parent.height;
-                            border-radius: 2px;
-                            background: Theme.brand-ink;
-                        }
-                    }
-                }
-            }
-
-            // 3. Collapsed inline stats strip on narrower windows (< 960px)
-            if !root.wide-layout : Rectangle {
-                background: Theme.bg-surface;
-                border-radius: Theme.radius-md;
-                border-width: 1px;
-                border-color: Theme.border;
-
-                HorizontalLayout {
-                    padding-top: 9px;
-                    padding-bottom: 9px;
-                    padding-left: 14px;
-                    padding-right: 14px;
-                    spacing: 18px;
-                    alignment: start;
-
-                    HorizontalLayout {
-                        spacing: 5px;
-                        Text { text: root.words-today; font-family: Theme.font-mono; font-size: 12px; font-weight: 500; color: Theme.ink-primary; vertical-alignment: center; }
-                        Text { text: "words today"; font-family: Theme.font-body; font-size: 12px; color: Theme.ink-secondary; vertical-alignment: center; }
-                    }
-                    HorizontalLayout {
-                        spacing: 5px;
-                        Text { text: root.streak-label; font-family: Theme.font-mono; font-size: 12px; font-weight: 500; color: Theme.ink-primary; vertical-alignment: center; }
-                        Text { text: "streak"; font-family: Theme.font-body; font-size: 12px; color: Theme.ink-secondary; vertical-alignment: center; }
-                    }
-                    HorizontalLayout {
-                        spacing: 5px;
-                        Text { text: root.notes-count; font-family: Theme.font-mono; font-size: 12px; font-weight: 500; color: Theme.ink-primary; vertical-alignment: center; }
-                        Text { text: "notes"; font-family: Theme.font-body; font-size: 12px; color: Theme.ink-secondary; vertical-alignment: center; }
-                    }
-                    HorizontalLayout {
-                        spacing: 5px;
-                        Text { text: root.time-saved; font-family: Theme.font-mono; font-size: 12px; font-weight: 500; color: Theme.ink-primary; vertical-alignment: center; }
-                        Text { text: "saved"; font-family: Theme.font-body; font-size: 12px; color: Theme.ink-secondary; vertical-alignment: center; }
-                    }
-                }
-            }
-
-            // 4. Main 2-column responsive elevated-sheet workspace
-            HorizontalLayout {
-                vertical-stretch: 1;
-                spacing: 16px;
-
-                // Left 1fr elevated white/surface dictation sheet
-                Rectangle {
-                    horizontal-stretch: 1;
-                    background: Theme.bg-surface;
-                    border-radius: Theme.radius-md;
-                    border-width: 1px;
-                    border-color: Theme.border;
-                    clip: true;
-
-                    VerticalLayout {
-                        padding-top: 14px;
-                        padding-bottom: 10px;
-                        padding-left: 16px;
-                        padding-right: 16px;
-                        spacing: 0px;
-
-                        // Inline feed toolbar
-                        HorizontalLayout {
-                            padding-bottom: 11px;
-                            spacing: 10px;
-
-                            HorizontalLayout {
-                                horizontal-stretch: 1;
-                                spacing: 10px;
+                            for key[idx] in root.shortcut-keycaps : HorizontalLayout {
+                                spacing: Theme.space-4;
                                 alignment: start;
-
-                                Text {
-                                    text: root.show-archived ? "ARCHIVED"
-                                        : (root.search-query == "" ? "RECENT" : "RESULTS");
-                                    font-family: Theme.font-body;
-                                    font-size: Theme.text-xs;
-                                    font-weight: 600;
-                                    letter-spacing: 0.7px;
+                                if idx > 0 : Text {
+                                    text: "+";
+                                    font-family: Theme.font-mono;
+                                    font-size: Theme.text-mono;
                                     color: Theme.ink-secondary;
                                     vertical-alignment: center;
                                 }
+                                Keycap { label: key; }
+                            }
 
-                                if root.status-note != "" : Text {
-                                    text: root.status-note;
-                                    font-family: Theme.font-body;
-                                    font-size: Theme.text-xs;
-                                    color: Theme.success;
-                                    vertical-alignment: center;
-                                    overflow: elide;
+                            Text {
+                                text: root.is-active ? "to finish." : "to dictate anywhere.";
+                                font-family: Theme.font-body;
+                                font-size: Theme.text-body;
+                                color: Theme.ink-secondary;
+                                vertical-alignment: center;
+                                overflow: elide;
+                            }
+                        }
+                    }
+
+                    HorizontalLayout {
+                        horizontal-stretch: 0;
+                        spacing: Theme.space-8;
+                        alignment: end;
+
+                        VerticalLayout {
+                            alignment: center;
+                            Badge {
+                                label: root.is-active ? root.state-label
+                                    : (root.asr-ready ? "On-device" : "Model needed");
+                                variant: root.is-active ? "accent"
+                                    : (root.asr-ready ? "success" : "processing");
+                                mono: false;
+                            }
+                        }
+
+                        VerticalLayout {
+                            alignment: center;
+                            Button {
+                                label: root.is-active ? "Stop" : "Dictate";
+                                variant: root.is-active ? "secondary" : "primary";
+                                enabled: root.asr-ready || root.is-active;
+                                clicked => { root.toggle-dictation(); }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 2. Unfinished-setup banner when onboarding was skipped/incomplete
+            if root.onboarding-skipped : VerticalLayout {
+                padding-top: Theme.space-12;
+                Banner {
+                    tone: "warning";
+                    title: "Finish setup · " + root.onboarding-completed-steps + " of " + root.onboarding-total-steps;
+                    description: "Complete the remaining checks so dictation works reliably in every app.";
+                    action-label: "Resume setup";
+                    action-variant: "primary";
+                    action-clicked => { root.resume-onboarding(); }
+                }
+            }
+
+            // 3. Setup banner when no local speech model is ready
+            if !root.asr-ready : VerticalLayout {
+                padding-top: Theme.space-12;
+                Banner {
+                    tone: "neutral";
+                    title: root.asr-setup-message != ""
+                        ? root.asr-setup-message
+                        : "Download a speech model to start dictating";
+                    description: "Choose a model for private, on-device transcription.";
+                    progress: root.model-downloading ? root.model-download-progress : -1.0;
+                    secondary-action-label: "Browse models";
+                    action-label: root.model-downloading ? "Downloading…" : "Download model";
+                    action-variant: "primary";
+                    secondary-action-clicked => { root.open-engines(); }
+                    action-clicked => {
+                        if (!root.model-downloading) {
+                            root.download-recommended-model();
+                        }
+                    }
+                }
+            }
+
+            Rectangle { height: Theme.space-24; background: transparent; }
+
+            // 4. ONE inline stats strip with hairline dividers (NO 4 cards!)
+            HairlineDivider {}
+            HorizontalLayout {
+                height: 48px;
+                spacing: 0px;
+                alignment: start;
+
+                // Words today
+                HorizontalLayout {
+                    horizontal-stretch: 1;
+                    spacing: Theme.space-8;
+                    alignment: start;
+                    Text {
+                        text: root.words-today;
+                        font-family: Theme.font-mono;
+                        font-size: Theme.text-strong;
+                        font-weight: 500;
+                        color: Theme.ink-primary;
+                        vertical-alignment: center;
+                    }
+                    Text {
+                        text: "words today";
+                        font-family: Theme.font-body;
+                        font-size: Theme.text-meta;
+                        color: Theme.ink-secondary;
+                        vertical-alignment: center;
+                        overflow: elide;
+                    }
+                }
+
+                // Vertical divider
+                VerticalLayout {
+                    padding-top: Theme.space-12;
+                    padding-bottom: Theme.space-12;
+                    Rectangle { width: 1px; background: Theme.border; }
+                }
+
+                // Avg WPM
+                HorizontalLayout {
+                    horizontal-stretch: 1;
+                    padding-left: Theme.space-20;
+                    spacing: Theme.space-8;
+                    alignment: start;
+                    Text {
+                        text: root.avg-wpm;
+                        font-family: Theme.font-mono;
+                        font-size: Theme.text-strong;
+                        font-weight: 500;
+                        color: Theme.ink-primary;
+                        vertical-alignment: center;
+                    }
+                    Text {
+                        text: "avg WPM";
+                        font-family: Theme.font-body;
+                        font-size: Theme.text-meta;
+                        color: Theme.ink-secondary;
+                        vertical-alignment: center;
+                        overflow: elide;
+                    }
+                }
+
+                // Vertical divider
+                VerticalLayout {
+                    padding-top: Theme.space-12;
+                    padding-bottom: Theme.space-12;
+                    Rectangle { width: 1px; background: Theme.border; }
+                }
+
+                // Streak
+                HorizontalLayout {
+                    horizontal-stretch: 1;
+                    padding-left: Theme.space-20;
+                    spacing: Theme.space-8;
+                    alignment: start;
+                    Text {
+                        text: root.streak-label;
+                        font-family: Theme.font-mono;
+                        font-size: Theme.text-strong;
+                        font-weight: 500;
+                        color: Theme.ink-primary;
+                        vertical-alignment: center;
+                    }
+                    Text {
+                        text: "streak";
+                        font-family: Theme.font-body;
+                        font-size: Theme.text-meta;
+                        color: Theme.ink-secondary;
+                        vertical-alignment: center;
+                        overflow: elide;
+                    }
+                }
+
+                // Vertical divider
+                VerticalLayout {
+                    padding-top: Theme.space-12;
+                    padding-bottom: Theme.space-12;
+                    Rectangle { width: 1px; background: Theme.border; }
+                }
+
+                // Time saved
+                HorizontalLayout {
+                    horizontal-stretch: 1;
+                    padding-left: Theme.space-20;
+                    spacing: Theme.space-8;
+                    alignment: start;
+                    Text {
+                        text: root.time-saved;
+                        font-family: Theme.font-mono;
+                        font-size: Theme.text-strong;
+                        font-weight: 500;
+                        color: Theme.ink-primary;
+                        vertical-alignment: center;
+                    }
+                    Text {
+                        text: "time saved (30d)";
+                        font-family: Theme.font-body;
+                        font-size: Theme.text-meta;
+                        color: Theme.ink-secondary;
+                        vertical-alignment: center;
+                        overflow: elide;
+                    }
+                }
+            }
+            HairlineDivider {}
+
+            Rectangle { height: Theme.space-24; background: transparent; }
+
+            // 5. Recent dictations toolbar
+            HorizontalLayout {
+                height: 36px;
+                padding-bottom: Theme.space-8;
+                spacing: Theme.space-12;
+
+                HorizontalLayout {
+                    horizontal-stretch: 1;
+                    spacing: Theme.space-12;
+                    alignment: start;
+
+                    Text {
+                        text: root.show-archived ? "Archived"
+                            : (root.search-query == "" ? "Recent" : "Results");
+                        font-family: Theme.font-heading;
+                        font-size: Theme.text-section;
+                        font-weight: 600;
+                        color: Theme.ink-primary;
+                        vertical-alignment: center;
+                    }
+
+                    if root.status-note != "" : Text {
+                        text: root.status-note;
+                        font-family: Theme.font-body;
+                        font-size: Theme.text-meta;
+                        color: Theme.success;
+                        vertical-alignment: center;
+                        overflow: elide;
+                    }
+                }
+
+                HorizontalLayout {
+                    horizontal-stretch: 0;
+                    spacing: Theme.space-12;
+                    alignment: end;
+
+                    Toggle {
+                        label: "Archived";
+                        checked <=> root.show-archived;
+                        toggled(v) => { root.toggle-archived(v); }
+                    }
+
+                    search-box := SearchField {
+                        width: root.compact-layout ? 168px : 220px;
+                        placeholder: "Search… (Ctrl+F)";
+                        text <=> root.search-query;
+                        edited(q) => { root.search-changed(q); }
+                        accepted(q) => { root.search-changed(q); }
+                    }
+                }
+            }
+
+            HairlineDivider {}
+
+            // 6. Empty state: 1-line explanation + single action
+            if root.items.length == 0 : VerticalLayout {
+                vertical-stretch: 1;
+                alignment: center;
+
+                EmptyState {
+                    show-icon: root.search-query == "" && !root.show-archived;
+                    title: root.search-query == ""
+                        ? (root.show-archived ? "No archived dictations."
+                            : (root.asr-ready
+                                ? "Hold " + root.shortcut-label + " anywhere to record your first dictation."
+                                : "Download a speech model to start dictating."))
+                        : "No dictations match your search.";
+                    action-label: root.search-query != ""
+                        ? "Clear search"
+                        : (root.show-archived
+                            ? "Show recent"
+                            : (root.asr-ready ? "Start dictating" : "Browse models"));
+                    action-variant: root.search-query == "" && !root.show-archived && !root.asr-ready ? "primary" : "secondary";
+                    action-clicked => {
+                        if (root.search-query != "") {
+                            root.search-query = "";
+                            root.search-changed("");
+                        } else if (root.show-archived) {
+                            root.show-archived = false;
+                            root.toggle-archived(false);
+                        } else if (root.asr-ready) {
+                            root.toggle-dictation();
+                        } else {
+                            root.open-engines();
+                        }
+                    }
+                }
+            }
+
+            // 7. Dense hairline-separated Recent dictations list
+            if root.items.length > 0 : ListView {
+                vertical-stretch: 1;
+
+                for item in root.items : Rectangle {
+                    property <bool> play-focused: false;
+                    property <bool> any-action-focused:
+                        play-focused || copy-btn.has-focus || archive-btn.has-focus || delete-btn.has-focus;
+                    property <bool> show-actions:
+                        row-touch.has-hover || any-action-focused || item.playing;
+
+                    background: (row-touch.has-hover || any-action-focused) ? Theme.bg-subtle : transparent;
+                    border-radius: Theme.radius-xs;
+
+                    animate background {
+                        duration: Theme.motion-fast;
+                        easing: ease-out;
+                    }
+
+                    row-touch := TouchArea {}
+
+                    VerticalLayout {
+                        spacing: 0px;
+
+                        Rectangle {
+                            min-height: 58px;
+
+                            // Main content spans 100% of row width at rest (no invisible dead strip!)
+                            VerticalLayout {
+                                padding-top: Theme.space-12;
+                                padding-bottom: Theme.space-12;
+                                padding-left: Theme.space-8;
+                                padding-right: Theme.space-8;
+                                spacing: Theme.space-4;
+
+                                HorizontalLayout {
+                                    spacing: Theme.space-8;
+                                    alignment: start;
+
+                                    Text {
+                                        text: item.app-name != "" ? item.app-name : "Agam";
+                                        font-family: Theme.font-body;
+                                        font-size: Theme.text-meta;
+                                        font-weight: 600;
+                                        color: Theme.ink-secondary;
+                                        vertical-alignment: center;
+                                        overflow: elide;
+                                    }
+
+                                    Text {
+                                        text: "·";
+                                        font-family: Theme.font-body;
+                                        font-size: Theme.text-meta;
+                                        color: Theme.ink-muted;
+                                        vertical-alignment: center;
+                                    }
+
+                                    Text {
+                                        text: item.short-time;
+                                        font-family: Theme.font-mono;
+                                        font-size: Theme.text-mono;
+                                        color: Theme.ink-secondary;
+                                        vertical-alignment: center;
+                                    }
+                                }
+
+                                // Clipped 2-line preview so dense rows stay scannable
+                                Rectangle {
+                                    max-height: 38px;
+                                    clip: true;
+
+                                    Text {
+                                        width: parent.width;
+                                        text: item.text;
+                                        font-family: Theme.font-body;
+                                        font-size: Theme.text-body;
+                                        color: Theme.ink-primary;
+                                        wrap: word-wrap;
+                                        overflow: elide;
+                                    }
                                 }
                             }
 
-                            HorizontalLayout {
-                                horizontal-stretch: 0;
-                                spacing: 8px;
-                                alignment: end;
+                            // Floating hover- & keyboard-focus-revealed actions (zero width reserved at rest!)
+                            Rectangle {
+                                x: parent.width - self.width - Theme.space-4;
+                                y: Theme.space-8;
+                                height: 32px;
+                                border-radius: Theme.radius-sm;
+                                background: show-actions ? Theme.bg-subtle : transparent;
+                                border-width: show-actions ? 1px : 0px;
+                                border-color: Theme.border;
+                                opacity: show-actions ? 1.0 : 0.0;
 
-                                VellumToggle {
-                                    label: "Archived";
-                                    checked <=> root.show-archived;
-                                    toggled(v) => { root.toggle-archived(v); }
+                                animate opacity {
+                                    duration: Theme.motion-fast;
+                                    easing: ease-out;
                                 }
 
-                                search-box := VellumSearch {
-                                    width: root.wide-layout ? 180px : 156px;
-                                    placeholder: "Search… (Ctrl+F)";
-                                    text <=> root.search-query;
-                                    edited(q) => { root.search-changed(q); }
-                                    accepted(q) => { root.search-changed(q); }
+                                HorizontalLayout {
+                                    padding-left: 2px;
+                                    padding-right: 2px;
+                                    spacing: 2px;
+                                    alignment: center;
+
+                                    copy-btn := RowIconBtn {
+                                        icon: @image-url("icons/copy.svg");
+                                        accessible-name: "Copy dictation";
+                                        clicked => { root.copy-item(item.text); }
+                                    }
+                                    if item.has-audio : RowIconBtn {
+                                        icon: item.playing
+                                            ? @image-url("icons/stop.svg")
+                                            : @image-url("icons/play.svg");
+                                        active: item.playing;
+                                        accessible-name: item.playing ? "Stop playback" : "Replay recording";
+                                        focus-changed(f) => { play-focused = f; }
+                                        clicked => { root.play-audio(item.id); }
+                                    }
+                                    archive-btn := RowIconBtn {
+                                        icon: @image-url("icons/archive.svg");
+                                        active: item.archived;
+                                        accessible-name: item.archived ? "Restore dictation" : "Archive dictation";
+                                        clicked => { root.archive-item(item.id, !item.archived); }
+                                    }
+                                    delete-btn := RowIconBtn {
+                                        icon: @image-url("icons/trash.svg");
+                                        danger: true;
+                                        accessible-name: "Delete dictation";
+                                        clicked => { root.delete-item(item.id); }
+                                    }
                                 }
                             }
                         }
 
                         HairlineDivider {}
-
-                        // Calm empty state with clean-room spiral mark
-                        if root.items.length == 0 : VerticalLayout {
-                            vertical-stretch: 1;
-                            alignment: center;
-                            padding-top: 32px;
-                            padding-bottom: 32px;
-                            padding-left: 24px;
-                            padding-right: 24px;
-                            spacing: 12px;
-
-                            HorizontalLayout {
-                                alignment: center;
-                                Image {
-                                    width: 64px;
-                                    height: 64px;
-                                    source: @image-url("icons/spiral-empty.svg");
-                                    colorize: Theme.ink-primary;
-                                    opacity: 0.18;
-                                    image-fit: contain;
-                                }
-                            }
-
-                            VerticalLayout {
-                                spacing: 4px;
-                                Text {
-                                    text: root.search-query == ""
-                                        ? (root.show-archived ? "No archived dictations"
-                                            : (root.asr-ready ? "Ready when you are" : "One quick download away"))
-                                        : "No matching dictations";
-                                    font-family: Theme.font-heading;
-                                    font-size: 16px;
-                                    font-weight: 600;
-                                    color: Theme.ink-primary;
-                                    horizontal-alignment: center;
-                                }
-                                Text {
-                                    text: root.search-query == "" && !root.show-archived
-                                        ? (root.asr-ready
-                                            ? "Hold " + root.shortcut-label + " anywhere or tap Dictate. Everything stays on this PC."
-                                            : "Click Download model above to set up private offline dictation.")
-                                        : "Try another keyword or switch off Archived.";
-                                    font-family: Theme.font-body;
-                                    font-size: Theme.text-sm;
-                                    color: Theme.ink-secondary;
-                                    horizontal-alignment: center;
-                                    wrap: word-wrap;
-                                }
-                            }
-
-                            if root.search-query == "" && !root.show-archived : HorizontalLayout {
-                                padding-top: 6px;
-                                spacing: 8px;
-                                alignment: center;
-
-                                ActionBtn {
-                                    label: "Start first dictation";
-                                    primary: true;
-                                    enabled: root.asr-ready;
-                                    clicked => { root.toggle-dictation(); }
-                                }
-                                ActionBtn {
-                                    label: "Take guided setup";
-                                    ghost: true;
-                                    clicked => { root.open-onboarding(); }
-                                }
-                            }
-                        }
-
-                        // Dynamic-height dictation feed (no fixed 82px clip!)
-                        if root.items.length > 0 : ListView {
-                            vertical-stretch: 1;
-
-                            for item in root.items : Rectangle {
-                                property <bool> play-focused: false;
-                                property <bool> any-action-focused:
-                                    play-focused || copy-btn.has-focus || archive-btn.has-focus || delete-btn.has-focus;
-                                property <bool> show-actions:
-                                    row-touch.has-hover || any-action-focused || item.playing;
-                                background: (row-touch.has-hover || any-action-focused) ? Theme.bg-subtle : transparent;
-                                border-radius: Theme.radius-xs;
-
-                                animate background { duration: 100ms; }
-
-                                row-touch := TouchArea {}
-
-                                VerticalLayout {
-                                    padding-top: 12px;
-                                    padding-bottom: 12px;
-                                    padding-left: 8px;
-                                    padding-right: 6px;
-                                    spacing: 6px;
-
-                                    HorizontalLayout {
-                                        spacing: 12px;
-
-                                        // Monospace timestamp column
-                                        VerticalLayout {
-                                            width: 48px;
-                                            horizontal-stretch: 0;
-                                            alignment: start;
-                                            padding-top: 2px;
-                                            Text {
-                                                text: item.short-time;
-                                                font-family: Theme.font-mono;
-                                                font-size: 11px;
-                                                color: Theme.ink-secondary;
-                                            }
-                                        }
-
-                                        // Wrapped dictation prose + quiet optional app context
-                                        VerticalLayout {
-                                            horizontal-stretch: 1;
-                                            spacing: 4px;
-
-                                            Text {
-                                                text: item.text;
-                                                font-family: Theme.font-body;
-                                                font-size: 13.5px;
-                                                color: Theme.ink-primary;
-                                                wrap: word-wrap;
-                                            }
-
-                                            if item.app-name != "" : Text {
-                                                text: item.app-name;
-                                                font-family: Theme.font-body;
-                                                font-size: 11px;
-                                                color: Theme.ink-secondary;
-                                                overflow: elide;
-                                            }
-                                        }
-
-                                        // Hover- & keyboard-focus-revealed monochrome 28x28 SVG icon actions
-                                        HorizontalLayout {
-                                            horizontal-stretch: 0;
-                                            spacing: 2px;
-                                            alignment: end;
-                                            opacity: show-actions ? 1.0 : 0.0;
-
-                                            animate opacity { duration: 110ms; }
-
-                                            if item.has-audio : RowIconBtn {
-                                                icon: item.playing
-                                                    ? @image-url("icons/stop.svg")
-                                                    : @image-url("icons/play.svg");
-                                                active: item.playing;
-                                                accessible-name: item.playing ? "Stop playback" : "Play recording";
-                                                focus-changed(f) => { play-focused = f; }
-                                                clicked => { root.play-audio(item.id); }
-                                            }
-                                            copy-btn := RowIconBtn {
-                                                icon: @image-url("icons/copy.svg");
-                                                accessible-name: "Copy dictation";
-                                                clicked => { root.copy-item(item.text); }
-                                            }
-                                            archive-btn := RowIconBtn {
-                                                icon: @image-url("icons/archive.svg");
-                                                active: item.archived;
-                                                accessible-name: item.archived ? "Restore dictation" : "Archive dictation";
-                                                clicked => { root.archive-item(item.id, !item.archived); }
-                                            }
-                                            Rectangle { width: 6px; background: transparent; }
-                                            delete-btn := RowIconBtn {
-                                                icon: @image-url("icons/trash.svg");
-                                                danger: true;
-                                                accessible-name: "Delete dictation";
-                                                clicked => { root.delete-item(item.id); }
-                                            }
-                                        }
-                                    }
-
-                                    Rectangle {
-                                        height: 1px;
-                                        background: Theme.border-subtle;
-                                    }
-                                }
-                            }
-                        }
-
-                        // Undo delete toast bar (6s soft window)
-                        if root.undo-visible : Rectangle {
-                            height: 40px;
-                            border-radius: Theme.radius-sm;
-                            background: Theme.brand-ink;
-
-                            HorizontalLayout {
-                                padding-left: 14px;
-                                padding-right: 10px;
-                                spacing: 12px;
-                                alignment: space-between;
-
-                                Text {
-                                    text: root.undo-message;
-                                    font-family: Theme.font-body;
-                                    font-size: Theme.text-sm;
-                                    color: Theme.brand-ivory;
-                                    vertical-alignment: center;
-                                }
-
-                                VerticalLayout {
-                                    alignment: center;
-                                    Rectangle {
-                                        height: 26px;
-                                        border-radius: Theme.radius-xs;
-                                        background: undo-touch.has-hover ? Theme.brand-yellow-hover : Theme.brand-yellow;
-
-                                        HorizontalLayout {
-                                            padding-left: 12px;
-                                            padding-right: 12px;
-                                            alignment: center;
-                                            Text {
-                                                text: "Undo";
-                                                font-family: Theme.font-body;
-                                                font-size: Theme.text-xs;
-                                                font-weight: 600;
-                                                color: Theme.brand-ink;
-                                                vertical-alignment: center;
-                                            }
-                                        }
-
-                                        undo-touch := TouchArea {
-                                            mouse-cursor: pointer;
-                                            clicked => { root.undo-delete(); }
-                                        }
-                                    }
-                                }
-                            }
-                        }
                     }
                 }
+            }
 
-                // Right 220px calm summary rail (desktop >= 960px window)
-                if root.wide-layout : ScrollView {
-                    width: 220px;
-                    horizontal-stretch: 0;
-
-                    VerticalLayout {
-                        spacing: 12px;
-                        alignment: start;
-
-                        // Card 1: Quiet Activity Summary
-                        Rectangle {
-                            background: Theme.bg-surface;
-                            border-radius: Theme.radius-md;
-                            border-width: 1px;
-                            border-color: Theme.border;
-
-                            VerticalLayout {
-                                padding: 16px;
-                                spacing: 12px;
-
-                                Text {
-                                    text: "TODAY AT A GLANCE";
-                                    font-family: Theme.font-body;
-                                    font-size: 10.5px;
-                                    font-weight: 600;
-                                    letter-spacing: 0.7px;
-                                    color: Theme.ink-secondary;
-                                }
-
-                                VerticalLayout {
-                                    spacing: 10px;
-
-                                    HorizontalLayout {
-                                        alignment: space-between;
-                                        Text { text: "Words today"; font-family: Theme.font-body; font-size: Theme.text-sm; color: Theme.ink-secondary; }
-                                        Text { text: root.words-today; font-family: Theme.font-mono; font-size: Theme.text-sm; font-weight: 500; color: Theme.ink-primary; }
-                                    }
-                                    HairlineDivider {}
-                                    HorizontalLayout {
-                                        alignment: space-between;
-                                        Text { text: "Streak"; font-family: Theme.font-body; font-size: Theme.text-sm; color: Theme.ink-secondary; }
-                                        Text { text: root.streak-label; font-family: Theme.font-mono; font-size: Theme.text-sm; font-weight: 500; color: Theme.ink-primary; }
-                                    }
-                                    HairlineDivider {}
-                                    HorizontalLayout {
-                                        alignment: space-between;
-                                        Text { text: "Notes recorded"; font-family: Theme.font-body; font-size: Theme.text-sm; color: Theme.ink-secondary; }
-                                        Text { text: root.notes-count; font-family: Theme.font-mono; font-size: Theme.text-sm; font-weight: 500; color: Theme.ink-primary; }
-                                    }
-                                    HairlineDivider {}
-                                    HorizontalLayout {
-                                        alignment: space-between;
-                                        Text { text: "Time saved"; font-family: Theme.font-body; font-size: Theme.text-sm; color: Theme.ink-secondary; }
-                                        Text { text: root.time-saved; font-family: Theme.font-mono; font-size: Theme.text-sm; font-weight: 500; color: Theme.ink-primary; }
-                                    }
-                                }
-                            }
-                        }
-
-                        // Card 2: Try in another app
-                        Rectangle {
-                            background: Theme.bg-surface;
-                            border-radius: Theme.radius-md;
-                            border-width: 1px;
-                            border-color: Theme.border;
-
-                            VerticalLayout {
-                                padding: 16px;
-                                spacing: 6px;
-
-                                Text {
-                                    text: "Try in another app";
-                                    font-family: Theme.font-heading;
-                                    font-size: 13.5px;
-                                    font-weight: 600;
-                                    color: Theme.ink-primary;
-                                }
-                                Text {
-                                    text: "Click inside any email, chat, or document, hold " + root.shortcut-label + ", speak naturally, and release to paste.";
-                                    font-family: Theme.font-body;
-                                    font-size: Theme.text-xs;
-                                    color: Theme.ink-secondary;
-                                    wrap: word-wrap;
-                                }
-                            }
-                        }
-
-                        // Card 3: On-device privacy & model status
-                        Rectangle {
-                            background: Theme.bg-surface;
-                            border-radius: Theme.radius-md;
-                            border-width: 1px;
-                            border-color: Theme.border;
-
-                            VerticalLayout {
-                                padding: 16px;
-                                spacing: 8px;
-
-                                HorizontalLayout {
-                                    spacing: 7px;
-                                    alignment: start;
-
-                                    VerticalLayout {
-                                        alignment: center;
-                                        Rectangle {
-                                            width: 7px;
-                                            height: 7px;
-                                            border-radius: 3.5px;
-                                            background: root.asr-ready ? Theme.state-success : Theme.amber;
-                                        }
-                                    }
-
-                                    Text {
-                                        text: root.asr-ready ? "On-device & private" : "Speech model needed";
-                                        font-family: Theme.font-heading;
-                                        font-size: 13.5px;
-                                        font-weight: 600;
-                                        color: Theme.ink-primary;
-                                        vertical-alignment: center;
-                                    }
-                                }
-
-                                Text {
-                                    text: root.asr-ready
-                                        ? "Your voice stays on this PC. Audio and transcripts are stored locally."
-                                        : "Speech model: Not installed. Once downloaded, dictation runs completely offline.";
-                                    font-family: Theme.font-body;
-                                    font-size: Theme.text-xs;
-                                    color: Theme.ink-secondary;
-                                    wrap: word-wrap;
-                                }
-
-                                if !root.asr-ready : ActionBtn {
-                                    label: "Manage models";
-                                    ghost: true;
-                                    height: 26px;
-                                    clicked => { root.open-engines(); }
-                                }
-                            }
-                        }
-                    }
+            // 8. Undo delete toast bar
+            if root.undo-visible : VerticalLayout {
+                padding-top: Theme.space-12;
+                Toast {
+                    message: root.undo-message;
+                    action-label: "Undo";
+                    action-clicked => { root.undo-delete(); }
+                    dismiss-clicked => { root.dismiss-undo(); }
                 }
             }
         }
