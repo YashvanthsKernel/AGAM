@@ -304,9 +304,9 @@ export component OnboardingView inherits Rectangle {
                             spacing: Theme.space-24;
                             alignment: center;
                             opacity: root.welcome-entered ? 1.0 : 0.0;
-                            y: root.welcome-entered ? 0px : 8px;
+                            padding-top: root.welcome-entered ? 0px : 8px;
 
-                            animate opacity, y {
+                            animate opacity, padding-top {
                                 duration: Theme.motion-panel;
                                 easing: ease-out;
                             }

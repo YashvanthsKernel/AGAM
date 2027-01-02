@@ -7,7 +7,8 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use agam_core::{Config, OnboardingStepStatus, PasteOutcome};
+use agam_core::config::OnboardingStepStatus;
+use agam_core::{Config, PasteOutcome};
 use agam_models::{ModelCatalog, ModelKind, ModelSpec};
 use agam_platform::{HotkeyEvent, HotkeyKind, InsertionEvent, KeyStateEvent};
 
@@ -538,7 +539,8 @@ impl OnboardingVm {
             }
             7 => {
                 self.set_step_status(7, OnboardingStepStatus::Done);
-                let all_core_done = (1..=6).all(|s| self.step_status(s) == OnboardingStepStatus::Done);
+                let all_core_done =
+                    (1..=6).all(|s| self.step_status(s) == OnboardingStepStatus::Done);
                 self.completed = all_core_done;
                 self.skipped_setup = !all_core_done;
                 true
@@ -683,8 +685,8 @@ impl OnboardingVm {
                 self.mic_speech_ms, MIC_SPEECH_REQUIRED_MS
             );
         } else {
-            self.mic_status = "Speak normally for a moment to confirm your microphone responds."
-                .to_string();
+            self.mic_status =
+                "Speak normally for a moment to confirm your microphone responds.".to_string();
         }
         false
     }
@@ -1093,83 +1095,69 @@ mod tests {
         assert!(!vm.can_continue());
 
         // ClipboardOnly and Failed outcomes do NOT complete Step 6.
-        assert!(
-            !vm.on_injection_event(
-                &InsertionEvent {
-                    outcome: PasteOutcome::ClipboardOnly {
-                        reason: "not editable".into(),
-                    },
-                    target_process: Some("notepad.exe".into()),
-                    target_pid: Some(9001),
+        assert!(!vm.on_injection_event(
+            &InsertionEvent {
+                outcome: PasteOutcome::ClipboardOnly {
+                    reason: "not editable".into(),
                 },
-                self_pid,
-            )
-        );
-        assert!(
-            !vm.on_injection_event(
-                &InsertionEvent {
-                    outcome: PasteOutcome::Failed("sendinput failed".into()),
-                    target_process: Some("notepad.exe".into()),
-                    target_pid: Some(9001),
-                },
-                self_pid,
-            )
-        );
+                target_process: Some("notepad.exe".into()),
+                target_pid: Some(9001),
+            },
+            self_pid,
+        ));
+        assert!(!vm.on_injection_event(
+            &InsertionEvent {
+                outcome: PasteOutcome::Failed("sendinput failed".into()),
+                target_process: Some("notepad.exe".into()),
+                target_pid: Some(9001),
+            },
+            self_pid,
+        ));
 
         // Injecting into agam.exe (by name OR PID) or unknown process is rejected.
-        assert!(
-            !vm.on_injection_event(
-                &InsertionEvent {
-                    outcome: PasteOutcome::Pasted,
-                    target_process: Some("agam.exe".into()),
-                    target_pid: Some(9001),
-                },
-                self_pid,
-            )
-        );
-        assert!(
-            !vm.on_injection_event(
-                &InsertionEvent {
-                    outcome: PasteOutcome::Typed,
-                    target_process: Some("AGAM.EXE".into()),
-                    target_pid: Some(9001),
-                },
-                self_pid,
-            )
-        );
-        assert!(
-            !vm.on_injection_event(
-                &InsertionEvent {
-                    outcome: PasteOutcome::Pasted,
-                    target_process: Some("other.exe".into()),
-                    target_pid: Some(self_pid),
-                },
-                self_pid,
-            )
-        );
-        assert!(
-            !vm.on_injection_event(
-                &InsertionEvent {
-                    outcome: PasteOutcome::Pasted,
-                    target_process: None,
-                    target_pid: Some(9001),
-                },
-                self_pid,
-            )
-        );
+        assert!(!vm.on_injection_event(
+            &InsertionEvent {
+                outcome: PasteOutcome::Pasted,
+                target_process: Some("agam.exe".into()),
+                target_pid: Some(9001),
+            },
+            self_pid,
+        ));
+        assert!(!vm.on_injection_event(
+            &InsertionEvent {
+                outcome: PasteOutcome::Typed,
+                target_process: Some("AGAM.EXE".into()),
+                target_pid: Some(9001),
+            },
+            self_pid,
+        ));
+        assert!(!vm.on_injection_event(
+            &InsertionEvent {
+                outcome: PasteOutcome::Pasted,
+                target_process: Some("other.exe".into()),
+                target_pid: Some(self_pid),
+            },
+            self_pid,
+        ));
+        assert!(!vm.on_injection_event(
+            &InsertionEvent {
+                outcome: PasteOutcome::Pasted,
+                target_process: None,
+                target_pid: Some(9001),
+            },
+            self_pid,
+        ));
         assert_eq!(vm.step_status(6), OnboardingStepStatus::Pending);
 
         // Real injection into notepad.exe succeeds!
-        assert!(
-            vm.on_injection_event(
-                &InsertionEvent {
-                    outcome: PasteOutcome::Pasted,
-                    target_process: Some("notepad.exe".into()),
-                    target_pid: Some(9001),
-                },
-                self_pid,
-            )
-        );
+        assert!(vm.on_injection_event(
+            &InsertionEvent {
+                outcome: PasteOutcome::Pasted,
+                target_process: Some("notepad.exe".into()),
+                target_pid: Some(9001),
+            },
+            self_pid,
+        ));
         assert_eq!(vm.step_status(6), OnboardingStepStatus::Done);
         assert_eq!(vm.external_app_target.as_deref(), Some("notepad.exe"));
         assert!(vm.can_continue());
@@ -1207,11 +1195,20 @@ mod tests {
 
         let mut cfg = Config::default();
         vm.apply_to_config(&mut cfg);
-        let dir = tempfile::tempdir().expect("tempdir");
-        let path = dir.path().join("config.toml");
+        let dir = std::env::temp_dir().join(format!(
+            "agam-onboarding-test-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .expect("clock")
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).expect("create temp dir");
+        let path = dir.join("config.toml");
         cfg.save(&path).expect("save config");
 
         let reloaded = Config::load(&path).expect("load config");
+        let _ = std::fs::remove_dir_all(&dir);
         let restored = OnboardingVm::from_config(&reloaded);
         assert_eq!(restored.current_step, 4);
         assert!(restored.skipped_setup);
