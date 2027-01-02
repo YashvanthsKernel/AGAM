@@ -56,20 +56,29 @@ const OVERLAY_DONE_HOLD_MS: u64 = 600;
 const OVERLAY_ERROR_MAX_CHARS: usize = 40;
 const UNDO_DELETE_WINDOW_SECS: u64 = 6;
 
-/// Select the catalog's recommended non-experimental ASR model ID without hard-coding.
-/// Uses `ModelCatalog::recommended_id` / `recommended_asr_model_id()` once TinyASR merges.
+/// Select the catalog's recommended non-experimental ASR model ID from the catalog.
 fn recommended_asr_model_id(catalog: &ModelCatalog) -> Option<String> {
     catalog
-        .all()
-        .iter()
-        .find(|s| s.kind == agam_models::ModelKind::Asr && s.recommended && !s.experimental)
-        .or_else(|| {
-            catalog
-                .all()
-                .iter()
-                .find(|s| s.kind == agam_models::ModelKind::Asr && !s.experimental)
-        })
-        .map(|s| s.id.clone())
+        .recommended_id(agam_models::ModelKind::Asr)
+        .map(str::to_string)
+}
+
+fn update_download_phase(
+    model_phases: &mut HashMap<String, UiDownloadPhase>,
+    model_id: &str,
+    phase: agam_models::DownloadPhase,
+) {
+    match phase {
+        agam_models::DownloadPhase::Downloading => {
+            model_phases.remove(model_id);
+        }
+        agam_models::DownloadPhase::Verifying => {
+            model_phases.insert(model_id.to_string(), UiDownloadPhase::Verifying);
+        }
+        agam_models::DownloadPhase::Unpacking => {
+            model_phases.insert(model_id.to_string(), UiDownloadPhase::Unpacking);
+        }
+    }
 }
 
 thread_local! {
@@ -162,6 +171,11 @@ impl UiState {
     pub fn from_config(config: Config) -> Self {
         let onboarding = OnboardingVm::from_config(&config);
         let active_asr = config.asr.default.clone();
+        let active_asr_streaming = config.asr.streaming_partials
+            && ModelCatalog::embedded()
+                .ok()
+                .and_then(|cat| cat.by_id(&active_asr).map(|spec| spec.streaming))
+                .unwrap_or_else(|| active_asr.starts_with("tinyasr-"));
         let active_llm = config.llm.default.clone();
         let active_mic = config
             .audio
@@ -175,7 +189,7 @@ impl UiState {
         Self {
             config,
             active_asr,
-            active_asr_streaming: false,
+            active_asr_streaming,
             active_llm,
             active_mic,
             is_active: false,
@@ -481,6 +495,7 @@ impl UiApp {
             let state = Arc::clone(&self.state);
             let engine = self.engine.clone();
             let hub_weak = self.hub.as_weak();
+            let overlay_weak = self.overlay.as_weak();
             let rt = self.runtime.clone();
             self.hub.on_download_recommended_model(move || {
                 let Some(model_id) = recommended_asr_model_id(&catalog) else {
@@ -541,12 +556,21 @@ impl UiApp {
                 let state = Arc::clone(&state);
                 let engine = engine.clone();
                 let hub_w = hub_weak.clone();
+                let ov_w = overlay_weak.clone();
                 rt.spawn(async move {
                     refresh_models(&catalog, Some(&manager), &state, &hub_w).await;
+                    let seen_ids: Arc<Mutex<HashSet<String>>> = {
+                        let mut set = HashSet::new();
+                        set.insert(model_id.clone());
+                        Arc::new(Mutex::new(set))
+                    };
                     let (tx, mut rx) =
                         tokio::sync::mpsc::channel::<agam_models::DownloadProgress>(16);
                     let prog_hub = hub_w.clone();
                     let prog_state = Arc::clone(&state);
+                    let prog_cat = catalog.clone();
+                    let prog_mgr = Arc::clone(&manager);
+                    let seen_prog = Arc::clone(&seen_ids);
                     let progress_task = tokio::spawn(async move {
                         while let Some(p) = rx.recv().await {
                             let frac = p
@@ -554,7 +578,9 @@ impl UiApp {
                                 .filter(|&t| t > 0)
                                 .map(|t| (p.downloaded as f64 / t as f64).clamp(0.0, 1.0) as f32)
                                 .unwrap_or(0.0);
-                            {
+                            let (is_new_id, phase_changed) = {
+                                let is_new =
+                                    seen_prog.lock().expect("seen_ids").insert(p.model_id.clone());
                                 let mut st = prog_state.lock().expect("state");
                                 st.model_progress.insert(
                                     p.model_id.clone(),
@@ -563,27 +589,39 @@ impl UiApp {
                                         total: p.total,
                                     },
                                 );
+                                let prev_phase = st.model_phases.get(&p.model_id).copied();
+                                update_download_phase(&mut st.model_phases, &p.model_id, p.phase);
+                                let new_phase = st.model_phases.get(&p.model_id).copied();
                                 st.onboarding.on_model_download_progress(frac);
-                            }
+                                (is_new, prev_phase != new_phase)
+                            };
                             let hb = prog_hub.clone();
                             let _ = slint::invoke_from_event_loop(move || {
                                 if let Some(hub) = hb.upgrade() {
                                     hub.set_model_download_progress(frac);
                                 }
                             });
+                            if is_new_id || phase_changed {
+                                refresh_models(&prog_cat, Some(&prog_mgr), &prog_state, &prog_hub)
+                                    .await;
+                            }
                         }
                     });
                     let res = manager.download(&model_id, Some(tx), None).await;
                     let _ = progress_task.await;
                     {
+                        let tracked = seen_ids.lock().expect("seen_ids");
                         let mut st = state.lock().expect("state");
-                        st.model_progress.remove(&model_id);
+                        for id in tracked.iter() {
+                            st.model_progress.remove(id);
+                            st.model_phases.remove(id);
+                        }
                     }
                     refresh_models(&catalog, Some(&manager), &state, &hub_w).await;
                     match res {
                         Ok(_) => {
                             let _ = engine.send(EngineCommand::RefreshModels).await;
-                            refresh_engine_readiness(&engine, &state, &hub_w).await;
+                            refresh_engine_readiness(&engine, &state, &hub_w, &ov_w).await;
                             let verified = matches!(
                                 manager.status(&model_id).await,
                                 Ok(ModelStatus::Installed { .. })
@@ -1851,6 +1889,7 @@ impl UiApp {
             let state = Arc::clone(&self.state);
             let engine = self.engine.clone();
             let hub_weak = self.hub.as_weak();
+            let overlay_weak = self.overlay.as_weak();
             let rt = self.runtime.clone();
             self.hub.on_download_model(move |id| {
                 start_model_download(
@@ -1860,6 +1899,7 @@ impl UiApp {
                     &state,
                     &engine,
                     &hub_weak,
+                    &overlay_weak,
                     &rt,
                 );
             });
@@ -1870,6 +1910,7 @@ impl UiApp {
             let state = Arc::clone(&self.state);
             let engine = self.engine.clone();
             let hub_weak = self.hub.as_weak();
+            let overlay_weak = self.overlay.as_weak();
             let rt = self.runtime.clone();
             self.hub.on_model_retry(move |id| {
                 let model_id = id.to_string();
@@ -1884,6 +1925,7 @@ impl UiApp {
                     &state,
                     &engine,
                     &hub_weak,
+                    &overlay_weak,
                     &rt,
                 );
             });
@@ -1895,6 +1937,7 @@ impl UiApp {
             let paths = self.paths.clone();
             let engine = self.engine.clone();
             let hub_weak = self.hub.as_weak();
+            let overlay_weak = self.overlay.as_weak();
             let rt = self.runtime.clone();
             self.hub.on_model_activate(move |id| {
                 let model_id = id.to_string();
@@ -1910,6 +1953,7 @@ impl UiApp {
                 let engine = engine.clone();
                 let path = paths.config_file.clone();
                 let hub_w = hub_weak.clone();
+                let ov_w = overlay_weak.clone();
                 rt.spawn(async move {
                     let _ = engine
                         .send(EngineCommand::SwitchAsrBackend {
@@ -1921,7 +1965,7 @@ impl UiApp {
                         Err(e) => (format!("Failed to save active model: {e}"), true),
                     };
                     refresh_models(&catalog, mgr.as_deref(), &state, &hub_w).await;
-                    refresh_engine_readiness(&engine, &state, &hub_w).await;
+                    refresh_engine_readiness(&engine, &state, &hub_w, &ov_w).await;
                     let _ = slint::invoke_from_event_loop(move || {
                         if let Some(hub) = hub_w.upgrade() {
                             hub.set_settings_save_status(SharedString::from(if is_err {
@@ -1941,6 +1985,7 @@ impl UiApp {
             let state = Arc::clone(&self.state);
             let engine = self.engine.clone();
             let hub_weak = self.hub.as_weak();
+            let overlay_weak = self.overlay.as_weak();
             let rt = self.runtime.clone();
             self.hub.on_model_delete(move |id| {
                 let Some(manager) = mgr.clone() else {
@@ -1954,6 +1999,7 @@ impl UiApp {
                 let state = Arc::clone(&state);
                 let engine = engine.clone();
                 let hub_w = hub_weak.clone();
+                let ov_w = overlay_weak.clone();
                 rt.spawn(async move {
                     let (msg, is_err) = match manager.remove(&model_id).await {
                         Ok(()) => {
@@ -1966,7 +2012,7 @@ impl UiApp {
                     };
                     refresh_models(&catalog, Some(&manager), &state, &hub_w).await;
                     let _ = engine.send(EngineCommand::RefreshModels).await;
-                    refresh_engine_readiness(&engine, &state, &hub_w).await;
+                    refresh_engine_readiness(&engine, &state, &hub_w, &ov_w).await;
                     let _ = slint::invoke_from_event_loop(move || {
                         if let Some(hub) = hub_w.upgrade() {
                             set_settings_feedback(&hub, msg, is_err);
@@ -1996,7 +2042,7 @@ impl UiApp {
                 let hub_w = hub_weak.clone();
                 rt.spawn(async move {
                     refresh_models(&catalog, Some(&manager), &state, &hub_w).await;
-                    let (msg, is_err) = match manager.status(&model_id).await {
+                    let (msg, is_err) = match manager.verify(&model_id).await {
                         Ok(ModelStatus::Installed { .. }) => {
                             let mut st = state.lock().expect("state");
                             st.model_errors.remove(&model_id);
@@ -2410,8 +2456,9 @@ impl UiApp {
             let engine = self.engine.clone();
             let state = Arc::clone(&self.state);
             let hub_w = self.hub.as_weak();
+            let ov_w = self.overlay.as_weak();
             self.runtime.spawn(async move {
-                refresh_engine_readiness(&engine, &state, &hub_w).await;
+                refresh_engine_readiness(&engine, &state, &hub_w, &ov_w).await;
             });
         }
         if self.ui_config.open_hub_on_start {
@@ -2534,6 +2581,8 @@ impl UiApp {
             let state = Arc::clone(&self.state);
             let sounds = self.sounds.clone();
             let store = self.store.clone();
+            let engine = self.engine.clone();
+            let catalog = self.catalog.clone();
             let rt_handle = self.runtime.clone();
 
             self.runtime.spawn(async move {
@@ -2541,7 +2590,8 @@ impl UiApp {
                     match rx.recv().await {
                         Ok(ev) => {
                             handle_engine_event(
-                                ev, &overlay_w, &hub_w, &state, &sounds, &store, &rt_handle,
+                                ev, &overlay_w, &hub_w, &state, &sounds, &store, &engine, &catalog,
+                                &rt_handle,
                             );
                         }
                         Err(tokio::sync::broadcast::error::RecvError::Lagged(n)) => {
@@ -2823,6 +2873,7 @@ impl UiApp {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn handle_engine_event(
     ev: AgamEvent,
     overlay_w: &Weak<OverlayWindow>,
@@ -2830,6 +2881,8 @@ fn handle_engine_event(
     state: &Arc<Mutex<UiState>>,
     sounds: &SoundPlayer,
     store: &Store,
+    engine: &EngineHandle,
+    catalog: &ModelCatalog,
     rt: &tokio::runtime::Handle,
 ) {
     match ev {
@@ -3029,21 +3082,30 @@ fn handle_engine_event(
             });
         }
         AgamEvent::BackendSwitched { kind, id } => {
-            {
+            let streaming_opt = {
                 let mut st = state.lock().expect("state");
                 match kind {
                     BackendKind::Asr => {
                         st.active_asr = id.clone();
                         st.config.asr.default = id.clone();
+                        let streaming = st.config.asr.streaming_partials
+                            && catalog
+                                .by_id(&id)
+                                .map(|spec| spec.streaming)
+                                .unwrap_or_else(|| id.starts_with("tinyasr-"));
+                        st.active_asr_streaming = streaming;
+                        Some(streaming)
                     }
                     BackendKind::Llm => {
                         st.active_llm = id.clone();
                         st.config.llm.default = id.clone();
+                        None
                     }
-                    BackendKind::Vad => {}
+                    BackendKind::Vad => None,
                 }
-            }
+            };
             let hb_w = hub_w.clone();
+            let ov_w = overlay_w.clone();
             let _ = slint::invoke_from_event_loop(move || {
                 trigger_main_thread_sync();
                 if let Some(hub) = hb_w.upgrade() {
@@ -3053,7 +3115,21 @@ fn handle_engine_event(
                         BackendKind::Vad => {}
                     }
                 }
+                if let Some(streaming) = streaming_opt
+                    && let Some(ov) = ov_w.upgrade()
+                {
+                    ov.set_streaming_enabled(streaming);
+                }
             });
+            if matches!(kind, BackendKind::Asr) {
+                let eng = engine.clone();
+                let st_bg = Arc::clone(state);
+                let hb_bg = hub_w.clone();
+                let ov_bg = overlay_w.clone();
+                rt.spawn(async move {
+                    refresh_engine_readiness(&eng, &st_bg, &hb_bg, &ov_bg).await;
+                });
+            }
         }
         AgamEvent::DictionarySuggestion {
             phrase,
@@ -3543,6 +3619,7 @@ fn start_model_download(
     state: &Arc<Mutex<UiState>>,
     engine: &EngineHandle,
     hub_weak: &Weak<HubWindow>,
+    overlay_weak: &Weak<OverlayWindow>,
     rt: &tokio::runtime::Handle,
 ) {
     let Some(manager) = mgr else {
@@ -3584,13 +3661,20 @@ fn start_model_download(
     let state = Arc::clone(state);
     let engine = engine.clone();
     let hub_w = hub_weak.clone();
+    let ov_w = overlay_weak.clone();
     rt.spawn(async move {
         refresh_models(&catalog, Some(&manager), &state, &hub_w).await;
+        let seen_ids: Arc<Mutex<HashSet<String>>> = {
+            let mut set = HashSet::new();
+            set.insert(model_id.clone());
+            Arc::new(Mutex::new(set))
+        };
         let (tx, mut rx) = tokio::sync::mpsc::channel::<agam_models::DownloadProgress>(16);
         let prog_state = Arc::clone(&state);
         let prog_cat = catalog.clone();
         let prog_hub = hub_w.clone();
         let prog_mgr = Arc::clone(&manager);
+        let seen_prog = Arc::clone(&seen_ids);
         let rec_id = recommended_asr_model_id(&catalog);
         let progress_task = tokio::spawn(async move {
             while let Some(p) = rx.recv().await {
@@ -3601,6 +3685,7 @@ fn start_model_download(
                     .unwrap_or(0.0);
                 let is_rec = rec_id.as_deref() == Some(p.model_id.as_str());
                 {
+                    seen_prog.lock().expect("seen_ids").insert(p.model_id.clone());
                     let mut st = prog_state.lock().expect("state");
                     st.model_progress.insert(
                         p.model_id.clone(),
@@ -3609,6 +3694,7 @@ fn start_model_download(
                             total: p.total,
                         },
                     );
+                    update_download_phase(&mut st.model_phases, &p.model_id, p.phase);
                 }
                 if is_rec {
                     let hb = prog_hub.clone();
@@ -3624,9 +3710,12 @@ fn start_model_download(
         let res = manager.download(&model_id, Some(tx), None).await;
         let _ = progress_task.await;
         {
+            let tracked = seen_ids.lock().expect("seen_ids");
             let mut st = state.lock().expect("state");
-            st.model_progress.remove(&model_id);
-            st.model_phases.remove(&model_id);
+            for id in tracked.iter() {
+                st.model_progress.remove(id);
+                st.model_phases.remove(id);
+            }
             if let Err(ref e) = res {
                 st.model_errors.insert(model_id.clone(), e.to_string());
             } else {
@@ -3636,7 +3725,7 @@ fn start_model_download(
         refresh_models(&catalog, Some(&manager), &state, &hub_w).await;
         if res.is_ok() {
             let _ = engine.send(EngineCommand::RefreshModels).await;
-            refresh_engine_readiness(&engine, &state, &hub_w).await;
+            refresh_engine_readiness(&engine, &state, &hub_w, &ov_w).await;
         }
         let (msg, is_err) = match res {
             Ok(_) => (format!("Downloaded and verified '{model_id}'."), false),
@@ -3684,9 +3773,6 @@ async fn refresh_models(
         }
     }
 
-    // Clean adapter seam: when `feat/tinyasr-integration` merges into `agam-models`,
-    // populate `ModelDescriptorExtras` directly from `spec.{engine_kind, streaming,
-    // compression, requires, archive_size_bytes}`.
     let descriptors = build_model_descriptors(
         catalog,
         &statuses,
@@ -3694,7 +3780,14 @@ async fn refresh_models(
         &errors,
         &active_asr,
         Some(active_asr_streaming),
-        |_spec| ModelDescriptorExtras::default(),
+        |spec| ModelDescriptorExtras {
+            engine_kind: (!spec.engine_kind.is_empty()).then(|| spec.engine_kind.clone()),
+            streaming: Some(spec.streaming),
+            compression: spec.compression.clone(),
+            requires: spec.requires.clone(),
+            archive_size_bytes: spec.archive_size_bytes,
+            ..Default::default()
+        },
     );
 
     let items: Vec<ModelItem> = descriptors
@@ -4075,15 +4168,19 @@ async fn refresh_engine_readiness(
     engine: &EngineHandle,
     state: &Arc<Mutex<UiState>>,
     hub_w: &Weak<HubWindow>,
+    overlay_w: &Weak<OverlayWindow>,
 ) {
     let Ok(status) = engine.status().await else {
         return;
     };
-    {
+    let streaming = {
         let mut st = state.lock().expect("state");
         st.active_asr = status.active_asr.clone();
         st.active_llm = status.active_llm.clone();
-    }
+        let streaming = status.active_asr_streaming && st.config.asr.streaming_partials;
+        st.active_asr_streaming = streaming;
+        streaming
+    };
     let ready = status.asr_available;
     let asr = status.active_asr;
     let llm = status.active_llm;
@@ -4093,6 +4190,7 @@ async fn refresh_engine_readiness(
         "No speech model installed".to_string()
     };
     let hb_w = hub_w.clone();
+    let ov_w = overlay_w.clone();
     let _ = slint::invoke_from_event_loop(move || {
         trigger_main_thread_sync();
         if let Some(hub) = hb_w.upgrade() {
@@ -4101,6 +4199,9 @@ async fn refresh_engine_readiness(
             hub.set_asr_ready(ready);
             hub.set_step1_done(ready);
             hub.set_asr_setup_message(SharedString::from(msg));
+        }
+        if let Some(ov) = ov_w.upgrade() {
+            ov.set_streaming_enabled(streaming);
         }
     });
 }

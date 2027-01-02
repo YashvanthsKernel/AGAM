@@ -186,6 +186,19 @@ pub fn recommend_model_for_language<'a>(
         if let Some(m) = pick_best(both) {
             return Some(m);
         }
+        let streaming_ta: Vec<&ModelSpec> = candidates
+            .iter()
+            .copied()
+            .filter(|s| {
+                s.streaming
+                    && s.languages.iter().any(|l| {
+                        l.eq_ignore_ascii_case("ta") || l.to_ascii_lowercase().starts_with("ta-")
+                    })
+            })
+            .collect();
+        if let Some(m) = pick_best(streaming_ta) {
+            return Some(m);
+        }
         let mul: Vec<&ModelSpec> = candidates
             .iter()
             .copied()
@@ -259,8 +272,7 @@ pub fn recommended_model_card(spec: &ModelSpec) -> RecommendedModelCard {
         size_label: format_bytes(spec.size_bytes),
         speed_label,
         on_device: !spec.id.starts_with("cloud-"),
-        // Drop-in switch: once TinyASR merges `ModelSpec::streaming`, replace with `spec.streaming`.
-        streaming: spec.id.starts_with("tinyasr-"),
+        streaming: spec.streaming,
         languages_label,
     }
 }
@@ -1238,11 +1250,25 @@ mod tests {
         assert!(langs.iter().any(|l| l.code == "ta-en"));
 
         let rec_en = recommend_model_for_language(&cat, "en").expect("en model");
+        assert_eq!(rec_en.id, "tinyasr-en");
         assert!(!rec_en.experimental);
+        assert!(recommended_model_card(rec_en).streaming);
+
         let rec_ta = recommend_model_for_language(&cat, "ta").expect("ta model");
+        assert_eq!(rec_ta.id, "tinyasr-ta");
         assert!(!rec_ta.experimental);
+        assert!(recommended_model_card(rec_ta).streaming);
+
         let rec_ta_en = recommend_model_for_language(&cat, "ta-en").expect("ta-en model");
+        assert_eq!(rec_ta_en.id, "tinyasr-ta");
         assert!(!rec_ta_en.experimental);
+        assert!(recommended_model_card(rec_ta_en).streaming);
+
+        let rec_hi = recommend_model_for_language(&cat, "hi").expect("hi model");
+        assert_eq!(rec_hi.id, "tinyasr-hi");
+        assert!(!rec_hi.experimental);
+        assert!(recommended_model_card(rec_hi).streaming);
+
         let card = recommended_model_card(rec_en);
         assert!(!card.id.is_empty());
         assert!(card.on_device);

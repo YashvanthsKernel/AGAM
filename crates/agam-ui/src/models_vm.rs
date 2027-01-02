@@ -279,7 +279,9 @@ pub fn language_group_for(spec: &ModelSpec) -> &'static str {
     if spec.kind != ModelKind::Asr {
         return "Supporting Models";
     }
-    if spec.languages.len() == 1 && spec.languages[0].eq_ignore_ascii_case("en") {
+    if spec.languages.len() <= 4
+        && spec.languages.iter().any(|l| l.eq_ignore_ascii_case("en"))
+    {
         return "English";
     }
     if spec
@@ -897,6 +899,11 @@ mod tests {
             experimental: false,
             filename: "m.bin".into(),
             files: vec![],
+            compression: None,
+            requires: vec![],
+            archive_size_bytes: 0,
+            engine_kind: String::new(),
+            streaming: false,
         }
     }
 
@@ -1016,6 +1023,39 @@ mod tests {
         let vad = views.iter().find(|v| v.id == "silero-vad-v5").unwrap();
         assert_eq!(vad.state, ModelUiState::Verifying);
         assert_eq!(vad.status_label, "Verifying…");
+    }
+
+    #[test]
+    fn embedded_catalog_places_tinyasr_en_first_under_english_with_metadata() {
+        let cat = ModelCatalog::embedded().expect("embedded catalog");
+        let views = build_model_descriptors(
+            &cat,
+            &HashMap::new(),
+            &HashMap::new(),
+            &HashMap::new(),
+            "tinyasr-en",
+            Some(true),
+            |spec| ModelDescriptorExtras {
+                engine_kind: (!spec.engine_kind.is_empty()).then(|| spec.engine_kind.clone()),
+                streaming: Some(spec.streaming),
+                compression: spec.compression.clone(),
+                requires: spec.requires.clone(),
+                archive_size_bytes: spec.archive_size_bytes,
+                ..Default::default()
+            },
+        );
+        let first = &views[0];
+        assert_eq!(first.id, "tinyasr-en");
+        assert_eq!(first.language_group, "English");
+        assert!(first.show_group_header);
+        assert_eq!(first.engine_kind, EngineKind::TinyAsr);
+        assert!(first.streaming);
+        assert!(first.recommended);
+        assert!(
+            first.requires_label.contains("Silero VAD v5"),
+            "expected requires_label to mention Silero VAD v5, got {:?}",
+            first.requires_label
+        );
     }
 
     #[test]
