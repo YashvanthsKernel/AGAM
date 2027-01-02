@@ -3,7 +3,7 @@
 ;   makensis /DVERSION=0.1.0 /DSTAGE_DIR=target\release-stage\0.1.0 /DOUT_FILE=target\release-dist\0.1.0\Agam-0.1.0-win64-setup.exe packaging\windows\agam.nsi
 
 !ifndef VERSION
-  !define VERSION "1.3.2"
+  !define VERSION "1.4.0"
 !endif
 !ifndef STAGE_DIR
   !error "STAGE_DIR must be defined"

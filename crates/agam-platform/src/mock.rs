@@ -7,21 +7,36 @@ use tokio::sync::mpsc;
 
 use crate::{
     AutostartService, ContextService, HotkeyBinding, HotkeyEvent, HotkeyService, InsertStrategy,
-    Inserter, KeychainStore, MicActivityMonitor, PermissionStatus, Permissions, Platform,
-    SingleInstanceGuard,
+    Inserter, InsertionEvent, KeyStateEvent, KeychainStore, MicActivityMonitor, PermissionStatus,
+    Permissions, Platform, SingleInstanceGuard,
 };
 
 /// In-memory mock hotkey service for unit and integration tests.
-#[derive(Default)]
 pub struct MockHotkeyService {
     pub bindings: Mutex<Vec<HotkeyBinding>>,
     senders: Mutex<Vec<mpsc::Sender<HotkeyEvent>>>,
+    key_state_tx: tokio::sync::broadcast::Sender<KeyStateEvent>,
+}
+
+impl Default for MockHotkeyService {
+    fn default() -> Self {
+        let (key_state_tx, _) = tokio::sync::broadcast::channel(64);
+        Self {
+            bindings: Mutex::new(Vec::new()),
+            senders: Mutex::new(Vec::new()),
+            key_state_tx,
+        }
+    }
 }
 
 impl MockHotkeyService {
     pub fn emit(&self, event: HotkeyEvent) {
         let mut senders = self.senders.lock().expect("mock hotkey lock");
         senders.retain(|tx| tx.try_send(event).is_ok());
+    }
+
+    pub fn emit_key_state(&self, event: KeyStateEvent) {
+        let _ = self.key_state_tx.send(event);
     }
 
     pub fn registered_bindings(&self) -> Vec<HotkeyBinding> {
@@ -44,6 +59,10 @@ impl HotkeyService for MockHotkeyService {
         let (tx, rx) = mpsc::channel(64);
         self.senders.lock().expect("mock hotkey lock").push(tx);
         rx
+    }
+
+    fn subscribe_key_states(&self) -> Option<tokio::sync::broadcast::Receiver<KeyStateEvent>> {
+        Some(self.key_state_tx.subscribe())
     }
 }
 
@@ -78,13 +97,20 @@ impl ContextService for MockContextService {
 pub struct MockInserter {
     pub inserted: Mutex<Vec<(String, InsertStrategy)>>,
     pub outcome: Mutex<PasteOutcome>,
+    pub target_process: Mutex<Option<String>>,
+    pub target_pid: Mutex<Option<u32>>,
+    insertion_tx: tokio::sync::broadcast::Sender<InsertionEvent>,
 }
 
 impl Default for MockInserter {
     fn default() -> Self {
+        let (insertion_tx, _) = tokio::sync::broadcast::channel(32);
         Self {
             inserted: Mutex::new(Vec::new()),
             outcome: Mutex::new(PasteOutcome::Pasted),
+            target_process: Mutex::new(Some("notepad.exe".to_string())),
+            target_pid: Mutex::new(Some(9999)),
+            insertion_tx,
         }
     }
 }
@@ -97,6 +123,15 @@ impl MockInserter {
     pub fn set_outcome(&self, outcome: PasteOutcome) {
         *self.outcome.lock().expect("mock inserter lock") = outcome;
     }
+
+    pub fn set_target_process(&self, process: Option<String>, pid: Option<u32>) {
+        *self.target_process.lock().expect("mock inserter lock") = process;
+        *self.target_pid.lock().expect("mock inserter lock") = pid;
+    }
+
+    pub fn emit_insertion(&self, event: InsertionEvent) {
+        let _ = self.insertion_tx.send(event);
+    }
 }
 
 impl Inserter for MockInserter {
@@ -105,7 +140,23 @@ impl Inserter for MockInserter {
             .lock()
             .expect("mock inserter lock")
             .push((text.to_string(), strategy));
-        Ok(self.outcome.lock().expect("mock inserter lock").clone())
+        let outcome = self.outcome.lock().expect("mock inserter lock").clone();
+        let target_process = self
+            .target_process
+            .lock()
+            .expect("mock inserter lock")
+            .clone();
+        let target_pid = *self.target_pid.lock().expect("mock inserter lock");
+        let _ = self.insertion_tx.send(InsertionEvent {
+            outcome: outcome.clone(),
+            target_process,
+            target_pid,
+        });
+        Ok(outcome)
+    }
+
+    fn subscribe_insertions(&self) -> Option<tokio::sync::broadcast::Receiver<InsertionEvent>> {
+        Some(self.insertion_tx.subscribe())
     }
 }
 

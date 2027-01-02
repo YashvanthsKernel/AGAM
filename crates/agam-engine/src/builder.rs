@@ -33,6 +33,47 @@ pub struct EngineDescriptor {
 pub fn available_asr_engines() -> Vec<EngineDescriptor> {
     vec![
         EngineDescriptor {
+            id: "tinyasr-en".into(),
+            display_name: "TinyASR English / RU / UK (INT4)".into(),
+            local: true,
+            description: "Ultra-lightweight streaming INT4 Zipformer with full-context second pass"
+                .into(),
+        },
+        EngineDescriptor {
+            id: "tinyasr-ta".into(),
+            display_name: "TinyASR Tamil / TE / KN / ML (INT4)".into(),
+            local: true,
+            description: "Streaming INT4 Zipformer pack for Tamil, Telugu, Kannada, and Malayalam"
+                .into(),
+        },
+        EngineDescriptor {
+            id: "tinyasr-hi".into(),
+            display_name: "TinyASR Hindi / MR / UR (INT4)".into(),
+            local: true,
+            description: "Streaming INT4 Zipformer pack for Hindi, Marathi, and Urdu".into(),
+        },
+        EngineDescriptor {
+            id: "tinyasr-indic".into(),
+            display_name: "TinyASR Indic GU / PA / SI / OR / AS (INT4)".into(),
+            local: true,
+            description:
+                "Streaming INT4 Zipformer pack for Gujarati, Punjabi, Sinhala, Odia, Assamese"
+                    .into(),
+        },
+        EngineDescriptor {
+            id: "tinyasr-eu-west".into(),
+            display_name: "TinyASR ES / IT / PT (INT4)".into(),
+            local: true,
+            description: "Streaming INT4 Zipformer pack for Spanish, Italian, and Portuguese"
+                .into(),
+        },
+        EngineDescriptor {
+            id: "tinyasr-fr-de".into(),
+            display_name: "TinyASR FR / DE (INT4)".into(),
+            local: true,
+            description: "Streaming INT4 Zipformer pack for French and German".into(),
+        },
+        EngineDescriptor {
             id: "sherpa-parakeet".into(),
             display_name: "Parakeet TDT 0.6B v3 (int8)".into(),
             local: true,
@@ -233,6 +274,36 @@ impl SpeechEngine for UnavailableSpeechEngine {
     }
 }
 
+/// TinyASR INT4 model IDs, filenames, default language, and advertised language codes.
+const TINYASR_MODEL_PACKS: &[(&str, &str, &str, &[&str])] = &[
+    ("tinyasr-en", "en-ru-uk.tzf", "en", &["en", "ru", "uk"]),
+    (
+        "tinyasr-ta",
+        "ta-te-kn-ml.tzf",
+        "ta",
+        &["ta", "te", "kn", "ml"],
+    ),
+    (
+        "tinyasr-hi",
+        "hi-mr-ur.tzf",
+        "hi",
+        &["hi", "hi-Deva", "mr", "mr-Deva", "ur"],
+    ),
+    (
+        "tinyasr-indic",
+        "gu-bn-pa-si-or-as.tzf",
+        "gu",
+        &["gu", "pa", "si", "or", "as"],
+    ),
+    (
+        "tinyasr-eu-west",
+        "en-es-it-pt.tzf",
+        "es",
+        &["es", "it", "pt"],
+    ),
+    ("tinyasr-fr-de", "fr-de.tzf", "fr", &["fr", "de"]),
+];
+
 /// Whisper model IDs and filenames matching `crates/agam-models/src/catalog.toml`.
 const WHISPER_MODEL_FILES: &[(&str, &str)] = &[
     ("whisper-tiny-en", "ggml-tiny.en.bin"),
@@ -243,8 +314,9 @@ const WHISPER_MODEL_FILES: &[(&str, &str)] = &[
     ("whisper-turbo", "ggml-large-v3-turbo-q5_0.bin"),
 ];
 
-/// Build a default [`BackendRegistry`] populated with local Whisper engines (when compiled with
-/// `asr-whisper`), cloud engines (when enabled), and honest placeholders for unavailable IDs.
+/// Build a default [`BackendRegistry`] populated with local TinyASR (when compiled with
+/// `asr-tinyasr`), Whisper (when compiled with `asr-whisper`), cloud engines (when enabled),
+/// and honest placeholders for unavailable IDs.
 pub fn default_asr_registry(
     config: &Config,
     platform: Option<Arc<dyn Platform>>,
@@ -255,7 +327,7 @@ pub fn default_asr_registry(
     default_asr_registry_with_models_dir(config, &models_dir, platform)
 }
 
-/// Build a default [`BackendRegistry`] resolving local Whisper models relative to `models_dir`.
+/// Build a default [`BackendRegistry`] resolving local TinyASR and Whisper models relative to `models_dir`.
 pub fn default_asr_registry_with_models_dir(
     config: &Config,
     models_dir: &Path,
@@ -274,6 +346,35 @@ pub fn default_asr_registry_with_models_dir(
             "no fallback speech model installed — download a speech model in Settings -> Models to start dictating",
         )));
         let _ = reg.set_fallback(&BackendId::from(config.asr.fallback.as_str()));
+    }
+
+    let silero_vad_path = models_dir.join("silero-vad-v5").join("silero_vad.onnx");
+    let para_path = {
+        let p = models_dir.join("tinyasr-par").join("tinypar.tpar");
+        p.is_file().then_some(p)
+    };
+    let lid_path = {
+        let p = models_dir.join("tinyasr-lid").join("tinylid.bin");
+        p.is_file().then_some(p)
+    };
+
+    for &(id, filename, default_lang, langs) in TINYASR_MODEL_PACKS {
+        let tzf_path = models_dir.join(id).join(filename);
+        let supported: Vec<String> = langs.iter().map(|s| (*s).to_string()).collect();
+        if let Some(engine) = agam_asr::try_tinyasr_engine(
+            id,
+            tzf_path,
+            silero_vad_path.clone(),
+            para_path.clone(),
+            lid_path.clone(),
+            default_lang,
+            supported,
+            config.asr.threads,
+            config.asr.beam_size,
+            config.asr.low_cpu,
+        ) {
+            reg.register(engine);
+        }
     }
 
     for &(id, filename) in WHISPER_MODEL_FILES {

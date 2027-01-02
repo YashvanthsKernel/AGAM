@@ -415,6 +415,12 @@ impl Store {
             .await
     }
 
+    pub async fn delete_meeting(&self, id: impl Into<String>) -> Result<bool> {
+        let id = id.into();
+        self.call(|reply| Command::DeleteMeeting { id, reply })
+            .await
+    }
+
     pub async fn add_meeting_segment(&self, segment: MeetingSegment) -> Result<i64> {
         self.call(|reply| Command::AddMeetingSegment { segment, reply })
             .await

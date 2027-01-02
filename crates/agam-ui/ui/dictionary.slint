@@ -1,13 +1,20 @@
+// Agam v1.4 — "Warm Quiet Studio" Dictionary & Snippets view.
+// Shared list-page pattern: 64px PageHeader with primary action top right,
+// SearchField, dense hairline-separated rows, inline edit, Tamil-safe typography
+// (Noto Sans Tamil at 14px), and consistent empty / loading / error states.
+
 import { ListView } from "std-widgets.slint";
 import { Theme } from "theme.slint";
 import {
-    ActionBtn,
-    DestructiveBtn,
+    Badge,
+    Banner,
+    Button,
     EmptyState,
     HairlineDivider,
-    SectionHeader,
-    TagChip,
-    VellumInput,
+    PageHeader,
+    RowIconBtn,
+    SearchField,
+    TextField,
 } from "components.slint";
 import { DictItem, SuggestionItem } from "types.slint";
 
@@ -15,279 +22,540 @@ export component DictionaryView inherits Rectangle {
     in property <bool> snippets-mode: false;
     in property <[DictItem]> entries;
     in property <[SuggestionItem]> suggestions;
+    in-out property <string> query: "";
+    in property <bool> loading: false;
+    in property <string> error-message: "";
 
     in-out property <string> form-phrase: "";
     in-out property <string> form-replacement: "";
     in property <string> feedback: "";
+    in property <bool> feedback-is-error: false;
+
+    private property <bool> composer-open: false;
+    private property <string> editing-original-phrase: "";
+    private property <string> editing-phrase: "";
+    private property <string> editing-replacement: "";
+    private property <bool> narrow: root.width < 700px;
+    private property <length> gutter: root.width < 900px ? Theme.gutter-narrow : Theme.gutter-wide;
+    private property <length> inner-width: min(root.width - 2 * root.gutter, Theme.content-max-width);
+    private property <length> used-col-w: root.narrow ? 0px : 64px;
+    private property <length> actions-col-w: 72px;
+    private property <length> text-cols-w: max(200px, root.inner-width - 16px - root.used-col-w - root.actions-col-w - (root.narrow ? 24px : 36px));
+    private property <length> phrase-col-w: root.text-cols-w * 0.4;
+    private property <length> repl-col-w: root.text-cols-w * 0.6;
 
     callback save-entry(string, string, bool);
     callback delete-entry(string);
     callback accept-suggestion(string, string);
     callback dismiss-suggestion(string);
+    callback search-changed(string);
+    callback retry-load();
 
     background: Theme.bg-canvas;
 
-    VerticalLayout {
-        padding-top: 22px;
-        padding-bottom: 16px;
-        padding-left: 32px;
-        padding-right: 32px;
-        spacing: 14px;
+    HorizontalLayout {
+        alignment: center;
+        padding-left: root.gutter;
+        padding-right: root.gutter;
 
-        SectionHeader {
-            title: root.snippets-mode ? "Snippets" : "Dictionary";
-            subtitle: root.snippets-mode
-                ? "Expand short spoken triggers into reusable text blocks."
-                : "Teach Agam domain terms, names, acronyms, and preferred spellings.";
-        }
+        VerticalLayout {
+            width: root.inner-width;
+            padding-bottom: Theme.space-16;
+            spacing: Theme.space-16;
 
-        // Single-row inline add / edit bar
-        Rectangle {
-            background: Theme.bg-surface;
-            border-radius: Theme.radius-md;
-            border-width: 1px;
-            border-color: Theme.border;
+            // Unified 64px PageHeader with primary action top right
+            PageHeader {
+                title: root.snippets-mode ? "Snippets" : "Dictionary";
+                subtitle: root.snippets-mode
+                    ? "Expand spoken triggers into reusable text blocks."
+                    : "Custom spellings, domain terms, names, and Tamil vocabulary.";
 
-            HorizontalLayout {
-                padding: 10px;
-                spacing: 8px;
-
-                VellumInput {
-                    horizontal-stretch: 1;
-                    placeholder: root.snippets-mode ? "Trigger (e.g. my email)" : "Heard phrase (e.g. agam)";
-                    text <=> root.form-phrase;
-                }
-
-                Text {
-                    text: "→";
-                    font-family: Theme.font-mono;
-                    font-size: 13px;
-                    color: Theme.ink-secondary;
-                    vertical-alignment: center;
-                }
-
-                VellumInput {
-                    horizontal-stretch: 1.5;
-                    placeholder: root.snippets-mode ? "Expanded snippet text…" : "Preferred spelling (e.g. Agam)";
-                    text <=> root.form-replacement;
-                }
-
-                ActionBtn {
-                    label: root.snippets-mode ? "Add Snippet" : "Add Word";
-                    primary: true;
-                    clicked => {
-                        root.save-entry(root.form-phrase, root.form-replacement, root.snippets-mode);
-                        root.form-phrase = "";
-                        root.form-replacement = "";
+                VerticalLayout {
+                    alignment: center;
+                    Button {
+                        label: root.composer-open
+                            ? "Close"
+                            : (root.snippets-mode ? "Add snippet" : "Add word");
+                        variant: root.composer-open ? "secondary" : "primary";
+                        size: "md";
+                        icon: root.composer-open
+                            ? @image-url("icons/x.svg")
+                            : @image-url("icons/plus.svg");
+                        has-icon: true;
+                        accessible-name: root.snippets-mode ? "Add new snippet" : "Add new dictionary word";
+                        clicked => {
+                            root.composer-open = !root.composer-open;
+                            if root.composer-open {
+                                root.editing-original-phrase = "";
+                            }
+                        }
                     }
                 }
             }
-        }
 
-        if root.feedback != "" : Text {
-            text: root.feedback;
-            font-family: Theme.font-body;
-            font-size: Theme.text-xs;
-            color: Theme.success;
-        }
+            // Search bar + count meta row
+            HorizontalLayout {
+                spacing: Theme.space-12;
 
-        // Warm ochre learned-suggestion strip
-        if !root.snippets-mode && root.suggestions.length > 0 : Rectangle {
-            background: Theme.amber-soft;
-            border-radius: Theme.radius-sm;
-            border-width: 1px;
-            border-color: Theme.amber.with-alpha(0.35);
+                SearchField {
+                    width: min(420px, max(240px, root.inner-width - 96px));
+                    placeholder: root.snippets-mode ? "Search snippets…" : "Search words and replacements…";
+                    accessible-name: root.snippets-mode ? "Search snippets" : "Search dictionary";
+                    text <=> root.query;
+                    edited(q) => { root.search-changed(q); }
+                    accepted(q) => { root.search-changed(q); }
+                }
 
-            VerticalLayout {
-                padding: 12px;
-                spacing: 8px;
+                Rectangle { horizontal-stretch: 1; }
+
+                Text {
+                    text: root.entries.length == 1
+                        ? "1 entry"
+                        : "\{root.entries.length} entries";
+                    font-family: Theme.font-mono;
+                    font-size: Theme.text-mono;
+                    color: Theme.ink-secondary;
+                    vertical-alignment: center;
+                }
+            }
+
+            // Inline add composer (toggled by header button, or always ready to save)
+            if root.composer-open : Rectangle {
+                background: Theme.bg-surface;
+                border-radius: Theme.radius-md;
+                border-width: 1px;
+                border-color: Theme.border;
+
+                VerticalLayout {
+                    padding: Theme.space-12;
+                    spacing: Theme.space-8;
+
+                    HorizontalLayout {
+                        spacing: Theme.space-8;
+
+                        TextField {
+                            horizontal-stretch: 1;
+                            tamil: true;
+                            placeholder: root.snippets-mode
+                                ? "Trigger (e.g. my email)"
+                                : "Spoken phrase (e.g. வணக்கம்)";
+                            accessible-name: root.snippets-mode ? "Snippet trigger" : "Heard phrase";
+                            text <=> root.form-phrase;
+                            accepted => {
+                                if (root.form-phrase != "" && root.form-replacement != "") {
+                                    root.save-entry(root.form-phrase, root.form-replacement, root.snippets-mode);
+                                    root.form-phrase = "";
+                                    root.form-replacement = "";
+                                    root.composer-open = false;
+                                }
+                            }
+                        }
+
+                        Text {
+                            text: "→";
+                            font-family: Theme.font-mono;
+                            font-size: Theme.text-body;
+                            color: Theme.ink-secondary;
+                            vertical-alignment: center;
+                        }
+
+                        TextField {
+                            horizontal-stretch: 1.5;
+                            tamil: true;
+                            placeholder: root.snippets-mode
+                                ? "Expanded text…"
+                                : "Preferred spelling (e.g. Agam)";
+                            accessible-name: root.snippets-mode ? "Snippet expansion" : "Replacement spelling";
+                            text <=> root.form-replacement;
+                            accepted => {
+                                if (root.form-phrase != "" && root.form-replacement != "") {
+                                    root.save-entry(root.form-phrase, root.form-replacement, root.snippets-mode);
+                                    root.form-phrase = "";
+                                    root.form-replacement = "";
+                                    root.composer-open = false;
+                                }
+                            }
+                        }
+
+                        Button {
+                            label: "Save";
+                            variant: "primary";
+                            size: "md";
+                            enabled: root.form-phrase != "" && root.form-replacement != "";
+                            clicked => {
+                                root.save-entry(root.form-phrase, root.form-replacement, root.snippets-mode);
+                                root.form-phrase = "";
+                                root.form-replacement = "";
+                                root.composer-open = false;
+                            }
+                        }
+                    }
+
+                    Text {
+                        text: "Supports English, Tamil (Noto Sans Tamil 14 px), and mixed phrases. Press Enter to save.";
+                        font-family: Theme.font-body;
+                        font-size: Theme.text-meta;
+                        color: Theme.ink-secondary;
+                    }
+                }
+            }
+
+            // Inline feedback banner (success or error)
+            if root.feedback != "" : Text {
+                text: root.feedback;
+                font-family: Theme.font-body;
+                font-size: Theme.text-meta;
+                color: root.feedback-is-error ? Theme.danger : Theme.success;
+            }
+
+            // Load error banner with Retry
+            if root.error-message != "" : Banner {
+                tone: "error";
+                title: root.snippets-mode ? "Could not load snippets" : "Could not load dictionary";
+                description: root.error-message;
+                action-label: "Retry";
+                action-clicked => { root.retry-load(); }
+            }
+
+            // Suggestions learned from user edits (Dictionary mode only)
+            if !root.snippets-mode && root.suggestions.length > 0 : VerticalLayout {
+                spacing: Theme.space-8;
 
                 Text {
                     text: "SUGGESTED FROM YOUR EDITS";
                     font-family: Theme.font-body;
-                    font-size: Theme.text-xs;
+                    font-size: Theme.text-mono;
                     font-weight: 600;
                     letter-spacing: 0.6px;
                     color: Theme.amber;
                 }
 
-                for sug in root.suggestions : HorizontalLayout {
-                    spacing: 10px;
-                    alignment: space-between;
+                Rectangle {
+                    background: Theme.amber-soft;
+                    border-radius: Theme.radius-sm;
+                    border-width: 1px;
+                    border-color: Theme.border;
 
-                    HorizontalLayout {
-                        spacing: 8px;
-                        horizontal-stretch: 1;
-                        Text {
-                            text: sug.phrase;
-                            font-family: Theme.font-mono;
-                            font-size: Theme.text-sm;
-                            color: Theme.ink-secondary;
-                            vertical-alignment: center;
-                        }
-                        Text {
-                            text: "→";
-                            font-family: Theme.font-mono;
-                            font-size: Theme.text-sm;
-                            color: Theme.amber;
-                            vertical-alignment: center;
-                        }
-                        Text {
-                            text: sug.replacement;
-                            font-family: Theme.font-body;
-                            font-size: Theme.text-base;
-                            font-weight: 600;
-                            color: Theme.ink-primary;
-                            vertical-alignment: center;
-                        }
-                    }
+                    VerticalLayout {
+                        padding-left: Theme.space-12;
+                        padding-right: Theme.space-12;
+                        padding-top: Theme.space-8;
+                        padding-bottom: Theme.space-8;
+                        spacing: Theme.space-8;
 
-                    HorizontalLayout {
-                        spacing: 6px;
-                        ActionBtn {
-                            label: "Accept";
-                            primary: true;
-                            height: 26px;
-                            clicked => { root.accept-suggestion(sug.phrase, sug.replacement); }
-                        }
-                        ActionBtn {
-                            label: "Dismiss";
-                            ghost: true;
-                            height: 26px;
-                            clicked => { root.dismiss-suggestion(sug.phrase); }
-                        }
-                    }
-                }
-            }
-        }
+                        for sug[sidx] in root.suggestions : VerticalLayout {
+                            spacing: Theme.space-8;
 
-        // Column header
-        VerticalLayout {
-            spacing: 0px;
-            vertical-stretch: 1;
+                            HorizontalLayout {
+                                spacing: Theme.space-12;
+                                alignment: space-between;
 
-            HorizontalLayout {
-                padding-left: 6px;
-                padding-right: 6px;
-                padding-bottom: 6px;
+                                HorizontalLayout {
+                                    spacing: Theme.space-8;
+                                    horizontal-stretch: 1;
 
-                Text {
-                    text: root.snippets-mode ? "TRIGGER" : "PHRASE";
-                    font-family: Theme.font-body;
-                    font-size: Theme.text-xs;
-                    font-weight: 600;
-                    letter-spacing: 0.6px;
-                    color: Theme.ink-secondary;
-                    horizontal-stretch: 1;
-                }
-                Text {
-                    text: root.snippets-mode ? "EXPANSION" : "REPLACEMENT";
-                    font-family: Theme.font-body;
-                    font-size: Theme.text-xs;
-                    font-weight: 600;
-                    letter-spacing: 0.6px;
-                    color: Theme.ink-secondary;
-                    horizontal-stretch: 1.5;
-                }
-                Text {
-                    text: "USED";
-                    font-family: Theme.font-body;
-                    font-size: Theme.text-xs;
-                    font-weight: 600;
-                    letter-spacing: 0.6px;
-                    color: Theme.ink-secondary;
-                    width: 64px;
-                    horizontal-alignment: right;
-                }
-                Rectangle { width: 120px; }
-            }
+                                    Text {
+                                        text: sug.phrase;
+                                        font-family: Theme.font-tamil;
+                                        font-size: Theme.text-tamil;
+                                        color: Theme.ink-secondary;
+                                        vertical-alignment: center;
+                                        overflow: elide;
+                                    }
+                                    Text {
+                                        text: "→";
+                                        font-family: Theme.font-mono;
+                                        font-size: Theme.text-meta;
+                                        color: Theme.amber;
+                                        vertical-alignment: center;
+                                    }
+                                    Text {
+                                        text: sug.replacement;
+                                        font-family: Theme.font-tamil;
+                                        font-size: Theme.text-tamil;
+                                        font-weight: 600;
+                                        color: Theme.ink-primary;
+                                        vertical-alignment: center;
+                                        overflow: elide;
+                                    }
+                                }
 
-            HairlineDivider {}
-
-            if root.entries.length == 0 : EmptyState {
-                vertical-stretch: 1;
-                title: root.snippets-mode ? "No snippets yet." : "No custom dictionary entries yet.";
-                subtitle: root.snippets-mode
-                    ? "Add a spoken trigger above to expand common emails, links, or signatures."
-                    : "Add product names, jargon, or acronyms so Agam transcribes them accurately.";
-            }
-
-            if root.entries.length > 0 : ListView {
-                vertical-stretch: 1;
-
-                for entry in root.entries : Rectangle {
-                    height: 46px;
-                    background: row-touch.has-hover ? Theme.bg-subtle : transparent;
-
-                    animate background { duration: 100ms; }
-                    row-touch := TouchArea {}
-
-                    HorizontalLayout {
-                        padding-left: 6px;
-                        padding-right: 6px;
-                        spacing: 12px;
-
-                        Text {
-                            horizontal-stretch: 1;
-                            text: entry.phrase;
-                            font-family: Theme.font-mono;
-                            font-size: Theme.text-sm;
-                            font-weight: 500;
-                            color: Theme.ink-primary;
-                            vertical-alignment: center;
-                            overflow: elide;
-                        }
-
-                        Text {
-                            horizontal-stretch: 1.5;
-                            text: entry.replacement;
-                            font-family: Theme.font-body;
-                            font-size: Theme.text-base;
-                            color: Theme.ink-primary;
-                            vertical-alignment: center;
-                            overflow: elide;
-                        }
-
-                        HorizontalLayout {
-                            width: 64px;
-                            alignment: end;
-                            VerticalLayout {
-                                alignment: center;
-                                TagChip {
-                                    label: entry.freq-used + "×";
-                                    fg: entry.freq-used > 0 ? Theme.success : Theme.ink-secondary;
-                                    bg: entry.freq-used > 0 ? Theme.success-soft : Theme.bg-subtle;
+                                HorizontalLayout {
+                                    spacing: Theme.space-8;
+                                    Button {
+                                        label: "Accept";
+                                        variant: "primary";
+                                        size: "sm";
+                                        clicked => { root.accept-suggestion(sug.phrase, sug.replacement); }
+                                    }
+                                    Button {
+                                        label: "Dismiss";
+                                        variant: "ghost";
+                                        size: "sm";
+                                        clicked => { root.dismiss-suggestion(sug.phrase); }
+                                    }
                                 }
                             }
-                        }
 
-                        HorizontalLayout {
-                            width: 120px;
-                            spacing: 4px;
-                            alignment: end;
-
-                            ActionBtn {
-                                label: "Edit";
-                                ghost: true;
-                                height: 26px;
-                                clicked => {
-                                    root.form-phrase = entry.phrase;
-                                    root.form-replacement = entry.replacement;
-                                }
-                            }
-                            DestructiveBtn {
-                                label: "Delete";
-                                height: 26px;
-                                clicked => { root.delete-entry(entry.phrase); }
-                            }
+                            if sidx < root.suggestions.length - 1 : HairlineDivider {}
                         }
                     }
+                }
+            }
 
-                    Rectangle {
-                        y: parent.height - 1px;
-                        width: parent.width;
-                        height: 1px;
-                        background: Theme.border-subtle;
+            // Dense hairline-separated list
+            VerticalLayout {
+                spacing: 0px;
+                vertical-stretch: 1;
+
+                // Column header
+                HorizontalLayout {
+                    padding-left: Theme.space-8;
+                    padding-right: Theme.space-8;
+                    padding-bottom: Theme.space-8;
+                    spacing: Theme.space-12;
+
+                    Text {
+                        text: root.snippets-mode ? "TRIGGER" : "PHRASE";
+                        font-family: Theme.font-body;
+                        font-size: Theme.text-mono;
+                        font-weight: 600;
+                        letter-spacing: 0.6px;
+                        color: Theme.ink-secondary;
+                        width: root.phrase-col-w;
+                    }
+                    Text {
+                        text: root.snippets-mode ? "EXPANSION" : "REPLACEMENT";
+                        font-family: Theme.font-body;
+                        font-size: Theme.text-mono;
+                        font-weight: 600;
+                        letter-spacing: 0.6px;
+                        color: Theme.ink-secondary;
+                        width: root.repl-col-w;
+                    }
+                    if !root.narrow : Text {
+                        text: "USED";
+                        font-family: Theme.font-body;
+                        font-size: Theme.text-mono;
+                        font-weight: 600;
+                        letter-spacing: 0.6px;
+                        color: Theme.ink-secondary;
+                        width: root.used-col-w;
+                        horizontal-alignment: right;
+                    }
+                    Rectangle { width: root.actions-col-w; }
+                }
+
+                HairlineDivider {}
+
+                // Loading state
+                if root.loading && root.entries.length == 0 : EmptyState {
+                    vertical-stretch: 1;
+                    title: root.snippets-mode ? "Loading snippets…" : "Loading dictionary…";
+                    subtitle: "Reading saved entries from your local store.";
+                }
+
+                // Empty state (distinguishes filtered empty vs first-run empty)
+                if !root.loading && root.error-message == "" && root.entries.length == 0 : EmptyState {
+                    vertical-stretch: 1;
+                    show-icon: root.query == "";
+                    title: root.query != ""
+                        ? "No matching entries."
+                        : (root.snippets-mode ? "No snippets yet." : "No custom dictionary words yet.");
+                    subtitle: root.query != ""
+                        ? "Try a shorter search term or clear your filter."
+                        : (root.snippets-mode
+                            ? "Add a spoken trigger to expand emails, links, or signatures."
+                            : "Add product names, acronyms, or Tamil words so Agam spells them right.");
+                    action-label: root.query != ""
+                        ? "Clear search"
+                        : (root.snippets-mode ? "Add snippet" : "Add word");
+                    action-variant: root.query != "" ? "secondary" : "primary";
+                    action-clicked => {
+                        if root.query != "" {
+                            root.query = "";
+                            root.search-changed("");
+                        } else {
+                            root.composer-open = true;
+                        }
+                    }
+                }
+
+                // Entries list with true inline editing
+                if root.entries.length > 0 : ListView {
+                    vertical-stretch: 1;
+
+                    for entry in root.entries : Rectangle {
+                        min-height: 48px;
+                        background: entry.phrase == root.editing-original-phrase
+                            ? Theme.bg-surface
+                            : (row-touch.has-hover ? Theme.bg-subtle : transparent);
+
+                        animate background {
+                            duration: Theme.motion-fast;
+                            easing: ease-out;
+                        }
+
+                        row-touch := TouchArea {}
+
+                        VerticalLayout {
+                            spacing: 0px;
+
+                            // Normal read row
+                            if entry.phrase != root.editing-original-phrase : HorizontalLayout {
+                                padding-left: Theme.space-8;
+                                padding-right: Theme.space-8;
+                                padding-top: Theme.space-8;
+                                padding-bottom: Theme.space-8;
+                                spacing: Theme.space-12;
+                                min-height: 48px;
+
+                                Text {
+                                    width: root.phrase-col-w;
+                                    text: entry.phrase;
+                                    font-family: Theme.font-tamil;
+                                    font-size: Theme.text-tamil;
+                                    font-weight: 600;
+                                    color: Theme.ink-primary;
+                                    vertical-alignment: center;
+                                    overflow: elide;
+                                }
+
+                                Text {
+                                    width: root.repl-col-w;
+                                    text: entry.replacement;
+                                    font-family: Theme.font-tamil;
+                                    font-size: Theme.text-tamil;
+                                    color: Theme.ink-primary;
+                                    vertical-alignment: center;
+                                    overflow: elide;
+                                }
+
+                                if !root.narrow : HorizontalLayout {
+                                    width: root.used-col-w;
+                                    alignment: end;
+                                    VerticalLayout {
+                                        alignment: center;
+                                        Badge {
+                                            label: "\{entry.freq-used}×";
+                                            variant: entry.freq-used > 0 ? "success" : "neutral";
+                                        }
+                                    }
+                                }
+
+                                HorizontalLayout {
+                                    width: root.actions-col-w;
+                                    spacing: Theme.space-4;
+                                    alignment: end;
+
+                                    VerticalLayout {
+                                        alignment: center;
+                                        RowIconBtn {
+                                            icon: @image-url("icons/edit.svg");
+                                            accessible-name: "Edit \{entry.phrase}";
+                                            clicked => {
+                                                root.composer-open = false;
+                                                root.editing-original-phrase = entry.phrase;
+                                                root.editing-phrase = entry.phrase;
+                                                root.editing-replacement = entry.replacement;
+                                            }
+                                        }
+                                    }
+                                    VerticalLayout {
+                                        alignment: center;
+                                        RowIconBtn {
+                                            icon: @image-url("icons/trash.svg");
+                                            danger: true;
+                                            accessible-name: "Delete \{entry.phrase}";
+                                            clicked => {
+                                                root.delete-entry(entry.phrase);
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            // Inline edit row
+                            if entry.phrase == root.editing-original-phrase : HorizontalLayout {
+                                padding-left: Theme.space-8;
+                                padding-right: Theme.space-8;
+                                padding-top: Theme.space-8;
+                                padding-bottom: Theme.space-8;
+                                spacing: Theme.space-8;
+                                min-height: 48px;
+
+                                TextField {
+                                    horizontal-stretch: 1;
+                                    tamil: true;
+                                    text <=> root.editing-phrase;
+                                    accessible-name: "Edit phrase";
+                                    accepted => {
+                                        if (root.editing-phrase != "" && root.editing-replacement != "") {
+                                            if (root.editing-phrase != root.editing-original-phrase) {
+                                                root.delete-entry(root.editing-original-phrase);
+                                            }
+                                            root.save-entry(root.editing-phrase, root.editing-replacement, root.snippets-mode);
+                                            root.editing-original-phrase = "";
+                                        }
+                                    }
+                                }
+
+                                Text {
+                                    text: "→";
+                                    font-family: Theme.font-mono;
+                                    font-size: Theme.text-meta;
+                                    color: Theme.ink-secondary;
+                                    vertical-alignment: center;
+                                }
+
+                                TextField {
+                                    horizontal-stretch: 1.5;
+                                    tamil: true;
+                                    text <=> root.editing-replacement;
+                                    accessible-name: "Edit replacement";
+                                    accepted => {
+                                        if (root.editing-phrase != "" && root.editing-replacement != "") {
+                                            if (root.editing-phrase != root.editing-original-phrase) {
+                                                root.delete-entry(root.editing-original-phrase);
+                                            }
+                                            root.save-entry(root.editing-phrase, root.editing-replacement, root.snippets-mode);
+                                            root.editing-original-phrase = "";
+                                        }
+                                    }
+                                }
+
+                                VerticalLayout {
+                                    alignment: center;
+                                    Button {
+                                        label: "Save";
+                                        variant: "primary";
+                                        size: "sm";
+                                        enabled: root.editing-phrase != "" && root.editing-replacement != "";
+                                        clicked => {
+                                            if (root.editing-phrase != root.editing-original-phrase) {
+                                                root.delete-entry(root.editing-original-phrase);
+                                            }
+                                            root.save-entry(root.editing-phrase, root.editing-replacement, root.snippets-mode);
+                                            root.editing-original-phrase = "";
+                                        }
+                                    }
+                                }
+
+                                VerticalLayout {
+                                    alignment: center;
+                                    Button {
+                                        label: "Cancel";
+                                        variant: "ghost";
+                                        size: "sm";
+                                        clicked => {
+                                            root.editing-original-phrase = "";
+                                        }
+                                    }
+                                }
+                            }
+
+                            HairlineDivider {}
+                        }
                     }
                 }
             }

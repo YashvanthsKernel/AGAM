@@ -2,9 +2,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use agam_asr::{AsrOptions, BackendId, BackendRegistry, StreamingSession};
-use agam_audio::{
-    AudioCapture, AudioCaptureStream, AudioFrame, LoopbackCapture, Vad, normalize_rms,
-};
+use agam_audio::{AudioCapture, AudioCaptureStream, AudioFrame, LoopbackCapture, Vad, VadFramer};
 use agam_core::{
     AgamEvent, AppContext, BackendKind, Config, DictationMode, DictationState, PasteOutcome,
     PolishStatus, TextBoxInfo,
@@ -44,12 +42,15 @@ struct ActiveCapture {
     samples: Vec<f32>,
     sample_rate: u32,
     vad: Box<dyn Vad>,
+    vad_framer: VadFramer,
     saw_speech: bool,
     silence_ms: u64,
     speech_ms: u64,
     last_level_emit: Instant,
     streaming: Option<Box<dyn StreamingSession>>,
     partial_rx: Option<mpsc::Receiver<String>>,
+    hotwords: Vec<String>,
+    all_dict_entries: Vec<StoreDictionaryEntry>,
 }
 
 struct ArmingState {
@@ -72,8 +73,10 @@ struct ActiveMeeting {
     recorder: ChunkedRecorder,
     mic_stream: Option<Box<dyn AudioCaptureStream>>,
     mic_rx: Option<mpsc::Receiver<AudioFrame>>,
+    saw_mic_frames: bool,
     loop_stream: Option<Box<dyn AudioCaptureStream>>,
     loop_rx: Option<mpsc::Receiver<AudioFrame>>,
+    saw_loop_frames: bool,
 }
 
 struct PendingEditCheck {
@@ -441,10 +444,11 @@ impl AgamEngine {
                 }
                 maybe_mtg_mic = meeting_mic_fut => {
                     if let Some(frame) = maybe_mtg_mic {
-                        if let Some(mtg) = &mut self.active_meeting
-                            && let Err(e) = mtg.recorder.push_samples(AudioChannel::Mic, &frame.samples)
-                        {
-                            tracing::warn!(error = %e, "meeting mic chunk push failed");
+                        if let Some(mtg) = &mut self.active_meeting {
+                            mtg.saw_mic_frames = true;
+                            if let Err(e) = mtg.recorder.push_samples(AudioChannel::Mic, &frame.samples) {
+                                tracing::warn!(error = %e, "meeting mic chunk push failed");
+                            }
                         }
                     } else if let Some(mtg) = &mut self.active_meeting {
                         mtg.mic_rx = None;
@@ -452,10 +456,11 @@ impl AgamEngine {
                 }
                 maybe_mtg_loop = meeting_loop_fut => {
                     if let Some(frame) = maybe_mtg_loop {
-                        if let Some(mtg) = &mut self.active_meeting
-                            && let Err(e) = mtg.recorder.push_samples(AudioChannel::Loopback, &frame.samples)
-                        {
-                            tracing::warn!(error = %e, "meeting loopback chunk push failed");
+                        if let Some(mtg) = &mut self.active_meeting {
+                            mtg.saw_loop_frames = true;
+                            if let Err(e) = mtg.recorder.push_samples(AudioChannel::Loopback, &frame.samples) {
+                                tracing::warn!(error = %e, "meeting loopback chunk push failed");
+                            }
                         }
                     } else if let Some(mtg) = &mut self.active_meeting {
                         mtg.loop_rx = None;
@@ -622,13 +627,31 @@ impl AgamEngine {
             return;
         }
 
-        // Configured default is unavailable: look for an installed local backend to auto-switch.
+        // Configured default is unavailable: prefer centralized recommendation, configured
+        // fallback, any available TinyASR pack, then remaining installed backends.
         let active_id = active.id();
-        let mut fallback_pick: Option<BackendId> = None;
-        for cand_id in self.asr_registry.list_ids() {
-            if cand_id == active_id {
-                continue;
+        let recommended = BackendId::from(agam_models::recommended_asr_model_id());
+        let configured_fb = BackendId::from(self.config.asr.fallback.as_str());
+        let mut ordered: Vec<BackendId> = Vec::new();
+        for prio in [recommended, configured_fb] {
+            if prio != active_id && !ordered.contains(&prio) {
+                ordered.push(prio);
             }
+        }
+        let all_ids = self.asr_registry.list_ids();
+        for id in &all_ids {
+            if *id != active_id && id.as_str().starts_with("tinyasr-") && !ordered.contains(id) {
+                ordered.push(id.clone());
+            }
+        }
+        for id in all_ids {
+            if id != active_id && !ordered.contains(&id) {
+                ordered.push(id);
+            }
+        }
+
+        let mut fallback_pick: Option<BackendId> = None;
+        for cand_id in ordered {
             if let Some(engine) = self.asr_registry.get(&cand_id)
                 && engine.is_available().await
             {
@@ -662,7 +685,9 @@ impl AgamEngine {
     }
 
     fn status_snapshot(&self) -> EngineStatus {
-        let active_asr = self.asr_registry.active().id().to_string();
+        let active = self.asr_registry.active();
+        let active_asr = active.id().to_string();
+        let active_asr_streaming = active.capabilities().streaming;
         let active_llm = self.llm_registry.active_id();
         EngineStatus {
             state: self.state.clone(),
@@ -671,6 +696,7 @@ impl AgamEngine {
             active_llm,
             recording_meeting: self.active_meeting.is_some(),
             asr_available: self.asr_available,
+            active_asr_streaming,
         }
     }
 
@@ -1069,8 +1095,16 @@ impl AgamEngine {
             }
         };
 
-        // Optionally start streaming ASR session for live partial transcripts.
-        let (streaming, partial_rx) = self.maybe_start_stream(&arm.context).await;
+        // Pre-fetch dictionary once per capture so streaming partials receive hotwords too.
+        let all_dict_entries = self.store.list_dictionary(false).await.unwrap_or_default();
+        let (_, _, hotwords) = convert_dictionary_entries(&all_dict_entries);
+
+        // Optionally start streaming ASR session for live partial transcripts + second-pass finish.
+        let (streaming, partial_rx) = if self.config.asr.streaming_partials {
+            self.maybe_start_stream(&arm.context, &hotwords).await
+        } else {
+            (None, None)
+        };
 
         self.capture = Some(ActiveCapture {
             mode: arm.mode,
@@ -1083,12 +1117,15 @@ impl AgamEngine {
             samples: Vec::new(),
             sample_rate,
             vad: (self.vad_factory)(),
+            vad_framer: VadFramer::for_ms(sample_rate, 20),
             saw_speech: false,
             silence_ms: 0,
             speech_ms: 0,
             last_level_emit: Instant::now() - self.options.level_emit_interval,
             streaming,
             partial_rx,
+            hotwords,
+            all_dict_entries,
         });
 
         self.set_state(DictationState::Recording);
@@ -1097,19 +1134,26 @@ impl AgamEngine {
     async fn maybe_start_stream(
         &mut self,
         context: &AppContext,
+        hotwords: &[String],
     ) -> (
         Option<Box<dyn StreamingSession>>,
         Option<mpsc::Receiver<String>>,
     ) {
         let engine = self
             .asr_registry
-            .resolve_for_app(&self.config.asr, Some(&context.app_name));
+            .resolve_for_stream(
+                &self.config.asr,
+                Some(&context.app_name),
+                self.config.asr.language.as_deref(),
+            )
+            .await;
         if !engine.capabilities().streaming || !engine.is_available().await {
             return (None, None);
         }
         let (partial_tx, partial_rx) = mpsc::channel(32);
         let opts = AsrOptions {
             language: self.config.asr.language.clone(),
+            hotwords: hotwords.to_vec(),
             ..Default::default()
         };
         match engine.start_stream(&opts, partial_tx).await {
@@ -1134,10 +1178,10 @@ impl AgamEngine {
         cap.sample_rate = sr;
         cap.samples.extend_from_slice(&frame.samples);
 
-        // Emit throttled normalized audio level (~30 Hz).
+        // Emit throttled normalized audio level (~30 Hz). `frame.rms` from `RmsMeter` is already normalized to 0..=1.
         let now = Instant::now();
         if now.duration_since(cap.last_level_emit) >= self.options.level_emit_interval {
-            let level = normalize_rms(frame.rms);
+            let level = frame.rms.clamp(0.0, 1.0);
             let _ = self.event_tx.send(AgamEvent::AudioLevel(level));
             cap.last_level_emit = now;
         }
@@ -1150,22 +1194,31 @@ impl AgamEngine {
             cap.streaming = None;
         }
 
-        // Update VAD and auto-stop on hands-free silence timeout.
-        let frame_ms = ((frame.samples.len() as u64) * 1000) / u64::from(sr.max(1));
-        if let Ok(decision) = cap.vad.process(&frame.samples, sr) {
-            if decision.is_speech {
-                cap.saw_speech = true;
-                cap.silence_ms = 0;
-                cap.speech_ms = cap.speech_ms.saturating_add(frame_ms);
-            } else if cap.saw_speech {
-                cap.silence_ms = cap.silence_ms.saturating_add(frame_ms);
-                if cap.hands_free && cap.silence_ms >= u64::from(self.config.audio.vad_silence_ms) {
-                    return true;
+        // Update VAD using fixed 20 ms windows and auto-stop on hands-free silence timeout.
+        let mut should_stop = false;
+        let vad_silence_ms = u64::from(self.config.audio.vad_silence_ms);
+        let vad = &mut cap.vad;
+        let saw_speech = &mut cap.saw_speech;
+        let silence_ms = &mut cap.silence_ms;
+        let speech_ms = &mut cap.speech_ms;
+        let hands_free = cap.hands_free;
+        cap.vad_framer.push(&frame.samples, |window| {
+            let win_ms = ((window.len() as u64) * 1000) / u64::from(sr.max(1));
+            if let Ok(decision) = vad.process(window, sr) {
+                if decision.is_speech {
+                    *saw_speech = true;
+                    *silence_ms = 0;
+                    *speech_ms = speech_ms.saturating_add(win_ms);
+                } else if *saw_speech {
+                    *silence_ms = silence_ms.saturating_add(win_ms);
+                    if hands_free && *silence_ms >= vad_silence_ms {
+                        should_stop = true;
+                    }
                 }
             }
-        }
+        });
 
-        false
+        should_stop
     }
 
     fn cancel_active_capture(&mut self) {
@@ -1188,12 +1241,22 @@ impl AgamEngine {
 
         self.set_state(DictationState::Finalizing);
 
-        // Drain any remaining queued audio frames before stopping.
+        // Drain any remaining queued audio frames before stopping (and forward tail audio to stream).
+        let mut streaming = cap.streaming.take();
         while let Ok(frame) = cap.frame_rx.try_recv() {
-            cap.samples.extend_from_slice(&frame.samples);
-            if frame.sample_rate > 0 {
-                cap.sample_rate = frame.sample_rate;
+            let sr = if frame.sample_rate > 0 {
+                frame.sample_rate
+            } else {
+                cap.sample_rate
+            };
+            cap.sample_rate = sr;
+            if let Some(session) = &mut streaming
+                && let Err(e) = session.push_audio(&frame.samples, sr).await
+            {
+                tracing::debug!(error = %e, "tail streaming push failed");
+                streaming = None;
             }
+            cap.samples.extend_from_slice(&frame.samples);
         }
 
         let stream_samples = if let Some(mut stream) = cap.stream.take() {
@@ -1219,66 +1282,86 @@ impl AgamEngine {
         let duration_ms = ((samples.len() as u64) * 1000) / u64::from(sample_rate);
         let total_started = Instant::now();
 
-        // Cancel streaming session (we use registry routing for final batch transcription
-        // with hotwords and automatic fallback unless streaming gave us a sole engine result).
-        if let Some(session) = cap.streaming.take() {
-            session.cancel();
-        }
-
-        // Load dictionary entries and snippets in a single query (`false` returns all rows).
-        let all_dict_entries = self.store.list_dictionary(false).await.unwrap_or_default();
-        let (dict_entries, snippets, hotwords) = convert_dictionary_entries(&all_dict_entries);
+        // Reuse dictionary entries pre-fetched when capture started (avoids an extra SQLite read on stop).
+        let (dict_entries, snippets, _) = convert_dictionary_entries(&cap.all_dict_entries);
+        let hotwords = cap.hotwords;
 
         let req_seq = self.request_seq;
-        // 1. Transcribe (cancellable via Cancel / Escape / Shutdown).
+        // 1. Transcribe: finish active streaming session (full-context second pass) first,
+        //    falling back to batch routing only if no stream succeeded.
         self.set_state(DictationState::Transcribing);
-        let asr_opts = AsrOptions {
-            language: self.config.asr.language.clone(),
-            hotwords: hotwords.clone(),
-            ..Default::default()
-        };
         let asr_started = Instant::now();
-        let asr_registry = Arc::clone(&self.asr_registry);
-        let asr_cfg = self.config.asr.clone();
-        let asr_app = cap.context.app_name.clone();
-        let cancel_flag = Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let cancel_for_asr = Arc::clone(&cancel_flag);
-        let transcribe_fut = asr_registry.transcribe_with_routing_cancellable(
-            &asr_cfg,
-            Some(&asr_app),
-            &samples,
-            sample_rate,
-            &asr_opts,
-            cancel_for_asr,
-        );
-        let transcript = tokio::select! {
-            res = transcribe_fut => match res {
-                Ok(t) => t,
-                Err(agam_core::AgamError::Cancelled) => {
-                    self.set_state(DictationState::Cancelled);
-                    self.settle_to_idle().await;
+        let mut stream_transcript = None;
+        if let Some(session) = streaming {
+            let finish_fut = session.finish();
+            tokio::select! {
+                res = finish_fut => match res {
+                    Ok(t) => stream_transcript = Some(t),
+                    Err(e) => {
+                        tracing::warn!(error = %e, "streaming finish failed; falling back to batch ASR");
+                    }
+                },
+                cancelled = self.wait_for_cancel() => {
+                    self.next_request_seq();
+                    if cancelled {
+                        self.set_state(DictationState::Cancelled);
+                        self.settle_to_idle().await;
+                    }
                     return;
                 }
-                Err(e) => {
-                    let msg = format!("transcription failed: {e}");
-                    self.emit(AgamEvent::Error {
-                        stage: "asr".into(),
-                        message: msg.clone(),
-                    });
-                    self.set_state(DictationState::Error(msg));
-                    self.settle_to_idle().await;
+            }
+        }
+
+        let transcript = if let Some(t) = stream_transcript {
+            t
+        } else {
+            let asr_opts = AsrOptions {
+                language: self.config.asr.language.clone(),
+                hotwords: hotwords.clone(),
+                ..Default::default()
+            };
+            let asr_registry = Arc::clone(&self.asr_registry);
+            let asr_cfg = self.config.asr.clone();
+            let asr_app = cap.context.app_name.clone();
+            let cancel_flag = Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let cancel_for_asr = Arc::clone(&cancel_flag);
+            let transcribe_fut = asr_registry.transcribe_with_routing_cancellable(
+                &asr_cfg,
+                Some(&asr_app),
+                &samples,
+                sample_rate,
+                &asr_opts,
+                cancel_for_asr,
+            );
+            tokio::select! {
+                res = transcribe_fut => match res {
+                    Ok(t) => t,
+                    Err(agam_core::AgamError::Cancelled) => {
+                        self.set_state(DictationState::Cancelled);
+                        self.settle_to_idle().await;
+                        return;
+                    }
+                    Err(e) => {
+                        let msg = format!("transcription failed: {e}");
+                        self.emit(AgamEvent::Error {
+                            stage: "asr".into(),
+                            message: msg.clone(),
+                        });
+                        self.set_state(DictationState::Error(msg));
+                        self.settle_to_idle().await;
+                        return;
+                    }
+                },
+                cancelled = self.wait_for_cancel() => {
+                    cancel_flag.store(true, std::sync::atomic::Ordering::Release);
+                    self.next_request_seq();
+                    if cancelled {
+                        self.set_state(DictationState::Cancelled);
+                        self.settle_to_idle().await;
+                        return;
+                    }
                     return;
                 }
-            },
-            cancelled = self.wait_for_cancel() => {
-                cancel_flag.store(true, std::sync::atomic::Ordering::Release);
-                self.next_request_seq();
-                if cancelled {
-                    self.set_state(DictationState::Cancelled);
-                    self.settle_to_idle().await;
-                    return;
-                }
-                return;
             }
         };
         if self.request_seq != req_seq {
@@ -1390,6 +1473,9 @@ impl AgamEngine {
                 cmd = self.cmd_rx.recv() => match cmd {
                     Some(EngineCommand::Cancel) => return true,
                     Some(EngineCommand::Shutdown) | None => return false,
+                    Some(EngineCommand::GetStatus(reply)) => {
+                        let _ = reply.send(self.status_snapshot());
+                    }
                     Some(_) => {}
                 },
                 hk = self.hotkey_rx.recv() => match hk {
@@ -1491,9 +1577,13 @@ impl AgamEngine {
         // Never persist empty/whitespace-only dictations into history.
         if self.config.retention.should_persist() && !final_text.trim().is_empty() {
             let audio_bytes = if !samples.is_empty() {
-                agam_audio::encode_wav(&samples, sample_rate)
-                    .ok()
-                    .map(|enc| enc.bytes)
+                tokio::task::spawn_blocking(move || {
+                    agam_audio::encode_wav(&samples, sample_rate)
+                        .ok()
+                        .map(|enc| enc.bytes)
+                })
+                .await
+                .unwrap_or(None)
             } else {
                 None
             };
@@ -1615,9 +1705,13 @@ impl AgamEngine {
 
         if self.config.retention.should_persist() && !final_text.trim().is_empty() {
             let audio_bytes = if !samples.is_empty() {
-                agam_audio::encode_wav(&samples, sample_rate)
-                    .ok()
-                    .map(|enc| enc.bytes)
+                tokio::task::spawn_blocking(move || {
+                    agam_audio::encode_wav(&samples, sample_rate)
+                        .ok()
+                        .map(|enc| enc.bytes)
+                })
+                .await
+                .unwrap_or(None)
             } else {
                 None
             };
@@ -1865,9 +1959,13 @@ impl AgamEngine {
 
         if self.config.retention.should_persist() && !final_text.trim().is_empty() {
             let audio_bytes = if !samples.is_empty() {
-                agam_audio::encode_wav(&samples, sample_rate)
-                    .ok()
-                    .map(|enc| enc.bytes)
+                tokio::task::spawn_blocking(move || {
+                    agam_audio::encode_wav(&samples, sample_rate)
+                        .ok()
+                        .map(|enc| enc.bytes)
+                })
+                .await
+                .unwrap_or(None)
             } else {
                 None
             };
@@ -2038,8 +2136,10 @@ impl AgamEngine {
             recorder,
             mic_stream,
             mic_rx,
+            saw_mic_frames: false,
             loop_stream,
             loop_rx,
+            saw_loop_frames: false,
         });
     }
 
@@ -2048,14 +2148,33 @@ impl AgamEngine {
             return;
         };
 
+        // Drain any unread frames buffered on channels before stopping streams.
+        if let Some(rx) = &mut mtg.mic_rx {
+            while let Ok(frame) = rx.try_recv() {
+                mtg.saw_mic_frames = true;
+                let _ = mtg.recorder.push_samples(AudioChannel::Mic, &frame.samples);
+            }
+        }
+        if let Some(rx) = &mut mtg.loop_rx {
+            while let Ok(frame) = rx.try_recv() {
+                mtg.saw_loop_frames = true;
+                let _ = mtg
+                    .recorder
+                    .push_samples(AudioChannel::Loopback, &frame.samples);
+            }
+        }
+
+        // Only append s.stop() output if live frames were NOT already streamed (avoids 2x audio duplication).
         if let Some(mut s) = mtg.mic_stream.take()
             && let Ok(remaining) = s.stop()
+            && !mtg.saw_mic_frames
             && !remaining.is_empty()
         {
             let _ = mtg.recorder.push_samples(AudioChannel::Mic, &remaining);
         }
         if let Some(mut s) = mtg.loop_stream.take()
             && let Ok(remaining) = s.stop()
+            && !mtg.saw_loop_frames
             && !remaining.is_empty()
         {
             let _ = mtg

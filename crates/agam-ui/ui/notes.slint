@@ -1,10 +1,18 @@
+// Agam v1.4 — "Warm Quiet Studio" Notes view.
+// Shared list-page pattern: 64px PageHeader with "New note" primary action top right,
+// SearchField, dense hairline-separated rows, inline prose editor, and empty/loading/error states.
+// Uses split view at >=1100px window width and push view with Back below that.
+
 import { ListView } from "std-widgets.slint";
 import { Theme } from "theme.slint";
 import {
-    ActionBtn,
-    DestructiveBtn,
+    Banner,
+    Button,
     EmptyState,
     HairlineDivider,
+    PageHeader,
+    RowIconBtn,
+    SearchField,
 } from "components.slint";
 import { NoteItem } from "types.slint";
 
@@ -13,212 +21,406 @@ export component NotesView inherits Rectangle {
     in-out property <string> selected-id: "";
     in-out property <string> editor-title: "";
     in-out property <string> editor-content: "";
+    in-out property <string> query: "";
+    in property <bool> loading: false;
+    in property <string> error-message: "";
     in property <string> feedback: "";
+    in property <bool> feedback-is-error: false;
+
+    private property <bool> editor-open: false;
+    private property <bool> dirty: false;
+    private property <bool> confirm-delete: false;
+    // Sidebar is 216px when window >= 900px; >=884px content ≈ >=1100px window width.
+    private property <bool> split-mode: root.width >= 884px;
+    private property <length> gutter: root.width < 900px ? Theme.gutter-narrow : Theme.gutter-wide;
+    private property <length> inner-width: max(0px, min(root.width - 2 * root.gutter, root.split-mode ? 1120px : Theme.content-max-width));
+    private property <bool> show-list: root.split-mode || !root.editor-open;
+    private property <bool> show-editor: root.split-mode || root.editor-open;
 
     callback new-note();
     callback select-note(string);
     callback save-note(string, string, string);
     callback delete-note(string);
+    callback search-changed(string);
+    callback retry-load();
 
     background: Theme.bg-canvas;
 
-    HorizontalLayout {
-        spacing: 0px;
-
-        // Left note index (216px)
-        Rectangle {
-            width: 216px;
-            background: Theme.bg-canvas;
-
-            VerticalLayout {
-                padding-top: 22px;
-                padding-bottom: 14px;
-                padding-left: 16px;
-                padding-right: 12px;
-                spacing: 12px;
-
-                HorizontalLayout {
-                    alignment: space-between;
-                    Text {
-                        text: "Notes";
-                        font-family: Theme.font-heading;
-                        font-size: 22px;
-                        font-weight: 600;
-                        letter-spacing: -0.3px;
-                        color: Theme.ink-primary;
-                        vertical-alignment: center;
-                    }
-                    ActionBtn {
-                        label: "New";
-                        height: 26px;
-                        clicked => { root.new-note(); }
-                    }
-                }
-
-                HairlineDivider {}
-
-                if root.notes.length == 0 : EmptyState {
-                    vertical-stretch: 1;
-                    title: "No notes yet.";
-                    subtitle: "Dictate into your scratchpad or click New.";
-                }
-
-                if root.notes.length > 0 : ListView {
-                    vertical-stretch: 1;
-
-                    for note in root.notes : Rectangle {
-                        height: 54px;
-                        border-radius: Theme.radius-sm;
-                        background: note.id == root.selected-id ? Theme.bg-nav-active
-                            : (ntouch.has-hover ? Theme.bg-hover : transparent);
-
-                        animate background { duration: 100ms; }
-
-                        VerticalLayout {
-                            padding-left: 10px;
-                            padding-right: 10px;
-                            padding-top: 8px;
-                            padding-bottom: 8px;
-                            spacing: 2px;
-
-                            Text {
-                                text: note.title == "" ? "Untitled Note" : note.title;
-                                font-family: Theme.font-body;
-                                font-size: Theme.text-base;
-                                font-weight: note.id == root.selected-id ? 600 : 500;
-                                color: Theme.ink-primary;
-                                overflow: elide;
-                            }
-                            Text {
-                                text: note.modified;
-                                font-family: Theme.font-mono;
-                                font-size: 10.5px;
-                                color: Theme.ink-secondary;
-                            }
-                        }
-
-                        ntouch := TouchArea {
-                            mouse-cursor: pointer;
-                            clicked => { root.select-note(note.id); }
-                        }
-                    }
+    FocusScope {
+        width: parent.width;
+        height: parent.height;
+        key-pressed(ev) => {
+            if (ev.modifiers.control && (ev.text == "s" || ev.text == "S")) {
+                if (root.show-editor) {
+                    root.save-note(root.selected-id, root.editor-title, root.editor-content);
+                    return accept;
                 }
             }
+            if (ev.modifiers.control && (ev.text == "n" || ev.text == "N")) {
+                root.editor-open = true;
+                root.new-note();
+                return accept;
+            }
+            if (ev.text == Key.Escape || (ev.modifiers.alt && ev.text == Key.LeftArrow)) {
+                if (!root.split-mode && root.editor-open) {
+                    root.editor-open = false;
+                    return accept;
+                }
+            }
+            return reject;
         }
 
-        // Crisp vertical hairline divider
-        Rectangle {
-            width: 1px;
-            background: Theme.border;
-        }
-
-        // Right calm paper writing sheet
-        Rectangle {
-            horizontal-stretch: 1;
-            background: Theme.bg-surface;
+        HorizontalLayout {
+            alignment: center;
+            padding-left: root.gutter;
+            padding-right: root.gutter;
 
             VerticalLayout {
-                padding-top: 26px;
-                padding-bottom: 16px;
-                padding-left: 32px;
-                padding-right: 32px;
-                spacing: 12px;
+                width: root.inner-width;
+                padding-bottom: Theme.space-16;
+                spacing: Theme.space-16;
 
-                // Borderless Source Serif 4 title input
-                Rectangle {
-                    height: 36px;
-                    background: transparent;
+                PageHeader {
+                    title: "Notes";
+                    subtitle: "Quick scratchpad notes and dictated drafts kept locally.";
 
-                    if root.editor-title == "" : Text {
-                        width: parent.width;
-                        height: parent.height;
-                        text: "Untitled note";
-                        font-family: Theme.font-heading;
-                        font-size: 22px;
-                        font-weight: 600;
-                        color: Theme.ink-secondary;
-                        vertical-alignment: center;
-                    }
-
-                    TextInput {
-                        width: parent.width;
-                        height: parent.height;
-                        text <=> root.editor-title;
-                        single-line: true;
-                        font-family: Theme.font-heading;
-                        font-size: 22px;
-                        font-weight: 600;
-                        color: Theme.ink-primary;
-                        selection-background-color: Theme.accent-soft;
-                        selection-foreground-color: Theme.ink-primary;
-                        vertical-alignment: center;
+                    VerticalLayout {
+                        alignment: center;
+                        Button {
+                            label: "New note";
+                            variant: "primary";
+                            size: "md";
+                            icon: @image-url("icons/plus.svg");
+                            has-icon: true;
+                            accessible-name: "Create new note";
+                            clicked => {
+                                root.editor-open = true;
+                                root.dirty = false;
+                                root.confirm-delete = false;
+                                root.new-note();
+                            }
+                        }
                     }
                 }
 
-                HairlineDivider {}
-
-                // Clean prose editor
-                Rectangle {
-                    vertical-stretch: 1;
-                    background: transparent;
-                    clip: true;
-
-                    if root.editor-content == "" : Text {
-                        x: 0px;
-                        y: 2px;
-                        width: parent.width;
-                        text: "Start writing or use your scratchpad shortcut to dictate freely…";
-                        font-family: Theme.font-body;
-                        font-size: 14px;
-                        color: Theme.ink-secondary;
-                        wrap: word-wrap;
-                    }
-
-                    TextInput {
-                        width: parent.width;
-                        height: parent.height;
-                        text <=> root.editor-content;
-                        single-line: false;
-                        wrap: word-wrap;
-                        font-family: Theme.font-body;
-                        font-size: 14px;
-                        color: Theme.ink-primary;
-                        selection-background-color: Theme.accent-soft;
-                        selection-foreground-color: Theme.ink-primary;
-                        vertical-alignment: top;
-                    }
+                if root.error-message != "" : Banner {
+                    tone: "error";
+                    title: "Could not load notes";
+                    description: root.error-message;
+                    action-label: "Retry";
+                    action-clicked => { root.retry-load(); }
                 }
 
-                HairlineDivider {}
-
-                // Quiet sheet footer
                 HorizontalLayout {
-                    padding-top: 2px;
-                    alignment: space-between;
+                    vertical-stretch: 1;
+                    spacing: root.split-mode ? Theme.space-24 : 0px;
 
-                    Text {
-                        text: root.feedback;
-                        font-family: Theme.font-body;
-                        font-size: Theme.text-xs;
-                        color: Theme.success;
-                        vertical-alignment: center;
-                    }
+                    // List pane
+                    if root.show-list : VerticalLayout {
+                        width: root.split-mode ? 300px : root.inner-width;
+                        horizontal-stretch: root.split-mode ? 0 : 1;
+                        spacing: Theme.space-12;
 
-                    HorizontalLayout {
-                        spacing: 12px;
-                        alignment: end;
-
-                        DestructiveBtn {
-                            label: "Delete";
-                            enabled: root.selected-id != "";
-                            clicked => { root.delete-note(root.selected-id); }
+                        HorizontalLayout {
+                            spacing: Theme.space-12;
+                            SearchField {
+                                horizontal-stretch: 1;
+                                placeholder: "Search notes…";
+                                accessible-name: "Search notes";
+                                text <=> root.query;
+                                edited(q) => { root.search-changed(q); }
+                                accepted(q) => { root.search-changed(q); }
+                            }
+                            Text {
+                                text: root.notes.length == 1
+                                    ? "1 note"
+                                    : "\{root.notes.length} notes";
+                                font-family: Theme.font-mono;
+                                font-size: Theme.text-mono;
+                                color: Theme.ink-secondary;
+                                vertical-alignment: center;
+                            }
                         }
 
-                        ActionBtn {
-                            label: "Save Note";
-                            primary: true;
-                            clicked => {
-                                root.save-note(root.selected-id, root.editor-title, root.editor-content);
+                        HairlineDivider {}
+
+                        if root.loading && root.notes.length == 0 : EmptyState {
+                            vertical-stretch: 1;
+                            title: "Loading notes…";
+                            subtitle: "Reading saved notes from your local store.";
+                        }
+
+                        if !root.loading && root.error-message == "" && root.notes.length == 0 : EmptyState {
+                            vertical-stretch: 1;
+                            show-icon: root.query == "";
+                            title: root.query != "" ? "No matching notes." : "No notes yet.";
+                            subtitle: root.query != ""
+                                ? "Try a different keyword or clear the search filter."
+                                : "Dictate into your scratchpad or start a new note.";
+                            action-label: root.query != "" ? "Clear search" : "New note";
+                            action-variant: root.query != "" ? "secondary" : "primary";
+                            action-clicked => {
+                                if root.query != "" {
+                                    root.query = "";
+                                    root.search-changed("");
+                                } else {
+                                    root.editor-open = true;
+                                    root.new-note();
+                                }
+                            }
+                        }
+
+                        if root.notes.length > 0 : ListView {
+                            vertical-stretch: 1;
+
+                            for note in root.notes : Rectangle {
+                                min-height: 56px;
+                                background: note.id == root.selected-id
+                                    ? Theme.bg-nav-active
+                                    : (ntouch.has-hover ? Theme.bg-subtle : transparent);
+                                border-radius: Theme.radius-xs;
+
+                                animate background {
+                                    duration: Theme.motion-fast;
+                                    easing: ease-out;
+                                }
+
+                                // Active 2px left indicator
+                                if note.id == root.selected-id : Rectangle {
+                                    x: 0px;
+                                    y: Theme.space-8;
+                                    width: 2px;
+                                    height: parent.height - Theme.space-16;
+                                    border-radius: 1px;
+                                    background: Theme.nav-active-bar;
+                                }
+
+                                VerticalLayout {
+                                    spacing: 0px;
+
+                                    HorizontalLayout {
+                                        padding-left: Theme.space-12;
+                                        padding-right: Theme.space-8;
+                                        padding-top: Theme.space-8;
+                                        padding-bottom: Theme.space-8;
+                                        spacing: Theme.space-8;
+
+                                        VerticalLayout {
+                                            horizontal-stretch: 1;
+                                            spacing: Theme.space-4;
+
+                                            Text {
+                                                text: note.title == "" ? "Untitled note" : note.title;
+                                                font-family: Theme.font-body;
+                                                font-size: Theme.text-strong;
+                                                font-weight: note.id == root.selected-id ? 600 : 500;
+                                                color: Theme.ink-primary;
+                                                wrap: word-wrap;
+                                            }
+
+                                            if note.content != "" : Text {
+                                                text: note.content;
+                                                font-family: Theme.font-body;
+                                                font-size: Theme.text-meta;
+                                                color: Theme.ink-secondary;
+                                                overflow: elide;
+                                            }
+
+                                            Text {
+                                                text: note.modified;
+                                                font-family: Theme.font-mono;
+                                                font-size: Theme.text-mono;
+                                                color: Theme.ink-secondary;
+                                            }
+                                        }
+
+                                        if ntouch.has-hover || note.id == root.selected-id : VerticalLayout {
+                                            alignment: center;
+                                            RowIconBtn {
+                                                icon: @image-url("icons/trash.svg");
+                                                danger: true;
+                                                accessible-name: "Delete note";
+                                                clicked => {
+                                                    root.delete-note(note.id);
+                                                }
+                                            }
+                                        }
+                                    }
+
+                                    HairlineDivider {}
+                                }
+
+                                ntouch := TouchArea {
+                                    mouse-cursor: pointer;
+                                    clicked => {
+                                        root.editor-open = true;
+                                        root.dirty = false;
+                                        root.confirm-delete = false;
+                                        root.select-note(note.id);
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // Hairline divider in split mode
+                    if root.split-mode : Rectangle {
+                        width: 1px;
+                        background: Theme.border;
+                    }
+
+                    // Editor pane
+                    if root.show-editor : Rectangle {
+                        horizontal-stretch: 1;
+                        background: Theme.bg-surface;
+                        border-radius: Theme.radius-md;
+                        border-width: 1px;
+                        border-color: Theme.border;
+
+                        VerticalLayout {
+                            padding: Theme.space-20;
+                            spacing: Theme.space-12;
+
+                            // Push-view back button on narrow widths
+                            if !root.split-mode : HorizontalLayout {
+                                alignment: start;
+                                Button {
+                                    label: "Back to notes";
+                                    variant: "ghost";
+                                    size: "sm";
+                                    icon: @image-url("icons/chevron-left.svg");
+                                    has-icon: true;
+                                    clicked => { root.editor-open = false; }
+                                }
+                            }
+
+                            // Title input
+                            Rectangle {
+                                height: 32px;
+                                background: transparent;
+
+                                if root.editor-title == "" : Text {
+                                    width: parent.width;
+                                    height: parent.height;
+                                    text: "Untitled note";
+                                    font-family: Theme.font-heading;
+                                    font-size: Theme.text-title;
+                                    font-weight: 700;
+                                    letter-spacing: Theme.tracking-title;
+                                    color: Theme.ink-secondary;
+                                    vertical-alignment: center;
+                                }
+
+                                TextInput {
+                                    width: parent.width;
+                                    height: parent.height;
+                                    text <=> root.editor-title;
+                                    single-line: true;
+                                    font-family: Theme.font-heading;
+                                    font-size: Theme.text-title;
+                                    font-weight: 700;
+                                    letter-spacing: Theme.tracking-title;
+                                    color: Theme.ink-primary;
+                                    selection-background-color: Theme.selection;
+                                    selection-foreground-color: Theme.ink-primary;
+                                    vertical-alignment: center;
+                                    edited => { root.dirty = true; }
+                                }
+                            }
+
+                            HairlineDivider {}
+
+                            // Body prose editor (14px for crisp Latin + Tamil readability)
+                            Rectangle {
+                                vertical-stretch: 1;
+                                background: transparent;
+                                clip: true;
+
+                                if root.editor-content == "" : Text {
+                                    x: 0px;
+                                    y: 0px;
+                                    width: parent.width;
+                                    text: "Start writing or use your scratchpad shortcut to dictate freely…";
+                                    font-family: Theme.font-body;
+                                    font-size: Theme.text-strong;
+                                    color: Theme.ink-secondary;
+                                    wrap: word-wrap;
+                                }
+
+                                TextInput {
+                                    width: parent.width;
+                                    height: parent.height;
+                                    text <=> root.editor-content;
+                                    single-line: false;
+                                    wrap: word-wrap;
+                                    font-family: Theme.font-body;
+                                    font-size: Theme.text-strong;
+                                    color: Theme.ink-primary;
+                                    selection-background-color: Theme.selection;
+                                    selection-foreground-color: Theme.ink-primary;
+                                    vertical-alignment: top;
+                                    edited => { root.dirty = true; }
+                                }
+                            }
+
+                            HairlineDivider {}
+
+                            HorizontalLayout {
+                                alignment: space-between;
+                                spacing: Theme.space-12;
+
+                                Text {
+                                    text: root.dirty ? "Unsaved changes" : root.feedback;
+                                    font-family: Theme.font-body;
+                                    font-size: Theme.text-meta;
+                                    color: root.dirty ? Theme.ink-secondary
+                                        : (root.feedback-is-error ? Theme.danger : Theme.success);
+                                    vertical-alignment: center;
+                                    overflow: elide;
+                                }
+
+                                HorizontalLayout {
+                                    spacing: Theme.space-8;
+                                    alignment: end;
+
+                                    if root.selected-id != "" && !root.confirm-delete : Button {
+                                        label: "Delete";
+                                        variant: "danger";
+                                        size: "sm";
+                                        clicked => { root.confirm-delete = true; }
+                                    }
+
+                                    if root.selected-id != "" && root.confirm-delete : Button {
+                                        label: "Cancel";
+                                        variant: "ghost";
+                                        size: "sm";
+                                        clicked => { root.confirm-delete = false; }
+                                    }
+
+                                    if root.selected-id != "" && root.confirm-delete : Button {
+                                        label: "Confirm delete";
+                                        variant: "danger";
+                                        size: "sm";
+                                        clicked => {
+                                            root.confirm-delete = false;
+                                            root.dirty = false;
+                                            root.delete-note(root.selected-id);
+                                            if !root.split-mode {
+                                                root.editor-open = false;
+                                            }
+                                        }
+                                    }
+
+                                    Button {
+                                        label: "Save note";
+                                        variant: "primary";
+                                        size: "sm";
+                                        clicked => {
+                                            root.dirty = false;
+                                            root.save-note(root.selected-id, root.editor-title, root.editor-content);
+                                        }
+                                    }
+                                }
                             }
                         }
                     }

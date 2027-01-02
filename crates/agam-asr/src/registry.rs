@@ -131,6 +131,106 @@ impl BackendRegistry {
         self.get(&default_id).unwrap_or_else(|| self.active())
     }
 
+    /// Resolve an available engine supporting `lang`, preferring dedicated language packs
+    /// (e.g. `tinyasr-ta`, `tinyasr-hi`) over generic multilingual fallbacks.
+    pub async fn find_available_for_language(
+        &self,
+        lang: &str,
+        exclude: &BackendId,
+    ) -> Option<Arc<dyn SpeechEngine>> {
+        let candidates: Vec<(BackendId, Arc<dyn SpeechEngine>)> = {
+            let engines = self.engines.read().expect("engines lock poisoned");
+            engines
+                .iter()
+                .filter(|(id, _)| *id != exclude)
+                .map(|(id, e)| (id.clone(), Arc::clone(e)))
+                .collect()
+        };
+        let mut specific_match: Option<Arc<dyn SpeechEngine>> = None;
+        let mut mul_match: Option<Arc<dyn SpeechEngine>> = None;
+        for (id, eng) in candidates {
+            let caps = eng.capabilities();
+            if !supports_language(&caps.supported_languages, lang) {
+                continue;
+            }
+            if !eng.is_available().await {
+                continue;
+            }
+            let is_wildcard = caps.supported_languages.is_empty()
+                || caps
+                    .supported_languages
+                    .iter()
+                    .any(|l| l == "*" || l.eq_ignore_ascii_case("mul"));
+            if !is_wildcard {
+                // Prefer TinyASR language pack when multiple specific engines exist.
+                if id.as_str().starts_with("tinyasr-") {
+                    return Some(eng);
+                }
+                if specific_match.is_none() {
+                    specific_match = Some(eng);
+                }
+            } else if mul_match.is_none() {
+                mul_match = Some(eng);
+            }
+        }
+        specific_match.or(mul_match)
+    }
+
+    /// Resolve the best engine for starting a streaming session (honoring per-app routing
+    /// and language-specific pack selection).
+    pub async fn resolve_for_stream(
+        &self,
+        cfg: &AsrConfig,
+        app_name: Option<&str>,
+        language: Option<&str>,
+    ) -> Arc<dyn SpeechEngine> {
+        let primary = self.resolve_for_app(cfg, app_name);
+        if let Some(req_lang) = language.or(cfg.language.as_deref())
+            && !supports_language(&primary.capabilities().supported_languages, req_lang)
+            && let Some(alt) = self
+                .find_available_for_language(req_lang, &primary.id())
+                .await
+        {
+            return alt;
+        }
+        primary
+    }
+
+    /// Pre-route if caller explicitly requests a language the primary engine does not support.
+    async fn reroute_for_language(
+        &self,
+        cfg: &AsrConfig,
+        primary: Arc<dyn SpeechEngine>,
+        req_lang: &str,
+    ) -> Arc<dyn SpeechEngine> {
+        let primary_caps = primary.capabilities();
+        if supports_language(&primary_caps.supported_languages, req_lang) {
+            return primary;
+        }
+        if let Some(alt) = self
+            .find_available_for_language(req_lang, &primary.id())
+            .await
+        {
+            tracing::info!(
+                primary = %primary.id(),
+                selected = %alt.id(),
+                language = req_lang,
+                "pre-routing ASR request to language-capable engine"
+            );
+            return alt;
+        }
+        if let Some(fb) = self.resolve_fallback(cfg, &primary.id()) {
+            tracing::info!(
+                primary = %primary.id(),
+                fallback = %fb.id(),
+                language = req_lang,
+                "pre-routing ASR request to fallback for unsupported language"
+            );
+            return fb;
+        }
+        primary
+    }
+
     /// Resolve fallback backend from either `AsrConfig::fallback` or the registry fallback.
     fn resolve_fallback(
         &self,
@@ -200,20 +300,10 @@ impl BackendRegistry {
         }
 
         let mut primary = self.resolve_for_app(cfg, app_name);
-        let primary_caps = primary.capabilities();
 
         // Pre-route if caller explicitly requests a language the primary engine does not support.
-        if let Some(req_lang) = effective_opts.language.as_deref()
-            && !supports_language(&primary_caps.supported_languages, req_lang)
-            && let Some(fb) = self.resolve_fallback(cfg, &primary.id())
-        {
-            tracing::info!(
-                primary = %primary.id(),
-                fallback = %fb.id(),
-                language = req_lang,
-                "pre-routing ASR request to fallback for unsupported language"
-            );
-            primary = fb;
+        if let Some(req_lang) = effective_opts.language.as_deref() {
+            primary = self.reroute_for_language(cfg, primary, req_lang).await;
         }
 
         let primary_id = primary.id();

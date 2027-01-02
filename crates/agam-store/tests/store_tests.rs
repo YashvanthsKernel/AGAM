@@ -484,6 +484,28 @@ async fn dictionary_notes_polish_meetings_speakers_crud() {
     assert_eq!(segs[0].text, "First line");
     assert_eq!(segs[1].text, "Second line");
     assert_eq!(segs[1].speaker_id, Some(spk_id));
+
+    assert!(store.delete_meeting(&meeting_id).await.expect("delete"));
+    assert!(
+        store
+            .get_meeting(&meeting_id)
+            .await
+            .expect("get deleted")
+            .is_none()
+    );
+    assert!(
+        store
+            .list_meeting_segments(&meeting_id)
+            .await
+            .expect("segments deleted")
+            .is_empty()
+    );
+    assert!(
+        !store
+            .delete_meeting(&meeting_id)
+            .await
+            .expect("delete missing")
+    );
 }
 
 #[tokio::test]

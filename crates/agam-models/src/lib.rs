@@ -1,7 +1,7 @@
 pub mod catalog;
 pub mod manager;
 
-pub use catalog::ModelCatalog;
+pub use catalog::{ModelCatalog, recommended_asr_model_id};
 pub use manager::{CancelToken, ModelManager, compute_sha256, sha256_hex};
 
 use serde::{Deserialize, Serialize};
@@ -41,6 +41,22 @@ pub struct ModelSpec {
     pub filename: String,
     #[serde(default)]
     pub files: Vec<String>,
+    /// Optional archive compression applied to `download_url` (e.g. `"gzip"`).
+    /// When set, `sha256` verifies the downloaded compressed archive prior to atomic unpacking.
+    #[serde(default)]
+    pub compression: Option<String>,
+    /// Other catalog model IDs that must be installed before using this model.
+    #[serde(default)]
+    pub requires: Vec<String>,
+    /// Compressed transfer size in bytes (0 when uncompressed).
+    #[serde(default)]
+    pub archive_size_bytes: u64,
+    /// Backend runtime family (e.g. `"tinyasr"`, `"whisper"`, `"sherpa"`, `"vad"`, `"lid"`, `"punctuation"`, `"diarization"`).
+    #[serde(default)]
+    pub engine_kind: String,
+    /// Whether this model supports real-time streaming partial transcripts.
+    #[serde(default)]
+    pub streaming: bool,
 }
 
 /// Lifecycle state of a model on local disk.
@@ -53,6 +69,16 @@ pub enum ModelStatus {
     Corrupt { reason: String },
 }
 
+/// Current phase reported in [`DownloadProgress`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DownloadPhase {
+    #[default]
+    Downloading,
+    Verifying,
+    Unpacking,
+}
+
 /// Incremental progress update emitted while fetching a model artifact.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DownloadProgress {
@@ -60,6 +86,8 @@ pub struct DownloadProgress {
     pub downloaded: u64,
     pub total: Option<u64>,
     pub bytes_per_sec: u64,
+    #[serde(default)]
+    pub phase: DownloadPhase,
 }
 
 #[cfg(test)]
@@ -87,6 +115,11 @@ mod tests {
             experimental: false,
             filename: "model.bin".into(),
             files: vec!["model.bin".into()],
+            compression: None,
+            requires: Vec::new(),
+            archive_size_bytes: 0,
+            engine_kind: "whisper".into(),
+            streaming: false,
         }
     }
 
@@ -138,8 +171,9 @@ mod tests {
 
         assert_eq!(
             catalog.recommended(ModelKind::Asr).unwrap().id,
-            "whisper-base"
+            "tinyasr-en"
         );
+        assert_eq!(recommended_asr_model_id(), "tinyasr-en");
         assert_eq!(
             catalog.recommended(ModelKind::Vad).unwrap().id,
             "silero-vad-v5"
@@ -153,8 +187,8 @@ mod tests {
         let defaults: Vec<_> = catalog.all().iter().filter(|m| !m.experimental).collect();
         assert_eq!(
             defaults.len(),
-            7,
-            "expected 7 non-experimental default catalog models (silero + 6 whisper)"
+            15,
+            "expected 15 non-experimental default catalog models (silero + 6 whisper + 8 tinyasr)"
         );
         for spec in defaults {
             assert!(
@@ -169,6 +203,20 @@ mod tests {
                 spec.id
             );
         }
+
+        // Verify language-based recommendation resolves TinyASR packs cleanly.
+        assert_eq!(
+            catalog
+                .recommended_for_language(ModelKind::Asr, "ta")
+                .map(|m| m.id.as_str()),
+            Some("tinyasr-ta")
+        );
+        assert_eq!(
+            catalog
+                .recommended_for_language(ModelKind::Asr, "hi-Deva")
+                .map(|m| m.id.as_str()),
+            Some("tinyasr-hi")
+        );
 
         let experimental: Vec<_> = catalog.all().iter().filter(|m| m.experimental).collect();
         assert_eq!(
@@ -480,5 +528,125 @@ recommended = false
             ModelStatus::Installed { size_bytes, .. } => assert_eq!(size_bytes, 15),
             other => panic!("expected Installed offline, got {other:?}"),
         }
+    }
+
+    #[tokio::test]
+    async fn download_gzip_verifies_archive_sha256_and_unpacks_atomically() {
+        use flate2::Compression;
+        use flate2::write::GzEncoder;
+        use std::io::Write;
+
+        let raw_payload = b"tinyasr unpacked int4 payload bytes v10".repeat(32);
+        let mut encoder = GzEncoder::new(Vec::new(), Compression::default());
+        encoder.write_all(&raw_payload).unwrap();
+        let gz_bytes = encoder.finish().unwrap();
+        let gz_sha = sha256_hex(&gz_bytes);
+
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/en-ru-uk.tzf.gz"))
+            .respond_with(ResponseTemplate::new(200).set_body_bytes(gz_bytes.clone()))
+            .mount(&server)
+            .await;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut spec = test_spec(
+            format!("{}/en-ru-uk.tzf.gz", server.uri()),
+            gz_sha,
+            true,
+            gz_bytes.len() as u64,
+        );
+        spec.id = "tinyasr-test".into();
+        spec.filename = "en-ru-uk.tzf".into();
+        spec.files = vec!["en-ru-uk.tzf".into()];
+        spec.compression = Some("gzip".into());
+        spec.archive_size_bytes = gz_bytes.len() as u64;
+
+        let mgr = ModelManager::new(
+            dir.path().to_path_buf(),
+            ModelCatalog::from_specs(vec![spec.clone()]),
+        )
+        .expect("manager");
+
+        let out_path = mgr.download("tinyasr-test", None, None).await.unwrap();
+        assert_eq!(out_path, mgr.model_path(&spec));
+        assert_eq!(fs::read(&out_path).await.unwrap(), raw_payload);
+        assert!(!mgr.part_path(&spec).exists());
+        assert!(mgr.stamp_path(&spec).exists());
+
+        // Fast status() uses sidecar stamp and reports Installed with unpacked size.
+        match mgr.status("tinyasr-test").await.unwrap() {
+            ModelStatus::Installed { size_bytes, .. } => {
+                assert_eq!(size_bytes, raw_payload.len() as u64);
+            }
+            other => panic!("expected Installed, got {other:?}"),
+        }
+
+        // Explicit verify() checks the unpacked file hash against the sidecar stamp.
+        assert!(matches!(
+            mgr.verify("tinyasr-test").await.unwrap(),
+            ModelStatus::Installed { .. }
+        ));
+
+        // Tampering with the unpacked bytes of the SAME length must be caught by verify().
+        let mut tampered = raw_payload.clone();
+        tampered[0] ^= 0xFF;
+        fs::write(&out_path, &tampered).await.unwrap();
+        assert!(matches!(
+            mgr.verify("tinyasr-test").await.unwrap(),
+            ModelStatus::Corrupt { .. }
+        ));
+    }
+
+    #[tokio::test]
+    async fn download_resolves_required_dependencies_first() {
+        let server = MockServer::start().await;
+        let vad_bytes = b"silero-vad-onnx-bytes";
+        let asr_bytes = b"tinyasr-tzf-bytes";
+
+        Mock::given(method("GET"))
+            .and(path("/vad.onnx"))
+            .respond_with(ResponseTemplate::new(200).set_body_bytes(vad_bytes.to_vec()))
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/asr.tzf"))
+            .respond_with(ResponseTemplate::new(200).set_body_bytes(asr_bytes.to_vec()))
+            .mount(&server)
+            .await;
+
+        let mut vad_spec = test_spec(
+            format!("{}/vad.onnx", server.uri()),
+            sha256_hex(vad_bytes),
+            true,
+            vad_bytes.len() as u64,
+        );
+        vad_spec.id = "silero-vad-v5".into();
+        vad_spec.kind = ModelKind::Vad;
+        vad_spec.filename = "silero_vad.onnx".into();
+
+        let mut asr_spec = test_spec(
+            format!("{}/asr.tzf", server.uri()),
+            sha256_hex(asr_bytes),
+            true,
+            asr_bytes.len() as u64,
+        );
+        asr_spec.id = "tinyasr-en".into();
+        asr_spec.filename = "en-ru-uk.tzf".into();
+        asr_spec.requires = vec!["silero-vad-v5".into()];
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mgr = ModelManager::new(
+            dir.path().to_path_buf(),
+            ModelCatalog::from_specs(vec![vad_spec.clone(), asr_spec.clone()]),
+        )
+        .expect("manager");
+
+        let out = mgr.download("tinyasr-en", None, None).await.unwrap();
+        assert_eq!(fs::read(&out).await.unwrap(), asr_bytes);
+        assert_eq!(
+            fs::read(mgr.model_path(&vad_spec)).await.unwrap(),
+            vad_bytes
+        );
     }
 }

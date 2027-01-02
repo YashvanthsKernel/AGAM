@@ -51,6 +51,22 @@ fn wants_console_output() -> bool {
     })
 }
 
+/// Apply an explicit `--config <path>` override to `paths` so every runtime save
+/// writes back to that file instead of leaking into the default config directory.
+fn apply_config_override(paths: &mut AppPaths, explicit: Option<&std::path::Path>) -> PathBuf {
+    if let Some(cfg_path) = explicit {
+        if let Some(parent) = cfg_path.parent()
+            && !parent.as_os_str().is_empty()
+        {
+            paths.config_dir = parent.to_path_buf();
+        }
+        paths.config_file = cfg_path.to_path_buf();
+        cfg_path.to_path_buf()
+    } else {
+        paths.config_path().to_path_buf()
+    }
+}
+
 fn main() -> anyhow::Result<()> {
     // Attach to parent console only for explicit CLI invocations so GUI launches spawn zero terminal.
     let cli_console = wants_console_output();
@@ -59,14 +75,11 @@ fn main() -> anyhow::Result<()> {
     }
 
     let cli = Cli::parse();
-    let paths = match &cli.data_dir {
+    let mut paths = match &cli.data_dir {
         Some(root) => AppPaths::from_data_dir(root),
         None => AppPaths::discover()?,
     };
-    let config_path = cli
-        .config
-        .clone()
-        .unwrap_or_else(|| paths.config_path().to_path_buf());
+    let config_path = apply_config_override(&mut paths, cli.config.as_deref());
     let config = Config::load(&config_path)?;
 
     if cli.headless_smoke {
@@ -257,4 +270,28 @@ fn run_headless_smoke(paths: AppPaths, config: Config) -> anyhow::Result<()> {
     });
     println!("{}", serde_json::to_string_pretty(&summary)?);
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn explicit_config_override_updates_paths() {
+        let mut paths = AppPaths::from_data_dir(std::path::Path::new("D:/tmp/agam-data"));
+        let override_path = std::path::Path::new("D:/tmp/custom/my-config.toml");
+        let resolved = apply_config_override(&mut paths, Some(override_path));
+        assert_eq!(resolved, override_path);
+        assert_eq!(paths.config_file, override_path);
+        assert_eq!(paths.config_dir, std::path::Path::new("D:/tmp/custom"));
+    }
+
+    #[test]
+    fn no_config_override_keeps_default_path() {
+        let mut paths = AppPaths::from_data_dir(std::path::Path::new("D:/tmp/agam-data"));
+        let expected = paths.config_path().to_path_buf();
+        let resolved = apply_config_override(&mut paths, None);
+        assert_eq!(resolved, expected);
+        assert_eq!(paths.config_file, expected);
+    }
 }

@@ -2,6 +2,7 @@
 
 pub mod icons;
 pub mod models_vm;
+pub mod onboarding_vm;
 pub mod overlay_pos;
 pub mod sounds;
 pub mod tray;
@@ -28,12 +29,14 @@ use tracing::{debug, info, warn};
 
 use crate::icons::TrayVisualState;
 use crate::models_vm::{
-    DEFAULT_ASR_BACKENDS, DEFAULT_LLM_BACKENDS, SHORTCUT_PRESETS, binding_to_preset_index,
-    compute_wave_bars, current_personalized_greeting, format_bytes, format_count,
-    format_duration_ms, format_short_time_ms, format_shortcut_display, format_time_saved,
-    format_timestamp_ms, index_to_retention, map_dictation_state, model_kind_label,
-    model_status_info, parse_shortcut_keycaps, preset_to_binding, retention_to_index,
+    DEFAULT_LLM_BACKENDS, ModelDescriptorExtras, SHORTCUT_PRESETS, UiDownloadPhase,
+    binding_to_preset_index, build_model_descriptors, compute_wave_bars,
+    current_personalized_greeting, default_asr_backends, format_count, format_duration_ms,
+    format_short_time_ms, format_shortcut_display, format_time_saved, format_timestamp_ms,
+    index_to_retention, map_dictation_state, matches_query, parse_shortcut_keycaps,
+    preset_to_binding, retention_to_index,
 };
+use crate::onboarding_vm::{OnboardingVm, SAMPLE_EXTERNAL_PROMPT};
 use crate::sounds::{SoundCue, SoundPlayer};
 use crate::tray::{SystemTray, TrayAction};
 
@@ -46,10 +49,37 @@ pub use agam_store;
 slint::include_modules!();
 
 const OVERLAY_TITLE: &str = "Agam Overlay";
-const OVERLAY_LOGICAL_W: f32 = 296.0;
-const OVERLAY_LOGICAL_H: f32 = 50.0;
-const SAMPLE_DICTATION_PROMPT: &str = "Agam keeps my notes private on this PC.";
+const OVERLAY_LOGICAL_W: f32 = 520.0;
+const OVERLAY_LOGICAL_H: f32 = 56.0;
+const OVERLAY_WAVE_BARS: usize = 7;
+const OVERLAY_DONE_HOLD_MS: u64 = 600;
+const OVERLAY_ERROR_MAX_CHARS: usize = 40;
 const UNDO_DELETE_WINDOW_SECS: u64 = 6;
+
+/// Select the catalog's recommended non-experimental ASR model ID from the catalog.
+fn recommended_asr_model_id(catalog: &ModelCatalog) -> Option<String> {
+    catalog
+        .recommended_id(agam_models::ModelKind::Asr)
+        .map(str::to_string)
+}
+
+fn update_download_phase(
+    model_phases: &mut HashMap<String, UiDownloadPhase>,
+    model_id: &str,
+    phase: agam_models::DownloadPhase,
+) {
+    match phase {
+        agam_models::DownloadPhase::Downloading => {
+            model_phases.remove(model_id);
+        }
+        agam_models::DownloadPhase::Verifying => {
+            model_phases.insert(model_id.to_string(), UiDownloadPhase::Verifying);
+        }
+        agam_models::DownloadPhase::Unpacking => {
+            model_phases.insert(model_id.to_string(), UiDownloadPhase::Unpacking);
+        }
+    }
+}
 
 thread_local! {
     /// Main-thread hook invoked via `slint::invoke_from_event_loop` whenever engine
@@ -87,10 +117,7 @@ impl Default for UiConfig {
             open_hub_on_start: true,
             enable_tray: true,
             enable_overlay: true,
-            asr_backends: DEFAULT_ASR_BACKENDS
-                .iter()
-                .map(|s| (*s).to_string())
-                .collect(),
+            asr_backends: default_asr_backends(),
             llm_backends: DEFAULT_LLM_BACKENDS
                 .iter()
                 .map(|s| (*s).to_string())
@@ -104,14 +131,21 @@ impl Default for UiConfig {
 pub struct UiState {
     pub config: Config,
     pub active_asr: String,
+    pub active_asr_streaming: bool,
     pub active_llm: String,
+    pub active_mic: String,
     pub is_active: bool,
     pub is_recording: bool,
+    pub is_processing: bool,
     pub paused: bool,
     pub audio_level: f32,
     pub wave_phase: f32,
+    pub processing_dot: i32,
+    pub reduce_motion: bool,
     pub suggestions: Vec<(String, String)>,
     pub model_progress: HashMap<String, ModelStatus>,
+    pub model_phases: HashMap<String, UiDownloadPhase>,
+    pub model_errors: HashMap<String, String>,
     pub mic_tested: bool,
     pub first_dictation_done: bool,
     pub dark_mode: bool,
@@ -120,37 +154,75 @@ pub struct UiState {
     pub pending_delete: Option<(String, u64)>,
     pub delete_gen: u64,
     pub overlay_error_gen: u64,
+    pub overlay_done_gen: u64,
     pub onboarding_checked: bool,
+    pub onboarding: OnboardingVm,
+    pub hub_visible: bool,
     pub mic_probe_cancel: Arc<AtomicBool>,
+    pub dict_query: String,
+    pub snippet_query: String,
+    pub notes_query: String,
+    pub meetings_query: String,
+    pub step4_listener_cancel: Arc<AtomicBool>,
+    pub step6_listener_cancel: Arc<AtomicBool>,
 }
 
 impl UiState {
     pub fn from_config(config: Config) -> Self {
+        let onboarding = OnboardingVm::from_config(&config);
         let active_asr = config.asr.default.clone();
+        let active_asr_streaming = config.asr.streaming_partials
+            && ModelCatalog::embedded()
+                .ok()
+                .and_then(|cat| cat.by_id(&active_asr).map(|spec| spec.streaming))
+                .unwrap_or_else(|| active_asr.starts_with("tinyasr-"));
         let active_llm = config.llm.default.clone();
+        let active_mic = config
+            .audio
+            .device
+            .clone()
+            .unwrap_or_else(|| "System Default".to_string());
+        let dark_mode = config.dark_mode;
+        let reduce_motion = !overlay_pos::system_animations_enabled();
         let mut hydrated_tabs = HashSet::new();
         hydrated_tabs.insert(0);
         Self {
             config,
             active_asr,
+            active_asr_streaming,
             active_llm,
+            active_mic,
             is_active: false,
             is_recording: false,
+            is_processing: false,
             paused: false,
             audio_level: 0.0,
             wave_phase: 0.0,
+            processing_dot: 0,
+            reduce_motion,
             suggestions: Vec::new(),
             model_progress: HashMap::new(),
+            model_phases: HashMap::new(),
+            model_errors: HashMap::new(),
             mic_tested: false,
             first_dictation_done: false,
-            dark_mode: false,
+            dark_mode,
             hydrated_tabs,
             playing_clip_id: None,
             pending_delete: None,
             delete_gen: 0,
             overlay_error_gen: 0,
+            overlay_done_gen: 0,
             onboarding_checked: false,
+            onboarding,
+            hub_visible: false,
             mic_probe_cancel: Arc::new(AtomicBool::new(false)),
+            dict_query: String::new(),
+            snippet_query: String::new(),
+            notes_query: String::new(),
+            meetings_query: String::new(),
+            step4_listener_cancel: Arc::new(AtomicBool::new(false)),
+            step6_listener_cancel: Arc::new(AtomicBool::new(false)),
         }
     }
 }
@@ -200,11 +272,22 @@ impl UiApp {
         let state = Arc::new(Mutex::new(UiState::from_config(ctx.app_config.clone())));
 
         let tray = if ctx.ui_config.enable_tray {
+            let active_mic = ctx
+                .app_config
+                .audio
+                .device
+                .as_deref()
+                .unwrap_or("System Default");
+            let shortcut_label = format_shortcut_display(&ctx.app_config.hotkeys.push_to_talk);
+            let mic_devices = vec!["System Default".to_string()];
             match SystemTray::new(
                 &ctx.ui_config.asr_backends,
                 &ctx.app_config.asr.default,
                 &ctx.ui_config.llm_backends,
                 &ctx.app_config.llm.default,
+                &mic_devices,
+                active_mic,
+                &shortcut_label,
             ) {
                 Ok(t) => Some(Rc::new(std::cell::RefCell::new(t))),
                 Err(e) => {
@@ -272,6 +355,16 @@ impl UiApp {
         ));
         apply_hotkey_keycaps(&self.hub, Some(&self.overlay), &cfg.hotkeys);
         self.hub.set_dark_mode(st.dark_mode);
+        self.hub.set_reduce_motion(st.reduce_motion);
+        self.overlay.set_reduce_motion(st.reduce_motion);
+        self.overlay.set_streaming_enabled(st.active_asr_streaming);
+        self.hub.set_app_version(SharedString::from(ui_version()));
+        self.hub.set_data_dir(SharedString::from(
+            self.paths.data_dir.display().to_string(),
+        ));
+        self.hub.set_config_path(SharedString::from(
+            self.paths.config_file.display().to_string(),
+        ));
         self.hub
             .set_active_asr(SharedString::from(&cfg.asr.default));
         self.hub
@@ -299,12 +392,15 @@ impl UiApp {
         self.hub.set_launch_at_login(cfg.launch_at_login);
 
         refresh_keychain_flags(self.platform.as_deref(), &self.hub);
+        drop(st);
+        sync_onboarding_banner(&self.state, &self.hub);
+        sync_onboarding_full(&self.state, &self.catalog, &self.hub);
 
         self.overlay.set_pill_state(SharedString::from("idle"));
-        self.overlay.set_status_text(SharedString::from("Ready"));
+        self.overlay.set_status_text(SharedString::from(""));
         self.overlay.set_show_cancel(false);
 
-        let bar_model = VecModel::from(compute_wave_bars(0.0, 0.0, 9));
+        let bar_model = VecModel::from(compute_wave_bars(0.0, 0.0, OVERLAY_WAVE_BARS));
         self.overlay.set_wave_bars(ModelRc::new(bar_model));
     }
 
@@ -322,36 +418,55 @@ impl UiApp {
         }
         {
             let hub_weak = self.hub.as_weak();
+            let state = Arc::clone(&self.state);
             self.overlay.on_pill_clicked(move || {
                 if let Some(hub) = hub_weak.upgrade() {
                     let _ = hub.show();
+                    let dark = state.lock().expect("state").dark_mode;
+                    let _ = overlay_pos::restore_and_focus_hub("Agam", dark);
                 }
             });
         }
 
-        // Dark mode toggle (updates Theme + Win32 DWM title bar)
+        // Dark mode toggle (updates Theme, Win32 DWM title bar, and persists config)
         {
             let state = Arc::clone(&self.state);
+            let paths = self.paths.clone();
+            let engine = self.engine.clone();
             let hub_weak = self.hub.as_weak();
+            let rt = self.runtime.clone();
             self.hub.on_toggle_dark_mode(move |dark| {
-                {
+                let cfg = {
                     let mut st = state.lock().expect("state");
                     st.dark_mode = dark;
-                }
+                    st.config.dark_mode = dark;
+                    st.config.clone()
+                };
                 if let Some(hub) = hub_weak.upgrade() {
                     hub.set_dark_mode(dark);
                     hub.global::<Theme>().set_dark_mode(dark);
                     let styled = overlay_pos::style_hub_window_themed("Agam", dark);
                     debug!(dark, styled, "updated hub title-bar theme");
                 }
+                persist_settings_immediate(
+                    cfg,
+                    paths.config_file.clone(),
+                    engine.clone(),
+                    hub_weak.clone(),
+                    &rt,
+                    "Appearance saved.",
+                );
             });
         }
 
         // Close-to-tray: clicking X hides Hub unless an explicit quit was requested.
+        // Immediately stop gated onboarding mic/hook/insertion listeners when hiding Hub.
         {
             let quit_flag = Arc::clone(&self.quit_requested);
+            let state_close = Arc::clone(&self.state);
             let hub_close = self.hub.as_weak();
             self.hub.window().on_close_requested(move || {
+                stop_onboarding_listeners(&state_close);
                 if quit_flag.load(Ordering::Acquire) {
                     slint::CloseRequestResponse::HideWindow
                 } else {
@@ -373,16 +488,35 @@ impl UiApp {
             });
         }
 
-        // 1-click recommended model download ("whisper-base") from Home recovery banner
+        // 1-click recommended model download from Home / Onboarding banner (catalog-driven)
         {
             let catalog = self.catalog.clone();
             let mgr = self.model_manager.clone();
             let state = Arc::clone(&self.state);
             let engine = self.engine.clone();
             let hub_weak = self.hub.as_weak();
+            let overlay_weak = self.overlay.as_weak();
             let rt = self.runtime.clone();
             self.hub.on_download_recommended_model(move || {
-                let model_id = "whisper-base".to_string();
+                let Some(model_id) = recommended_asr_model_id(&catalog) else {
+                    if let Some(hub) = hub_weak.upgrade() {
+                        hub.set_asr_setup_message(SharedString::from(
+                            "No recommended speech model in catalog.",
+                        ));
+                        set_settings_feedback(
+                            &hub,
+                            "No recommended speech model in catalog.",
+                            true,
+                        );
+                    }
+                    return;
+                };
+                let model_name = catalog
+                    .all()
+                    .iter()
+                    .find(|s| s.id == model_id)
+                    .map(|s| s.display_name.clone())
+                    .unwrap_or_else(|| model_id.clone());
                 let Some(manager) = mgr.clone() else {
                     if let Some(hub) = hub_weak.upgrade() {
                         hub.set_asr_setup_message(SharedString::from("Model manager unavailable."));
@@ -408,24 +542,35 @@ impl UiApp {
                             total,
                         },
                     );
+                    st.onboarding.on_model_download_started(&model_id);
                 }
                 if let Some(hub) = hub_weak.upgrade() {
+                    let msg = format!("Downloading {model_name}…");
                     hub.set_model_downloading(true);
                     hub.set_model_download_progress(0.0);
-                    hub.set_asr_setup_message(SharedString::from("Downloading Whisper Base…"));
+                    hub.set_asr_setup_message(SharedString::from(&msg));
                     mark_model_downloading_on_ui(&hub, &model_id);
-                    set_settings_feedback(&hub, "Downloading Whisper Base…", false);
+                    set_settings_feedback(&hub, msg, false);
                 }
                 let catalog = catalog.clone();
                 let state = Arc::clone(&state);
                 let engine = engine.clone();
                 let hub_w = hub_weak.clone();
+                let ov_w = overlay_weak.clone();
                 rt.spawn(async move {
                     refresh_models(&catalog, Some(&manager), &state, &hub_w).await;
+                    let seen_ids: Arc<Mutex<HashSet<String>>> = {
+                        let mut set = HashSet::new();
+                        set.insert(model_id.clone());
+                        Arc::new(Mutex::new(set))
+                    };
                     let (tx, mut rx) =
                         tokio::sync::mpsc::channel::<agam_models::DownloadProgress>(16);
                     let prog_hub = hub_w.clone();
                     let prog_state = Arc::clone(&state);
+                    let prog_cat = catalog.clone();
+                    let prog_mgr = Arc::clone(&manager);
+                    let seen_prog = Arc::clone(&seen_ids);
                     let progress_task = tokio::spawn(async move {
                         while let Some(p) = rx.recv().await {
                             let frac = p
@@ -433,7 +578,11 @@ impl UiApp {
                                 .filter(|&t| t > 0)
                                 .map(|t| (p.downloaded as f64 / t as f64).clamp(0.0, 1.0) as f32)
                                 .unwrap_or(0.0);
-                            {
+                            let (is_new_id, phase_changed) = {
+                                let is_new = seen_prog
+                                    .lock()
+                                    .expect("seen_ids")
+                                    .insert(p.model_id.clone());
                                 let mut st = prog_state.lock().expect("state");
                                 st.model_progress.insert(
                                     p.model_id.clone(),
@@ -442,34 +591,63 @@ impl UiApp {
                                         total: p.total,
                                     },
                                 );
-                            }
+                                let prev_phase = st.model_phases.get(&p.model_id).copied();
+                                update_download_phase(&mut st.model_phases, &p.model_id, p.phase);
+                                let new_phase = st.model_phases.get(&p.model_id).copied();
+                                st.onboarding.on_model_download_progress(frac);
+                                (is_new, prev_phase != new_phase)
+                            };
                             let hb = prog_hub.clone();
                             let _ = slint::invoke_from_event_loop(move || {
                                 if let Some(hub) = hb.upgrade() {
                                     hub.set_model_download_progress(frac);
                                 }
                             });
+                            if is_new_id || phase_changed {
+                                refresh_models(&prog_cat, Some(&prog_mgr), &prog_state, &prog_hub)
+                                    .await;
+                            }
                         }
                     });
                     let res = manager.download(&model_id, Some(tx), None).await;
                     let _ = progress_task.await;
                     {
+                        let tracked = seen_ids.lock().expect("seen_ids");
                         let mut st = state.lock().expect("state");
-                        st.model_progress.remove(&model_id);
+                        for id in tracked.iter() {
+                            st.model_progress.remove(id);
+                            st.model_phases.remove(id);
+                        }
                     }
                     refresh_models(&catalog, Some(&manager), &state, &hub_w).await;
                     match res {
                         Ok(_) => {
                             let _ = engine.send(EngineCommand::RefreshModels).await;
-                            refresh_engine_readiness(&engine, &state, &hub_w).await;
+                            refresh_engine_readiness(&engine, &state, &hub_w, &ov_w).await;
+                            let verified = matches!(
+                                manager.status(&model_id).await,
+                                Ok(ModelStatus::Installed { .. })
+                            );
+                            let asr_ok = engine
+                                .status()
+                                .await
+                                .map(|s| s.asr_available)
+                                .unwrap_or(false);
+                            {
+                                let mut st = state.lock().expect("state");
+                                st.onboarding
+                                    .update_model_readiness(verified, verified, asr_ok);
+                            }
                             let hb = hub_w.clone();
+                            let st_done = Arc::clone(&state);
                             let _ = slint::invoke_from_event_loop(move || {
                                 if let Some(hub) = hb.upgrade() {
                                     hub.set_model_downloading(false);
                                     hub.set_model_download_progress(1.0);
+                                    sync_onboarding_banner(&st_done, &hub);
                                     set_settings_feedback(
                                         &hub,
-                                        "Whisper Base installed and ready.",
+                                        format!("{model_name} installed and ready."),
                                         false,
                                     );
                                 }
@@ -477,6 +655,11 @@ impl UiApp {
                         }
                         Err(e) => {
                             let msg = format!("Download failed: {e}");
+                            state
+                                .lock()
+                                .expect("state")
+                                .onboarding
+                                .on_model_download_failed(&msg);
                             let hb = hub_w.clone();
                             let _ = slint::invoke_from_event_loop(move || {
                                 if let Some(hub) = hb.upgrade() {
@@ -501,7 +684,7 @@ impl UiApp {
             self.hub.on_open_engines(move || {
                 if let Some(hub) = hub_weak.upgrade() {
                     hub.set_current_tab(5);
-                    hub.set_settings_sub_tab(1);
+                    hub.set_settings_sub_tab(3); // Models in 7-item Settings sub-nav
                 }
                 let hub_w = hub_weak.clone();
                 let catalog = catalog.clone();
@@ -510,6 +693,24 @@ impl UiApp {
                 rt.spawn(async move {
                     refresh_models(&catalog, mgr.as_deref(), &state, &hub_w).await;
                 });
+            });
+        }
+
+        // Resume onboarding from Home banner or sidebar "Get Started"
+        {
+            let state = Arc::clone(&self.state);
+            let hub_weak = self.hub.as_weak();
+            self.hub.on_resume_onboarding(move || {
+                let step = {
+                    let mut st = state.lock().expect("state");
+                    st.hub_visible = true;
+                    st.onboarding.current_step
+                };
+                if let Some(hub) = hub_weak.upgrade() {
+                    hub.set_onboarding_step(i32::from(step));
+                    hub.set_current_tab(6);
+                    sync_onboarding_banner(&state, &hub);
+                }
             });
         }
 
@@ -643,6 +844,11 @@ impl UiApp {
                     if tab != 5 && tab != 6 {
                         st.mic_probe_cancel.store(true, Ordering::Release);
                     }
+                    if tab != 6 {
+                        st.step4_listener_cancel.store(true, Ordering::Release);
+                        st.step6_listener_cancel.store(true, Ordering::Release);
+                        st.onboarding.clear_pressed_keys();
+                    }
                     st.hydrated_tabs.insert(tab)
                 };
                 if !first_visit && tab != 0 {
@@ -674,8 +880,14 @@ impl UiApp {
                             refresh_history(&store, &state, &hub_w, q_opt, archived).await;
                         }
                         1 | 2 => refresh_dictionary(&store, &state, &hub_w).await,
-                        3 => refresh_notes(&store, &hub_w).await,
-                        4 => refresh_meetings(&store, &hub_w).await,
+                        3 => {
+                            let q = state.lock().expect("state").notes_query.clone();
+                            refresh_notes(&store, &q, &hub_w).await;
+                        }
+                        4 => {
+                            let q = state.lock().expect("state").meetings_query.clone();
+                            refresh_meetings(&store, &q, &hub_w).await;
+                        }
                         5 => refresh_models(&catalog, mgr.as_deref(), &state, &hub_w).await,
                         _ => {}
                     }
@@ -932,6 +1144,11 @@ impl UiApp {
                     let p = phrase.trim().to_string();
                     let r = replacement.trim().to_string();
                     if p.is_empty() || r.is_empty() {
+                        set_dict_feedback(
+                            &hub_weak,
+                            "Both phrase and replacement are required.",
+                            true,
+                        );
                         return;
                     }
                     let store = store.clone();
@@ -943,15 +1160,15 @@ impl UiApp {
                         } else {
                             DictionaryEntry::new(p, r)
                         };
-                        let msg = match store.upsert_dictionary(entry).await {
-                            Ok(()) => "Saved entry.",
+                        let (msg, is_err) = match store.upsert_dictionary(entry).await {
+                            Ok(()) => ("Saved entry.", false),
                             Err(e) => {
                                 warn!(error = %e, "upsert_dictionary failed");
-                                "Failed to save entry."
+                                ("Failed to save entry.", true)
                             }
                         };
                         refresh_dictionary(&store, &state, &hub_w).await;
-                        set_dict_feedback(&hub_w, msg);
+                        set_dict_feedback(&hub_w, msg, is_err);
                     });
                 });
         }
@@ -966,9 +1183,16 @@ impl UiApp {
                 let state = Arc::clone(&state);
                 let hub_w = hub_weak.clone();
                 rt.spawn(async move {
-                    let _ = store.delete_dictionary(p).await;
+                    let (msg, is_err) = match store.delete_dictionary(p).await {
+                        Ok(true) => ("Deleted entry.", false),
+                        Ok(false) => ("Entry not found.", true),
+                        Err(e) => {
+                            warn!(error = %e, "delete_dictionary failed");
+                            ("Failed to delete entry.", true)
+                        }
+                    };
                     refresh_dictionary(&store, &state, &hub_w).await;
-                    set_dict_feedback(&hub_w, "Deleted entry.");
+                    set_dict_feedback(&hub_w, msg, is_err);
                 });
             });
         }
@@ -984,13 +1208,22 @@ impl UiApp {
                 let state = Arc::clone(&state);
                 let hub_w = hub_weak.clone();
                 rt.spawn(async move {
+                    let (msg, is_err) = match store
+                        .upsert_dictionary(DictionaryEntry::new(p.clone(), r))
+                        .await
                     {
-                        let mut st = state.lock().expect("state");
-                        st.suggestions.retain(|(sp, _)| sp != &p);
-                    }
-                    let _ = store.upsert_dictionary(DictionaryEntry::new(p, r)).await;
+                        Ok(()) => {
+                            let mut st = state.lock().expect("state");
+                            st.suggestions.retain(|(sp, _)| sp != &p);
+                            ("Accepted suggestion.", false)
+                        }
+                        Err(e) => {
+                            warn!(error = %e, "accept suggestion failed");
+                            ("Failed to save suggestion.", true)
+                        }
+                    };
                     refresh_dictionary(&store, &state, &hub_w).await;
-                    set_dict_feedback(&hub_w, "Accepted suggestion.");
+                    set_dict_feedback(&hub_w, msg, is_err);
                 });
             });
         }
@@ -1022,6 +1255,7 @@ impl UiApp {
                     hub.set_selected_note_id(SharedString::from(""));
                     hub.set_note_title(SharedString::from(""));
                     hub.set_note_content(SharedString::from(""));
+                    hub.set_note_feedback_error(false);
                     hub.set_note_feedback(SharedString::from("New draft ready."));
                 }
             });
@@ -1035,21 +1269,37 @@ impl UiApp {
                 let store = store.clone();
                 let hub_w = hub_weak.clone();
                 rt.spawn(async move {
-                    if let Ok(Some(note)) = store.get_note(id_s).await {
-                        let _ = slint::invoke_from_event_loop(move || {
-                            if let Some(hub) = hub_w.upgrade() {
-                                hub.set_selected_note_id(SharedString::from(&note.id));
-                                hub.set_note_title(SharedString::from(&note.title));
-                                hub.set_note_content(SharedString::from(&note.content));
-                                hub.set_note_feedback(SharedString::from(""));
-                            }
-                        });
+                    match store.get_note(id_s).await {
+                        Ok(Some(note)) => {
+                            let _ = slint::invoke_from_event_loop(move || {
+                                if let Some(hub) = hub_w.upgrade() {
+                                    hub.set_selected_note_id(SharedString::from(&note.id));
+                                    hub.set_note_title(SharedString::from(&note.title));
+                                    hub.set_note_content(SharedString::from(&note.content));
+                                    hub.set_note_feedback_error(false);
+                                    hub.set_note_feedback(SharedString::from(""));
+                                }
+                            });
+                        }
+                        Ok(None) => {}
+                        Err(e) => {
+                            warn!(error = %e, "get_note failed");
+                            let _ = slint::invoke_from_event_loop(move || {
+                                if let Some(hub) = hub_w.upgrade() {
+                                    hub.set_note_feedback_error(true);
+                                    hub.set_note_feedback(SharedString::from(
+                                        "Could not open note.",
+                                    ));
+                                }
+                            });
+                        }
                     }
                 });
             });
         }
         {
             let store = self.store.clone();
+            let state = Arc::clone(&self.state);
             let hub_weak = self.hub.as_weak();
             let rt = self.runtime.clone();
             self.hub.on_note_save(move |id, title, content| {
@@ -1060,6 +1310,7 @@ impl UiApp {
                     title.to_string()
                 };
                 let content_s = content.to_string();
+                let query = state.lock().expect("state").notes_query.clone();
                 let store = store.clone();
                 let hub_w = hub_weak.clone();
                 rt.spawn(async move {
@@ -1075,13 +1326,15 @@ impl UiApp {
                             .ok()
                             .map(|_| id_s)
                     };
-                    refresh_notes(&store, &hub_w).await;
+                    refresh_notes(&store, &query, &hub_w).await;
                     let _ = slint::invoke_from_event_loop(move || {
                         if let Some(hub) = hub_w.upgrade() {
                             if let Some(sid) = saved_id {
                                 hub.set_selected_note_id(SharedString::from(sid));
+                                hub.set_note_feedback_error(false);
                                 hub.set_note_feedback(SharedString::from("Saved."));
                             } else {
+                                hub.set_note_feedback_error(true);
                                 hub.set_note_feedback(SharedString::from("Failed to save note."));
                             }
                         }
@@ -1091,6 +1344,7 @@ impl UiApp {
         }
         {
             let store = self.store.clone();
+            let state = Arc::clone(&self.state);
             let hub_weak = self.hub.as_weak();
             let rt = self.runtime.clone();
             self.hub.on_note_delete(move |id| {
@@ -1098,33 +1352,95 @@ impl UiApp {
                 if id_s.is_empty() {
                     return;
                 }
+                let query = state.lock().expect("state").notes_query.clone();
                 let store = store.clone();
                 let hub_w = hub_weak.clone();
                 rt.spawn(async move {
-                    let _ = store.soft_delete_note(id_s).await;
-                    refresh_notes(&store, &hub_w).await;
+                    let res = store.soft_delete_note(id_s).await;
+                    refresh_notes(&store, &query, &hub_w).await;
                     let _ = slint::invoke_from_event_loop(move || {
                         if let Some(hub) = hub_w.upgrade() {
-                            hub.set_selected_note_id(SharedString::from(""));
-                            hub.set_note_title(SharedString::from(""));
-                            hub.set_note_content(SharedString::from(""));
-                            hub.set_note_feedback(SharedString::from("Deleted."));
+                            match res {
+                                Ok(_) => {
+                                    hub.set_selected_note_id(SharedString::from(""));
+                                    hub.set_note_title(SharedString::from(""));
+                                    hub.set_note_content(SharedString::from(""));
+                                    hub.set_note_feedback_error(false);
+                                    hub.set_note_feedback(SharedString::from("Deleted."));
+                                }
+                                Err(e) => {
+                                    warn!(error = %e, "soft_delete_note failed");
+                                    hub.set_note_feedback_error(true);
+                                    hub.set_note_feedback(SharedString::from(
+                                        "Failed to delete note.",
+                                    ));
+                                }
+                            }
                         }
                     });
                 });
             });
         }
 
-        // Meetings callbacks
+        // Dictionary & Snippets refresh/search callbacks
         {
             let store = self.store.clone();
+            let state = Arc::clone(&self.state);
             let hub_weak = self.hub.as_weak();
             let rt = self.runtime.clone();
-            self.hub.on_meeting_refresh(move || {
+            self.hub.on_dict_refresh(move || {
+                if let Some(hub) = hub_weak.upgrade() {
+                    let mut st = state.lock().expect("state");
+                    st.dict_query = hub.get_dict_query().to_string();
+                    st.snippet_query = hub.get_snippet_query().to_string();
+                }
+                let store = store.clone();
+                let state = Arc::clone(&state);
+                let hub_w = hub_weak.clone();
+                rt.spawn(async move {
+                    refresh_dictionary(&store, &state, &hub_w).await;
+                });
+            });
+        }
+        // Notes refresh/search callbacks
+        {
+            let store = self.store.clone();
+            let state = Arc::clone(&self.state);
+            let hub_weak = self.hub.as_weak();
+            let rt = self.runtime.clone();
+            self.hub.on_notes_refresh(move || {
+                let query = if let Some(hub) = hub_weak.upgrade() {
+                    let q = hub.get_notes_query().to_string();
+                    state.lock().expect("state").notes_query = q.clone();
+                    q
+                } else {
+                    state.lock().expect("state").notes_query.clone()
+                };
                 let store = store.clone();
                 let hub_w = hub_weak.clone();
                 rt.spawn(async move {
-                    refresh_meetings(&store, &hub_w).await;
+                    refresh_notes(&store, &query, &hub_w).await;
+                });
+            });
+        }
+        // Meetings callbacks
+        {
+            let store = self.store.clone();
+            let state = Arc::clone(&self.state);
+            let hub_weak = self.hub.as_weak();
+            let rt = self.runtime.clone();
+            self.hub.on_meeting_refresh(move || {
+                let query = if let Some(hub) = hub_weak.upgrade() {
+                    let q = hub.get_meetings_query().to_string();
+                    state.lock().expect("state").meetings_query = q.clone();
+                    q
+                } else {
+                    state.lock().expect("state").meetings_query.clone()
+                };
+                let store = store.clone();
+                let hub_w = hub_weak.clone();
+                rt.spawn(async move {
+                    refresh_meetings(&store, &query, &hub_w).await;
                 });
             });
         }
@@ -1158,16 +1474,18 @@ impl UiApp {
                     let store = store.clone();
                     let hub_w = hub_weak.clone();
                     rt.spawn(async move {
-                        let msg = match store.rename_speaker(i64::from(speaker_id), label_s).await {
-                            Ok(true) => "Speaker renamed.",
-                            Ok(false) => "Speaker not found.",
-                            Err(_) => "Failed to rename speaker.",
-                        };
+                        let (msg, is_err) =
+                            match store.rename_speaker(i64::from(speaker_id), label_s).await {
+                                Ok(true) => ("Speaker renamed.", false),
+                                Ok(false) => ("Speaker not found.", true),
+                                Err(_) => ("Failed to rename speaker.", true),
+                            };
                         if !meeting_id.is_empty() {
                             load_meeting_detail(&store, &hub_w, &meeting_id).await;
                         }
                         let _ = slint::invoke_from_event_loop(move || {
                             if let Some(hub) = hub_w.upgrade() {
+                                hub.set_meeting_feedback_error(is_err);
                                 hub.set_meeting_feedback(SharedString::from(msg));
                             }
                         });
@@ -1178,14 +1496,75 @@ impl UiApp {
             let store = self.store.clone();
             let hub_weak = self.hub.as_weak();
             let rt = self.runtime.clone();
-            self.hub.on_meeting_export(move |id| {
+            self.hub.on_meeting_copy(move |id| {
                 let id_s = id.to_string();
                 let store = store.clone();
                 let hub_w = hub_weak.clone();
                 rt.spawn(async move {
-                    let msg = export_meeting_to_clipboard(&store, &id_s).await;
+                    let (msg, is_err) = copy_meeting_to_clipboard(&store, &id_s).await;
                     let _ = slint::invoke_from_event_loop(move || {
                         if let Some(hub) = hub_w.upgrade() {
+                            hub.set_meeting_feedback_error(is_err);
+                            hub.set_meeting_feedback(SharedString::from(msg));
+                        }
+                    });
+                });
+            });
+        }
+        {
+            let store = self.store.clone();
+            let paths = self.paths.clone();
+            let hub_weak = self.hub.as_weak();
+            let rt = self.runtime.clone();
+            self.hub.on_meeting_export(move |id| {
+                let id_s = id.to_string();
+                let store = store.clone();
+                let export_dir = paths.data_dir.join("exports");
+                let hub_w = hub_weak.clone();
+                rt.spawn(async move {
+                    let (msg, is_err) = export_meeting_markdown(&store, &id_s, &export_dir).await;
+                    let _ = slint::invoke_from_event_loop(move || {
+                        if let Some(hub) = hub_w.upgrade() {
+                            hub.set_meeting_feedback_error(is_err);
+                            hub.set_meeting_feedback(SharedString::from(msg));
+                        }
+                    });
+                });
+            });
+        }
+        {
+            let store = self.store.clone();
+            let state = Arc::clone(&self.state);
+            let hub_weak = self.hub.as_weak();
+            let rt = self.runtime.clone();
+            self.hub.on_meeting_delete(move |id| {
+                let id_s = id.to_string();
+                if id_s.is_empty() {
+                    return;
+                }
+                let query = state.lock().expect("state").meetings_query.clone();
+                let store = store.clone();
+                let hub_w = hub_weak.clone();
+                rt.spawn(async move {
+                    let (msg, is_err, clear_sel) = match store.delete_meeting(&id_s).await {
+                        Ok(true) => ("Meeting deleted.", false, true),
+                        Ok(false) => ("Meeting not found.", true, false),
+                        Err(e) => {
+                            warn!(error = %e, "delete_meeting failed");
+                            ("Failed to delete meeting.", true, false)
+                        }
+                    };
+                    refresh_meetings(&store, &query, &hub_w).await;
+                    let _ = slint::invoke_from_event_loop(move || {
+                        if let Some(hub) = hub_w.upgrade() {
+                            if clear_sel && hub.get_selected_meeting_id().as_str() == id_s {
+                                hub.set_selected_meeting_id(SharedString::from(""));
+                                hub.set_selected_meeting_title(SharedString::from(""));
+                                hub.set_selected_meeting_summary(SharedString::from(""));
+                                hub.set_meeting_speakers(ModelRc::new(VecModel::default()));
+                                hub.set_meeting_segments(ModelRc::new(VecModel::default()));
+                            }
+                            hub.set_meeting_feedback_error(is_err);
                             hub.set_meeting_feedback(SharedString::from(msg));
                         }
                     });
@@ -1196,50 +1575,153 @@ impl UiApp {
         // Settings callbacks
         {
             let engine = self.engine.clone();
+            let catalog = self.catalog.clone();
+            let mgr = self.model_manager.clone();
+            let state = Arc::clone(&self.state);
+            let paths = self.paths.clone();
+            let hub_weak = self.hub.as_weak();
             let rt = self.runtime.clone();
             self.hub.on_select_asr_backend(move |id| {
                 let id_s = id.to_string();
+                let cfg = {
+                    let mut st = state.lock().expect("state");
+                    st.active_asr = id_s.clone();
+                    st.config.asr.default = id_s.clone();
+                    st.config.clone()
+                };
+                if let Some(hub) = hub_weak.upgrade() {
+                    hub.set_active_asr(SharedString::from(&id_s));
+                }
                 let engine = engine.clone();
+                let catalog = catalog.clone();
+                let mgr = mgr.clone();
+                let state = Arc::clone(&state);
+                let path = paths.config_file.clone();
+                let hub_w = hub_weak.clone();
                 rt.spawn(async move {
                     let _ = engine
                         .send(EngineCommand::SwitchAsrBackend { id: id_s })
                         .await;
+                    let (msg, is_err) = match cfg.save(&path) {
+                        Ok(()) => ("Saved", false),
+                        Err(e) => {
+                            warn!(error = %e, "failed to save active ASR backend");
+                            ("Could not save active model.", true)
+                        }
+                    };
+                    refresh_models(&catalog, mgr.as_deref(), &state, &hub_w).await;
+                    let _ = slint::invoke_from_event_loop(move || {
+                        if let Some(hub) = hub_w.upgrade() {
+                            hub.set_settings_save_status(SharedString::from(if is_err {
+                                ""
+                            } else {
+                                msg
+                            }));
+                            if is_err {
+                                set_settings_feedback(&hub, msg, true);
+                            }
+                        }
+                    });
                 });
             });
         }
         {
             let engine = self.engine.clone();
+            let state = Arc::clone(&self.state);
+            let paths = self.paths.clone();
+            let hub_weak = self.hub.as_weak();
             let rt = self.runtime.clone();
             self.hub.on_select_llm_backend(move |id| {
                 let id_s = id.to_string();
+                let cfg = {
+                    let mut st = state.lock().expect("state");
+                    st.active_llm = id_s.clone();
+                    st.config.llm.default = id_s.clone();
+                    st.config.clone()
+                };
+                if let Some(hub) = hub_weak.upgrade() {
+                    hub.set_active_llm(SharedString::from(&id_s));
+                }
                 let engine = engine.clone();
+                let path = paths.config_file.clone();
+                let hub_w = hub_weak.clone();
                 rt.spawn(async move {
                     let _ = engine
                         .send(EngineCommand::SwitchLlmBackend { id: id_s })
                         .await;
+                    let (msg, is_err) = match cfg.save(&path) {
+                        Ok(()) => ("Saved", false),
+                        Err(e) => {
+                            warn!(error = %e, "failed to save LLM backend");
+                            ("Could not save refiner setting.", true)
+                        }
+                    };
+                    let _ = slint::invoke_from_event_loop(move || {
+                        if let Some(hub) = hub_w.upgrade() {
+                            hub.set_settings_save_status(SharedString::from(if is_err {
+                                ""
+                            } else {
+                                msg
+                            }));
+                            if is_err {
+                                set_settings_feedback(&hub, msg, true);
+                            }
+                        }
+                    });
                 });
             });
         }
         {
             let state = Arc::clone(&self.state);
+            let paths = self.paths.clone();
+            let engine = self.engine.clone();
             let hub_weak = self.hub.as_weak();
+            let rt = self.runtime.clone();
             self.hub.on_select_mic_device(move |dev| {
-                let mut st = state.lock().expect("state");
-                st.config.audio.device = if dev == "System Default" {
-                    None
-                } else {
-                    Some(dev.to_string())
+                let cfg = {
+                    let mut st = state.lock().expect("state");
+                    st.config.audio.device = if dev == "System Default" {
+                        None
+                    } else {
+                        Some(dev.to_string())
+                    };
+                    st.active_mic = dev.to_string();
+                    st.onboarding.on_mic_device_changed();
+                    st.config.clone()
                 };
                 if let Some(hub) = hub_weak.upgrade() {
                     hub.set_active_mic(dev);
                 }
+                persist_settings_immediate(
+                    cfg,
+                    paths.config_file.clone(),
+                    engine.clone(),
+                    hub_weak.clone(),
+                    &rt,
+                    "Saved",
+                );
             });
         }
         {
             let state = Arc::clone(&self.state);
+            let paths = self.paths.clone();
+            let engine = self.engine.clone();
+            let hub_weak = self.hub.as_weak();
+            let rt = self.runtime.clone();
             self.hub.on_select_retention(move |idx| {
-                let mut st = state.lock().expect("state");
-                st.config.retention = index_to_retention(idx);
+                let cfg = {
+                    let mut st = state.lock().expect("state");
+                    st.config.retention = index_to_retention(idx);
+                    st.config.clone()
+                };
+                persist_settings_immediate(
+                    cfg,
+                    paths.config_file.clone(),
+                    engine.clone(),
+                    hub_weak.clone(),
+                    &rt,
+                    "Saved",
+                );
             });
         }
         {
@@ -1255,9 +1737,21 @@ impl UiApp {
                 };
                 let cfg = {
                     let mut st = state.lock().expect("state");
+                    let old_ptt = st.config.hotkeys.push_to_talk.clone();
                     st.config.hotkeys.push_to_talk = binding.to_string();
+                    let old_hf_default = format!("{old_ptt} double-tap");
+                    if st
+                        .config
+                        .hotkeys
+                        .hands_free
+                        .eq_ignore_ascii_case(&old_hf_default)
+                    {
+                        st.config.hotkeys.hands_free = format!("{binding} double-tap");
+                    }
+                    st.onboarding.on_shortcut_preset_changed();
                     if let Some(hub) = hub_weak.upgrade() {
                         hub.set_hk_ptt(SharedString::from(binding));
+                        hub.set_hk_hands_free(SharedString::from(&st.config.hotkeys.hands_free));
                         apply_hotkey_keycaps(
                             &hub,
                             overlay_weak.upgrade().as_ref(),
@@ -1282,6 +1776,11 @@ impl UiApp {
                     };
                     let _ = slint::invoke_from_event_loop(move || {
                         if let Some(hub) = hub_w.upgrade() {
+                            hub.set_settings_save_status(SharedString::from(if is_err {
+                                ""
+                            } else {
+                                "Saved"
+                            }));
                             set_settings_feedback(&hub, msg, is_err);
                         }
                     });
@@ -1290,38 +1789,62 @@ impl UiApp {
         }
         {
             let state = Arc::clone(&self.state);
+            let paths = self.paths.clone();
+            let engine = self.engine.clone();
             let sounds = self.sounds.clone();
+            let hub_weak = self.hub.as_weak();
+            let rt = self.runtime.clone();
             self.hub.on_toggle_sound_cues(move |enabled| {
                 sounds.set_enabled(enabled);
-                let mut st = state.lock().expect("state");
-                st.config.audio.sound_cues = enabled;
+                let cfg = {
+                    let mut st = state.lock().expect("state");
+                    st.config.audio.sound_cues = enabled;
+                    st.config.clone()
+                };
+                persist_settings_immediate(
+                    cfg,
+                    paths.config_file.clone(),
+                    engine.clone(),
+                    hub_weak.clone(),
+                    &rt,
+                    "Saved",
+                );
             });
         }
         {
             let state = Arc::clone(&self.state);
+            let paths = self.paths.clone();
+            let engine = self.engine.clone();
             let platform = self.platform.clone();
             let hub_weak = self.hub.as_weak();
+            let rt = self.runtime.clone();
             self.hub.on_toggle_autostart(move |enabled| {
-                {
+                let cfg = {
                     let mut st = state.lock().expect("state");
                     st.config.launch_at_login = enabled;
-                }
-                if let Some(plat) = &platform {
-                    let (msg, is_err) = match plat.autostart().set_enabled(enabled) {
-                        Ok(()) => (
-                            if enabled {
-                                "Launch at login enabled."
-                            } else {
-                                "Launch at login disabled."
-                            },
-                            false,
-                        ),
-                        Err(_) => ("Could not update launch-at-login setting.", true),
-                    };
+                    st.config.clone()
+                };
+                if let Some(plat) = &platform
+                    && let Err(e) = plat.autostart().set_enabled(enabled)
+                {
+                    warn!(error = %e, "autostart update failed");
                     if let Some(hub) = hub_weak.upgrade() {
-                        set_settings_feedback(&hub, msg, is_err);
+                        set_settings_feedback(
+                            &hub,
+                            "Could not update launch-at-login setting.",
+                            true,
+                        );
                     }
+                    return;
                 }
+                persist_settings_immediate(
+                    cfg,
+                    paths.config_file.clone(),
+                    engine.clone(),
+                    hub_weak.clone(),
+                    &rt,
+                    "Saved",
+                );
             });
         }
         {
@@ -1368,8 +1891,105 @@ impl UiApp {
             let state = Arc::clone(&self.state);
             let engine = self.engine.clone();
             let hub_weak = self.hub.as_weak();
+            let overlay_weak = self.overlay.as_weak();
             let rt = self.runtime.clone();
             self.hub.on_download_model(move |id| {
+                start_model_download(
+                    id.to_string(),
+                    &catalog,
+                    mgr.clone(),
+                    &state,
+                    &engine,
+                    &hub_weak,
+                    &overlay_weak,
+                    &rt,
+                );
+            });
+        }
+        {
+            let catalog = self.catalog.clone();
+            let mgr = self.model_manager.clone();
+            let state = Arc::clone(&self.state);
+            let engine = self.engine.clone();
+            let hub_weak = self.hub.as_weak();
+            let overlay_weak = self.overlay.as_weak();
+            let rt = self.runtime.clone();
+            self.hub.on_model_retry(move |id| {
+                let model_id = id.to_string();
+                {
+                    let mut st = state.lock().expect("state");
+                    st.model_errors.remove(&model_id);
+                }
+                start_model_download(
+                    model_id,
+                    &catalog,
+                    mgr.clone(),
+                    &state,
+                    &engine,
+                    &hub_weak,
+                    &overlay_weak,
+                    &rt,
+                );
+            });
+        }
+        {
+            let catalog = self.catalog.clone();
+            let mgr = self.model_manager.clone();
+            let state = Arc::clone(&self.state);
+            let paths = self.paths.clone();
+            let engine = self.engine.clone();
+            let hub_weak = self.hub.as_weak();
+            let overlay_weak = self.overlay.as_weak();
+            let rt = self.runtime.clone();
+            self.hub.on_model_activate(move |id| {
+                let model_id = id.to_string();
+                let cfg = {
+                    let mut st = state.lock().expect("state");
+                    st.active_asr = model_id.clone();
+                    st.config.asr.default = model_id.clone();
+                    st.config.clone()
+                };
+                let catalog = catalog.clone();
+                let mgr = mgr.clone();
+                let state = Arc::clone(&state);
+                let engine = engine.clone();
+                let path = paths.config_file.clone();
+                let hub_w = hub_weak.clone();
+                let ov_w = overlay_weak.clone();
+                rt.spawn(async move {
+                    let _ = engine
+                        .send(EngineCommand::SwitchAsrBackend {
+                            id: model_id.clone(),
+                        })
+                        .await;
+                    let (msg, is_err) = match cfg.save(&path) {
+                        Ok(()) => (format!("Activated '{model_id}'."), false),
+                        Err(e) => (format!("Failed to save active model: {e}"), true),
+                    };
+                    refresh_models(&catalog, mgr.as_deref(), &state, &hub_w).await;
+                    refresh_engine_readiness(&engine, &state, &hub_w, &ov_w).await;
+                    let _ = slint::invoke_from_event_loop(move || {
+                        if let Some(hub) = hub_w.upgrade() {
+                            hub.set_settings_save_status(SharedString::from(if is_err {
+                                ""
+                            } else {
+                                "Saved"
+                            }));
+                            set_settings_feedback(&hub, msg, is_err);
+                        }
+                    });
+                });
+            });
+        }
+        {
+            let catalog = self.catalog.clone();
+            let mgr = self.model_manager.clone();
+            let state = Arc::clone(&self.state);
+            let engine = self.engine.clone();
+            let hub_weak = self.hub.as_weak();
+            let overlay_weak = self.overlay.as_weak();
+            let rt = self.runtime.clone();
+            self.hub.on_model_delete(move |id| {
                 let Some(manager) = mgr.clone() else {
                     if let Some(hub) = hub_weak.upgrade() {
                         set_settings_feedback(&hub, "Model manager unavailable.", true);
@@ -1377,99 +1997,26 @@ impl UiApp {
                     return;
                 };
                 let model_id = id.to_string();
-                // Dedup in-flight click synchronously before starting HTTP request.
-                {
-                    let mut st = state.lock().expect("state");
-                    if st.model_progress.contains_key(&model_id) {
-                        return;
-                    }
-                    let total = catalog
-                        .all()
-                        .iter()
-                        .find(|s| s.id == model_id)
-                        .map(|s| s.size_bytes);
-                    st.model_progress.insert(
-                        model_id.clone(),
-                        ModelStatus::Downloading {
-                            downloaded: 0,
-                            total,
-                        },
-                    );
-                }
-                if let Some(hub) = hub_weak.upgrade() {
-                    mark_model_downloading_on_ui(&hub, &model_id);
-                    if model_id == "whisper-base" {
-                        hub.set_model_downloading(true);
-                        hub.set_model_download_progress(0.0);
-                    }
-                    set_settings_feedback(&hub, format!("Downloading '{model_id}'…"), false);
-                }
                 let catalog = catalog.clone();
                 let state = Arc::clone(&state);
                 let engine = engine.clone();
                 let hub_w = hub_weak.clone();
+                let ov_w = overlay_weak.clone();
                 rt.spawn(async move {
-                    refresh_models(&catalog, Some(&manager), &state, &hub_w).await;
-                    let (tx, mut rx) =
-                        tokio::sync::mpsc::channel::<agam_models::DownloadProgress>(16);
-                    let prog_state = Arc::clone(&state);
-                    let prog_cat = catalog.clone();
-                    let prog_hub = hub_w.clone();
-                    let prog_mgr = Arc::clone(&manager);
-                    let progress_task = tokio::spawn(async move {
-                        while let Some(p) = rx.recv().await {
-                            let frac = p
-                                .total
-                                .filter(|&t| t > 0)
-                                .map(|t| (p.downloaded as f64 / t as f64).clamp(0.0, 1.0) as f32)
-                                .unwrap_or(0.0);
-                            let is_rec = p.model_id == "whisper-base";
-                            {
-                                let mut st = prog_state.lock().expect("state");
-                                st.model_progress.insert(
-                                    p.model_id.clone(),
-                                    ModelStatus::Downloading {
-                                        downloaded: p.downloaded,
-                                        total: p.total,
-                                    },
-                                );
-                            }
-                            if is_rec {
-                                let hb = prog_hub.clone();
-                                let _ = slint::invoke_from_event_loop(move || {
-                                    if let Some(hub) = hb.upgrade() {
-                                        hub.set_model_download_progress(frac);
-                                    }
-                                });
-                            }
-                            refresh_models(&prog_cat, Some(&prog_mgr), &prog_state, &prog_hub)
-                                .await;
+                    let (msg, is_err) = match manager.remove(&model_id).await {
+                        Ok(()) => {
+                            let mut st = state.lock().expect("state");
+                            st.model_errors.remove(&model_id);
+                            st.model_progress.remove(&model_id);
+                            (format!("Deleted '{model_id}'."), false)
                         }
-                    });
-                    let res = manager.download(&model_id, Some(tx), None).await;
-                    let _ = progress_task.await;
-                    {
-                        let mut st = state.lock().expect("state");
-                        st.model_progress.remove(&model_id);
-                    }
-                    refresh_models(&catalog, Some(&manager), &state, &hub_w).await;
-                    if res.is_ok() {
-                        let _ = engine.send(EngineCommand::RefreshModels).await;
-                        refresh_engine_readiness(&engine, &state, &hub_w).await;
-                    }
-                    let is_rec = model_id == "whisper-base";
-                    let (msg, is_err) = match res {
-                        Ok(_) => (format!("Downloaded and verified '{model_id}'."), false),
-                        Err(e) => (format!("Download failed: {e}"), true),
+                        Err(e) => (format!("Failed to delete model: {e}"), true),
                     };
+                    refresh_models(&catalog, Some(&manager), &state, &hub_w).await;
+                    let _ = engine.send(EngineCommand::RefreshModels).await;
+                    refresh_engine_readiness(&engine, &state, &hub_w, &ov_w).await;
                     let _ = slint::invoke_from_event_loop(move || {
                         if let Some(hub) = hub_w.upgrade() {
-                            if is_rec {
-                                hub.set_model_downloading(false);
-                                if !is_err {
-                                    hub.set_model_download_progress(1.0);
-                                }
-                            }
                             set_settings_feedback(&hub, msg, is_err);
                         }
                     });
@@ -1487,15 +2034,25 @@ impl UiApp {
                     return;
                 };
                 let model_id = id.to_string();
+                {
+                    let mut st = state.lock().expect("state");
+                    st.model_phases
+                        .insert(model_id.clone(), UiDownloadPhase::Verifying);
+                }
                 let catalog = catalog.clone();
                 let state = Arc::clone(&state);
                 let hub_w = hub_weak.clone();
                 rt.spawn(async move {
-                    let (msg, is_err) = match manager.status(&model_id).await {
+                    refresh_models(&catalog, Some(&manager), &state, &hub_w).await;
+                    let (msg, is_err) = match manager.verify(&model_id).await {
                         Ok(ModelStatus::Installed { .. }) => {
+                            let mut st = state.lock().expect("state");
+                            st.model_errors.remove(&model_id);
                             (format!("Model '{model_id}' integrity verified."), false)
                         }
                         Ok(ModelStatus::Corrupt { reason }) => {
+                            let mut st = state.lock().expect("state");
+                            st.model_errors.insert(model_id.clone(), reason.clone());
                             (format!("Model '{model_id}' corrupt: {reason}"), true)
                         }
                         Ok(ModelStatus::Downloading { .. }) => (
@@ -1505,8 +2062,17 @@ impl UiApp {
                         Ok(ModelStatus::NotInstalled) => {
                             (format!("Model '{model_id}' is not installed."), true)
                         }
-                        Err(e) => (format!("Verify failed: {e}"), true),
+                        Err(e) => {
+                            let err = e.to_string();
+                            let mut st = state.lock().expect("state");
+                            st.model_errors.insert(model_id.clone(), err.clone());
+                            (format!("Verify failed: {err}"), true)
+                        }
                     };
+                    {
+                        let mut st = state.lock().expect("state");
+                        st.model_phases.remove(&model_id);
+                    }
                     refresh_models(&catalog, Some(&manager), &state, &hub_w).await;
                     let _ = slint::invoke_from_event_loop(move || {
                         if let Some(hub) = hub_w.upgrade() {
@@ -1563,12 +2129,17 @@ impl UiApp {
                             let _ = engine
                                 .send(EngineCommand::ReloadConfig(Box::new(cfg)))
                                 .await;
-                            (format!("Settings saved to {}", path.display()), false)
+                            ("Settings saved.".to_string(), false)
                         }
                         Err(e) => (format!("Failed to save settings: {e}"), true),
                     };
                     let _ = slint::invoke_from_event_loop(move || {
                         if let Some(hub) = hub_w.upgrade() {
+                            hub.set_settings_save_status(SharedString::from(if is_err {
+                                ""
+                            } else {
+                                "Saved"
+                            }));
                             set_settings_feedback(&hub, msg, is_err);
                         }
                     });
@@ -1576,17 +2147,142 @@ impl UiApp {
             });
         }
 
-        // Onboarding callbacks
+        // Onboarding callbacks (honest state machine in onboarding_vm.rs)
         {
+            let state = Arc::clone(&self.state);
             let hub_weak = self.hub.as_weak();
             self.hub.on_copy_sample_prompt(move || {
                 let ok = arboard::Clipboard::new()
-                    .and_then(|mut cb| cb.set_text(SAMPLE_DICTATION_PROMPT))
+                    .and_then(|mut cb| cb.set_text(SAMPLE_EXTERNAL_PROMPT))
                     .is_ok();
-                if let Some(hub) = hub_weak.upgrade()
-                    && ok
-                {
-                    hub.set_step4_done(true);
+                if ok {
+                    // Copying the sample prompt NEVER marks Step 6 done.
+                    let mut st = state.lock().expect("state");
+                    st.onboarding.on_sample_prompt_copied();
+                }
+                if let Some(hub) = hub_weak.upgrade() {
+                    sync_onboarding_banner(&state, &hub);
+                }
+            });
+        }
+        // Onboarding step navigation & interactive callbacks
+        {
+            let state = Arc::clone(&self.state);
+            let catalog = self.catalog.clone();
+            let paths = self.paths.clone();
+            let hub_weak = self.hub.as_weak();
+            let rt = self.runtime.clone();
+            self.hub.on_onboarding_continue(move || {
+                let cfg = {
+                    let mut st = state.lock().expect("state");
+                    if !st.onboarding.continue_step() {
+                        return;
+                    }
+                    if st.onboarding.current_step != 3 {
+                        st.mic_probe_cancel.store(true, Ordering::Release);
+                    }
+                    let mut cfg = st.config.clone();
+                    st.onboarding.apply_to_config(&mut cfg);
+                    st.config = cfg.clone();
+                    cfg
+                };
+                if let Some(hub) = hub_weak.upgrade() {
+                    sync_onboarding_full(&state, &catalog, &hub);
+                }
+                let path = paths.config_file.clone();
+                rt.spawn(async move {
+                    let _ = cfg.save(&path);
+                });
+            });
+        }
+        {
+            let state = Arc::clone(&self.state);
+            let catalog = self.catalog.clone();
+            let paths = self.paths.clone();
+            let hub_weak = self.hub.as_weak();
+            let rt = self.runtime.clone();
+            self.hub.on_onboarding_back(move || {
+                let cfg = {
+                    let mut st = state.lock().expect("state");
+                    if !st.onboarding.back() {
+                        return;
+                    }
+                    if st.onboarding.current_step != 3 {
+                        st.mic_probe_cancel.store(true, Ordering::Release);
+                    }
+                    let mut cfg = st.config.clone();
+                    st.onboarding.apply_to_config(&mut cfg);
+                    st.config = cfg.clone();
+                    cfg
+                };
+                if let Some(hub) = hub_weak.upgrade() {
+                    sync_onboarding_full(&state, &catalog, &hub);
+                }
+                let path = paths.config_file.clone();
+                rt.spawn(async move {
+                    let _ = cfg.save(&path);
+                });
+            });
+        }
+        {
+            let state = Arc::clone(&self.state);
+            let catalog = self.catalog.clone();
+            let paths = self.paths.clone();
+            let hub_weak = self.hub.as_weak();
+            let rt = self.runtime.clone();
+            self.hub.on_onboarding_skip_step(move || {
+                let cfg = {
+                    let mut st = state.lock().expect("state");
+                    if !st.onboarding.skip_current_step() {
+                        return;
+                    }
+                    let mut cfg = st.config.clone();
+                    st.onboarding.apply_to_config(&mut cfg);
+                    st.config = cfg.clone();
+                    cfg
+                };
+                if let Some(hub) = hub_weak.upgrade() {
+                    sync_onboarding_full(&state, &catalog, &hub);
+                }
+                let path = paths.config_file.clone();
+                rt.spawn(async move {
+                    let _ = cfg.save(&path);
+                });
+            });
+        }
+        {
+            let state = Arc::clone(&self.state);
+            let catalog = self.catalog.clone();
+            let hub_weak = self.hub.as_weak();
+            self.hub.on_onboarding_select_language(move |idx| {
+                let langs = crate::onboarding_vm::language_options_from_catalog(&catalog);
+                if let Some(opt) = langs.get(idx.max(0) as usize) {
+                    let mut st = state.lock().expect("state");
+                    st.onboarding.select_language(&opt.code, &catalog);
+                }
+                if let Some(hub) = hub_weak.upgrade() {
+                    sync_onboarding_full(&state, &catalog, &hub);
+                }
+            });
+        }
+        {
+            let state = Arc::clone(&self.state);
+            let catalog = self.catalog.clone();
+            let hub_weak = self.hub.as_weak();
+            self.hub.on_onboarding_open_notepad(move || {
+                #[cfg(target_os = "windows")]
+                let ok = std::process::Command::new("notepad.exe").spawn().is_ok();
+                #[cfg(not(target_os = "windows"))]
+                let ok = false;
+                if ok {
+                    state
+                        .lock()
+                        .expect("state")
+                        .onboarding
+                        .on_notepad_launched();
+                }
+                if let Some(hub) = hub_weak.upgrade() {
+                    sync_onboarding_full(&state, &catalog, &hub);
                 }
             });
         }
@@ -1597,12 +2293,16 @@ impl UiApp {
             let hub_weak = self.hub.as_weak();
             let rt = self.runtime.clone();
             self.hub.on_onboarding_skip(move || {
-                state
-                    .lock()
-                    .expect("state")
-                    .mic_probe_cancel
-                    .store(true, Ordering::Release);
-                persist_onboarding_completed(&state, &paths, &store, &hub_weak, &rt);
+                stop_onboarding_listeners(&state);
+                let cfg = {
+                    let mut st = state.lock().expect("state");
+                    st.onboarding.skip_setup();
+                    let mut cfg = st.config.clone();
+                    st.onboarding.apply_to_config(&mut cfg);
+                    st.config = cfg.clone();
+                    cfg
+                };
+                persist_onboarding_config(cfg, &paths, &store, &state, &hub_weak, &rt);
             });
         }
         {
@@ -1612,12 +2312,16 @@ impl UiApp {
             let hub_weak = self.hub.as_weak();
             let rt = self.runtime.clone();
             self.hub.on_onboarding_complete(move || {
-                state
-                    .lock()
-                    .expect("state")
-                    .mic_probe_cancel
-                    .store(true, Ordering::Release);
-                persist_onboarding_completed(&state, &paths, &store, &hub_weak, &rt);
+                stop_onboarding_listeners(&state);
+                let cfg = {
+                    let mut st = state.lock().expect("state");
+                    let _ = st.onboarding.continue_step();
+                    let mut cfg = st.config.clone();
+                    st.onboarding.apply_to_config(&mut cfg);
+                    st.config = cfg.clone();
+                    cfg
+                };
+                persist_onboarding_config(cfg, &paths, &store, &state, &hub_weak, &rt);
             });
         }
         // Real non-blocking microphone probe (up to 5 s on a dedicated worker thread)
@@ -1754,8 +2458,9 @@ impl UiApp {
             let engine = self.engine.clone();
             let state = Arc::clone(&self.state);
             let hub_w = self.hub.as_weak();
+            let ov_w = self.overlay.as_weak();
             self.runtime.spawn(async move {
-                refresh_engine_readiness(&engine, &state, &hub_w).await;
+                refresh_engine_readiness(&engine, &state, &hub_w, &ov_w).await;
             });
         }
         if self.ui_config.open_hub_on_start {
@@ -1769,7 +2474,7 @@ impl UiApp {
                     let mut st = state.lock().expect("state");
                     if !st.onboarding_checked {
                         st.onboarding_checked = true;
-                        total_history == 0 && !st.config.onboarding_completed
+                        OnboardingVm::should_auto_open_on_start(total_history, &st.config)
                     } else {
                         false
                     }
@@ -1840,6 +2545,7 @@ impl UiApp {
                             });
                         }
                         Ok(LifecycleEvent::PowerSuspend | LifecycleEvent::SessionLock) => {
+                            stop_onboarding_listeners(&state_l);
                             {
                                 let mut st = state_l.lock().expect("state");
                                 st.is_active = false;
@@ -1877,6 +2583,8 @@ impl UiApp {
             let state = Arc::clone(&self.state);
             let sounds = self.sounds.clone();
             let store = self.store.clone();
+            let engine = self.engine.clone();
+            let catalog = self.catalog.clone();
             let rt_handle = self.runtime.clone();
 
             self.runtime.spawn(async move {
@@ -1884,7 +2592,8 @@ impl UiApp {
                     match rx.recv().await {
                         Ok(ev) => {
                             handle_engine_event(
-                                ev, &overlay_w, &hub_w, &state, &sounds, &store, &rt_handle,
+                                ev, &overlay_w, &hub_w, &state, &sounds, &store, &engine, &catalog,
+                                &rt_handle,
                             );
                         }
                         Err(tokio::sync::broadcast::error::RecvError::Lagged(n)) => {
@@ -1940,11 +2649,26 @@ impl UiApp {
                             let _ = eng.send(EngineCommand::SwitchLlmBackend { id }).await;
                         });
                     }
+                    TrayAction::SelectMic(name) => {
+                        {
+                            let mut st = state_ev.lock().expect("state");
+                            st.active_mic = name.clone();
+                            st.config.audio.device = if name == "System Default" {
+                                None
+                            } else {
+                                Some(name.clone())
+                            };
+                        }
+                        if let Some(hub) = hub_ev.upgrade() {
+                            hub.set_active_mic(SharedString::from(&name));
+                        }
+                        trigger_main_thread_sync();
+                    }
                     TrayAction::OpenHub => {
                         if let Some(hub) = hub_ev.upgrade() {
                             let _ = hub.show();
                             let dark = state_ev.lock().expect("state").dark_mode;
-                            let _ = overlay_pos::style_hub_window_themed("Agam", dark);
+                            let _ = overlay_pos::restore_and_focus_hub("Agam", dark);
                             let hb = hub_ev.clone();
                             let st_clone = store_ev.clone();
                             let st_r = Arc::clone(&state_ev);
@@ -1952,6 +2676,14 @@ impl UiApp {
                                 refresh_home(&st_clone, &st_r, &hb).await;
                                 let _ = refresh_history(&st_clone, &st_r, &hb, None, false).await;
                             });
+                        }
+                    }
+                    TrayAction::OpenSettings => {
+                        if let Some(hub) = hub_ev.upgrade() {
+                            hub.set_current_tab(5);
+                            let _ = hub.show();
+                            let dark = state_ev.lock().expect("state").dark_mode;
+                            let _ = overlay_pos::restore_and_focus_hub("Agam", dark);
                         }
                     }
                     TrayAction::TogglePause => {
@@ -1974,26 +2706,44 @@ impl UiApp {
             });
         }
 
-        // Recording-only waveform timer + dirty-checked tray sync hook.
+        // Recording-only waveform timer + processing-only dot trio timer + dirty-checked tray sync.
         // Zero timer wakeups while idle!
         let wave_timer = Rc::new(Timer::default());
         let wave_timer_hook = Rc::clone(&wave_timer);
+        let dot_timer = Rc::new(Timer::default());
+        let dot_timer_hook = Rc::clone(&dot_timer);
         let state_sync = Arc::clone(&self.state);
         let ov_sync = self.overlay.as_weak();
         let tray_sync = tray_ref.clone();
 
         MAIN_THREAD_SYNC.with(|slot| {
             *slot.borrow_mut() = Some(Box::new(move || {
-                let (recording, active, paused, asr, llm, level, phase) = {
+                let (
+                    recording,
+                    processing,
+                    active,
+                    paused,
+                    asr,
+                    llm,
+                    mic,
+                    shortcut,
+                    level,
+                    phase,
+                    reduce_motion,
+                ) = {
                     let st = state_sync.lock().expect("state");
                     (
                         st.is_recording,
+                        st.is_processing,
                         st.is_active,
                         st.paused,
                         st.active_asr.clone(),
                         st.active_llm.clone(),
+                        st.active_mic.clone(),
+                        format_shortcut_display(&st.config.hotkeys.push_to_talk),
                         st.audio_level,
                         st.wave_phase,
+                        st.reduce_motion,
                     )
                 };
 
@@ -2001,16 +2751,18 @@ impl UiApp {
                     let mut tray = t.borrow_mut();
                     tray.set_dictating(active);
                     tray.set_paused(paused);
+                    tray.set_shortcut_label(&shortcut);
                     tray.set_active_asr(&asr);
                     tray.set_active_llm(&llm);
+                    tray.set_active_mic(&mic);
                     let (vis, tip) = if recording {
                         (TrayVisualState::Listening, "Agam — Listening")
                     } else if active {
                         (TrayVisualState::Processing, "Agam — Processing")
                     } else if paused {
-                        (TrayVisualState::Idle, "Agam — Paused")
+                        (TrayVisualState::Paused, "Agam — Paused")
                     } else {
-                        (TrayVisualState::Idle, "Agam — Idle")
+                        (TrayVisualState::Idle, "Agam — Ready")
                     };
                     tray.set_visual_state(vis, tip);
                 }
@@ -2030,18 +2782,43 @@ impl UiApp {
                                 };
                                 if let Some(ov) = ov_t.upgrade() {
                                     ov.set_wave_bars(ModelRc::new(VecModel::from(
-                                        compute_wave_bars(lvl, ph, 9),
+                                        compute_wave_bars(lvl, ph, OVERLAY_WAVE_BARS),
                                     )));
                                 }
                             },
                         );
                     } else if let Some(ov) = ov_sync.upgrade() {
                         ov.set_wave_bars(ModelRc::new(VecModel::from(compute_wave_bars(
-                            level, phase, 9,
+                            level,
+                            phase,
+                            OVERLAY_WAVE_BARS,
                         ))));
                     }
                 } else if wave_timer_hook.running() {
                     wave_timer_hook.stop();
+                }
+
+                if processing && !reduce_motion {
+                    if !dot_timer_hook.running() {
+                        let st_d = Arc::clone(&state_sync);
+                        let ov_d = ov_sync.clone();
+                        dot_timer_hook.start(
+                            TimerMode::Repeated,
+                            Duration::from_millis(240),
+                            move || {
+                                let dot = {
+                                    let mut st = st_d.lock().expect("state");
+                                    st.processing_dot = (st.processing_dot + 1) % 3;
+                                    st.processing_dot
+                                };
+                                if let Some(ov) = ov_d.upgrade() {
+                                    ov.set_processing_dot(dot);
+                                }
+                            },
+                        );
+                    }
+                } else if dot_timer_hook.running() {
+                    dot_timer_hook.stop();
                 }
             }));
         });
@@ -2059,27 +2836,12 @@ impl UiApp {
                 debug!(styled, "initial hub title-bar styling attempt");
             }
         }
-        if enable_overlay {
-            if let Err(e) = self.overlay.show() {
-                warn!(error = %e, "failed to show Overlay window");
-            } else {
-                info!("Overlay window show() requested");
-                let scale = self.overlay.window().scale_factor();
-                let configured = overlay_pos::position_and_configure_overlay(
-                    OVERLAY_TITLE,
-                    OVERLAY_LOGICAL_W,
-                    OVERLAY_LOGICAL_H,
-                    scale,
-                );
-                debug!(configured, scale, "initial overlay positioning attempt");
-            }
-        }
+        // Overlay stays hidden when idle (zero idle animation / zero click interception).
+        let _ = enable_overlay;
 
-        // Ensure both windows are actually mapped once the Slint event loop is active
-        // (works around winit Windows occasionally leaving a secondary window hidden on startup),
-        // and position/configure the overlay bottom-center with WS_EX_NOACTIVATE.
+        // Ensure Hub is mapped once the Slint event loop is active
+        // (works around winit Windows occasionally leaving a secondary window hidden on startup).
         let hub_show_w = self.hub.as_weak();
-        let overlay_show_w = self.overlay.as_weak();
         let state_show = Arc::clone(&self.state);
         Timer::single_shot(Duration::from_millis(150), move || {
             if open_hub && let Some(hub) = hub_show_w.upgrade() {
@@ -2099,28 +2861,6 @@ impl UiApp {
                     dark, "Hub window post-start title-bar styling applied"
                 );
             }
-            if enable_overlay && let Some(ov) = overlay_show_w.upgrade() {
-                let vis = ov.window().is_visible();
-                info!(visible = vis, "Overlay window post-start visibility check");
-                if !vis {
-                    let _ = ov.hide();
-                    if let Err(e) = ov.show() {
-                        warn!(error = %e, "Overlay window retry show() failed");
-                    }
-                }
-                let scale = ov.window().scale_factor();
-                let configured = overlay_pos::position_and_configure_overlay(
-                    OVERLAY_TITLE,
-                    OVERLAY_LOGICAL_W,
-                    OVERLAY_LOGICAL_H,
-                    scale,
-                );
-                info!(
-                    configured,
-                    scale, "Overlay window post-start position/style applied"
-                );
-                ov.window().request_redraw();
-            }
         });
 
         let loop_res = slint::run_event_loop()
@@ -2135,6 +2875,7 @@ impl UiApp {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn handle_engine_event(
     ev: AgamEvent,
     overlay_w: &Weak<OverlayWindow>,
@@ -2142,6 +2883,8 @@ fn handle_engine_event(
     state: &Arc<Mutex<UiState>>,
     sounds: &SoundPlayer,
     store: &Store,
+    engine: &EngineHandle,
+    catalog: &ModelCatalog,
     rt: &tokio::runtime::Handle,
 ) {
     match ev {
@@ -2149,10 +2892,12 @@ fn handle_engine_event(
             let (pill_state, label, _tray_vis) = map_dictation_state(&dstate);
             let active = dstate.is_active();
             let recording = matches!(dstate, DictationState::Recording);
+            let processing = active && !recording;
             {
                 let mut st = state.lock().expect("state");
                 st.is_active = active;
                 st.is_recording = recording;
+                st.is_processing = processing;
                 if matches!(dstate, DictationState::Saved) {
                     st.first_dictation_done = true;
                 }
@@ -2169,14 +2914,28 @@ fn handle_engine_event(
             let ov_w = overlay_w.clone();
             let hb_w = hub_w.clone();
             let first_done = matches!(dstate, DictationState::Saved);
+            let state_hide = Arc::clone(state);
             let _ = slint::invoke_from_event_loop(move || {
                 trigger_main_thread_sync();
                 if let Some(ov) = ov_w.upgrade() {
                     ov.set_pill_state(SharedString::from(pill_state));
                     ov.set_status_text(SharedString::from(&label));
                     ov.set_show_cancel(active);
-                    if !active {
+                    if active {
+                        let scale = ov.window().scale_factor();
+                        let _ = ov.show();
+                        let _ = overlay_pos::position_and_configure_overlay(
+                            OVERLAY_TITLE,
+                            OVERLAY_LOGICAL_W,
+                            OVERLAY_LOGICAL_H,
+                            scale,
+                        );
+                    } else {
                         ov.set_partial_text(SharedString::from(""));
+                        let st = state_hide.lock().expect("state");
+                        if pill_state == "idle" && st.overlay_done_gen == 0 {
+                            let _ = ov.hide();
+                        }
                     }
                 }
                 if let Some(hub) = hb_w.upgrade() {
@@ -2215,19 +2974,52 @@ fn handle_engine_event(
         }
         AgamEvent::Final { final_text, .. } => {
             let ov_w = overlay_w.clone();
+            let ov_hide = overlay_w.clone();
             let store = store.clone();
             let state = Arc::clone(state);
+            let state_done = Arc::clone(&state);
             let hb_w = hub_w.clone();
+            let done_gen = {
+                let mut st = state.lock().expect("state");
+                st.onboarding.on_transcription_final(&final_text);
+                st.overlay_done_gen = st.overlay_done_gen.wrapping_add(1).max(1);
+                st.overlay_done_gen
+            };
             rt.spawn(async move {
                 refresh_home(&store, &state, &hb_w).await;
                 let _ = refresh_history(&store, &state, &hb_w, None, false).await;
             });
             let _ = slint::invoke_from_event_loop(move || {
                 if let Some(ov) = ov_w.upgrade() {
+                    let scale = ov.window().scale_factor();
                     ov.set_pill_state(SharedString::from("done"));
                     ov.set_partial_text(SharedString::from(final_text));
                     ov.set_show_cancel(false);
+                    let _ = ov.show();
+                    let _ = overlay_pos::position_and_configure_overlay(
+                        OVERLAY_TITLE,
+                        OVERLAY_LOGICAL_W,
+                        OVERLAY_LOGICAL_H,
+                        scale,
+                    );
                 }
+                // Hold Done check for 600ms, then fade out and hide
+                Timer::single_shot(Duration::from_millis(OVERLAY_DONE_HOLD_MS), move || {
+                    let should_hide = {
+                        let mut st = state_done.lock().expect("state");
+                        if st.overlay_done_gen == done_gen && !st.is_active {
+                            st.overlay_done_gen = 0;
+                            true
+                        } else {
+                            false
+                        }
+                    };
+                    if should_hide && let Some(ov) = ov_hide.upgrade() {
+                        ov.set_pill_state(SharedString::from("idle"));
+                        ov.set_partial_text(SharedString::from(""));
+                        let _ = ov.hide();
+                    }
+                });
             });
         }
         AgamEvent::Inserted { outcome } => {
@@ -2246,9 +3038,9 @@ fn handle_engine_event(
                 format!("{stage}: {message}")
             };
             let ov_text = if is_asr_unavail {
-                "Download a speech model first".to_string()
+                truncate_overlay_error("Download a speech model first", OVERLAY_ERROR_MAX_CHARS)
             } else {
-                truncate_overlay_error(&text, 44)
+                truncate_overlay_error(&text, OVERLAY_ERROR_MAX_CHARS)
             };
             let err_gen = {
                 let mut st = state.lock().expect("state");
@@ -2259,9 +3051,17 @@ fn handle_engine_event(
             let ov_reset = overlay_w.clone();
             let _ = slint::invoke_from_event_loop(move || {
                 if let Some(ov) = ov_w.upgrade() {
+                    let scale = ov.window().scale_factor();
                     ov.set_pill_state(SharedString::from("error"));
                     ov.set_status_text(SharedString::from(&ov_text));
                     ov.set_show_cancel(false);
+                    let _ = ov.show();
+                    let _ = overlay_pos::position_and_configure_overlay(
+                        OVERLAY_TITLE,
+                        OVERLAY_LOGICAL_W,
+                        OVERLAY_LOGICAL_H,
+                        scale,
+                    );
                 }
                 if let Some(hub) = hb_w.upgrade() {
                     hub.set_state_label(SharedString::from(&text));
@@ -2277,27 +3077,37 @@ fn handle_engine_event(
                     };
                     if should_reset && let Some(ov) = ov_reset.upgrade() {
                         ov.set_pill_state(SharedString::from("idle"));
-                        ov.set_status_text(SharedString::from("Ready"));
+                        ov.set_status_text(SharedString::from(""));
+                        let _ = ov.hide();
                     }
                 });
             });
         }
         AgamEvent::BackendSwitched { kind, id } => {
-            {
+            let streaming_opt = {
                 let mut st = state.lock().expect("state");
                 match kind {
                     BackendKind::Asr => {
                         st.active_asr = id.clone();
                         st.config.asr.default = id.clone();
+                        let streaming = st.config.asr.streaming_partials
+                            && catalog
+                                .by_id(&id)
+                                .map(|spec| spec.streaming)
+                                .unwrap_or_else(|| id.starts_with("tinyasr-"));
+                        st.active_asr_streaming = streaming;
+                        Some(streaming)
                     }
                     BackendKind::Llm => {
                         st.active_llm = id.clone();
                         st.config.llm.default = id.clone();
+                        None
                     }
-                    BackendKind::Vad => {}
+                    BackendKind::Vad => None,
                 }
-            }
+            };
             let hb_w = hub_w.clone();
+            let ov_w = overlay_w.clone();
             let _ = slint::invoke_from_event_loop(move || {
                 trigger_main_thread_sync();
                 if let Some(hub) = hb_w.upgrade() {
@@ -2307,7 +3117,21 @@ fn handle_engine_event(
                         BackendKind::Vad => {}
                     }
                 }
+                if let Some(streaming) = streaming_opt
+                    && let Some(ov) = ov_w.upgrade()
+                {
+                    ov.set_streaming_enabled(streaming);
+                }
             });
+            if matches!(kind, BackendKind::Asr) {
+                let eng = engine.clone();
+                let st_bg = Arc::clone(state);
+                let hb_bg = hub_w.clone();
+                let ov_bg = overlay_w.clone();
+                rt.spawn(async move {
+                    refresh_engine_readiness(&eng, &st_bg, &hb_bg, &ov_bg).await;
+                });
+            }
         }
         AgamEvent::DictionarySuggestion {
             phrase,
@@ -2331,9 +3155,23 @@ fn handle_engine_event(
             downloaded,
             total,
         } => {
-            let mut st = state.lock().expect("state");
-            st.model_progress
-                .insert(model_id, ModelStatus::Downloading { downloaded, total });
+            let frac = total
+                .filter(|&t| t > 0)
+                .map(|t| (downloaded as f64 / t as f64).clamp(0.0, 1.0) as f32)
+                .unwrap_or(0.0);
+            {
+                let mut st = state.lock().expect("state");
+                st.model_progress
+                    .insert(model_id, ModelStatus::Downloading { downloaded, total });
+                st.onboarding.on_model_download_progress(frac);
+            }
+            let hb_w = hub_w.clone();
+            let _ = slint::invoke_from_event_loop(move || {
+                if let Some(hub) = hb_w.upgrade() {
+                    hub.set_model_downloading(true);
+                    hub.set_model_download_progress(frac);
+                }
+            });
         }
         AgamEvent::MeetingDetected { app } => {
             let hb_w = hub_w.clone();
@@ -2433,10 +3271,34 @@ async fn refresh_history(
 }
 
 async fn refresh_dictionary(store: &Store, state: &Arc<Mutex<UiState>>, hub_w: &Weak<HubWindow>) {
-    let all = store.list_dictionary(false).await.unwrap_or_default();
+    let (dict_q, snip_q) = {
+        let st = state.lock().expect("state");
+        (st.dict_query.clone(), st.snippet_query.clone())
+    };
+    let hb_loading = hub_w.clone();
+    let _ = slint::invoke_from_event_loop(move || {
+        if let Some(hub) = hb_loading.upgrade() {
+            hub.set_dict_loading(true);
+        }
+    });
+    let (all, load_err) = match store.list_dictionary(false).await {
+        Ok(list) => (list, String::new()),
+        Err(e) => {
+            warn!(error = %e, "list_dictionary failed");
+            (Vec::new(), format!("Database error: {e}"))
+        }
+    };
     let mut dict_items = Vec::new();
     let mut snippet_items = Vec::new();
     for entry in all {
+        let query = if entry.is_snippet {
+            snip_q.as_str()
+        } else {
+            dict_q.as_str()
+        };
+        if !matches_query(query, &[&entry.phrase, &entry.replacement]) {
+            continue;
+        }
         let item = DictItem {
             phrase: SharedString::from(entry.phrase),
             replacement: SharedString::from(entry.replacement),
@@ -2465,6 +3327,8 @@ async fn refresh_dictionary(store: &Store, state: &Arc<Mutex<UiState>>, hub_w: &
     let hb_w = hub_w.clone();
     let _ = slint::invoke_from_event_loop(move || {
         if let Some(hub) = hb_w.upgrade() {
+            hub.set_dict_loading(false);
+            hub.set_dict_error(SharedString::from(load_err));
             hub.set_dictionary_entries(ModelRc::new(VecModel::from(dict_items)));
             hub.set_snippet_entries(ModelRc::new(VecModel::from(snippet_items)));
             hub.set_suggestions(ModelRc::new(VecModel::from(sugs)));
@@ -2472,10 +3336,24 @@ async fn refresh_dictionary(store: &Store, state: &Arc<Mutex<UiState>>, hub_w: &
     });
 }
 
-async fn refresh_notes(store: &Store, hub_w: &Weak<HubWindow>) {
-    let notes = store.list_notes(false, 200).await.unwrap_or_default();
+async fn refresh_notes(store: &Store, query: &str, hub_w: &Weak<HubWindow>) {
+    let query = query.to_string();
+    let hb_loading = hub_w.clone();
+    let _ = slint::invoke_from_event_loop(move || {
+        if let Some(hub) = hb_loading.upgrade() {
+            hub.set_notes_loading(true);
+        }
+    });
+    let (notes, load_err) = match store.list_notes(false, 200).await {
+        Ok(list) => (list, String::new()),
+        Err(e) => {
+            warn!(error = %e, "list_notes failed");
+            (Vec::new(), format!("Database error: {e}"))
+        }
+    };
     let items: Vec<NoteItem> = notes
         .into_iter()
+        .filter(|n| matches_query(&query, &[&n.title, &n.content]))
         .map(|n| NoteItem {
             id: SharedString::from(n.id),
             title: SharedString::from(n.title),
@@ -2486,15 +3364,36 @@ async fn refresh_notes(store: &Store, hub_w: &Weak<HubWindow>) {
     let hb_w = hub_w.clone();
     let _ = slint::invoke_from_event_loop(move || {
         if let Some(hub) = hb_w.upgrade() {
+            hub.set_notes_loading(false);
+            hub.set_notes_error(SharedString::from(load_err));
             hub.set_notes(ModelRc::new(VecModel::from(items)));
         }
     });
 }
 
-async fn refresh_meetings(store: &Store, hub_w: &Weak<HubWindow>) {
-    let meetings = store.list_meetings(100).await.unwrap_or_default();
+async fn refresh_meetings(store: &Store, query: &str, hub_w: &Weak<HubWindow>) {
+    let query = query.to_string();
+    let hb_loading = hub_w.clone();
+    let _ = slint::invoke_from_event_loop(move || {
+        if let Some(hub) = hb_loading.upgrade() {
+            hub.set_meetings_loading(true);
+        }
+    });
+    let (meetings, load_err) = match store.list_meetings(100).await {
+        Ok(list) => (list, String::new()),
+        Err(e) => {
+            warn!(error = %e, "list_meetings failed");
+            (Vec::new(), format!("Database error: {e}"))
+        }
+    };
     let items: Vec<MeetingListItem> = meetings
         .into_iter()
+        .filter(|m| {
+            matches_query(
+                &query,
+                &[&m.title, m.summary_md.as_deref().unwrap_or_default()],
+            )
+        })
         .map(|m| {
             let dur = m.ended_at.map(|e| (e - m.started_at).max(0)).unwrap_or(0);
             MeetingListItem {
@@ -2509,6 +3408,8 @@ async fn refresh_meetings(store: &Store, hub_w: &Weak<HubWindow>) {
     let hb_w = hub_w.clone();
     let _ = slint::invoke_from_event_loop(move || {
         if let Some(hub) = hb_w.upgrade() {
+            hub.set_meetings_loading(false);
+            hub.set_meetings_error(SharedString::from(load_err));
             hub.set_meetings(ModelRc::new(VecModel::from(items)));
         }
     });
@@ -2573,9 +3474,12 @@ async fn load_meeting_detail(store: &Store, hub_w: &Weak<HubWindow>, id: &str) {
     });
 }
 
-async fn export_meeting_to_clipboard(store: &Store, id: &str) -> String {
+async fn render_meeting_markdown(
+    store: &Store,
+    id: &str,
+) -> std::result::Result<(String, String), &'static str> {
     let Ok(Some(m)) = store.get_meeting(id).await else {
-        return "Meeting not found.".into();
+        return Err("Meeting not found.");
     };
     let speakers: HashMap<i64, String> = store
         .list_speakers()
@@ -2607,11 +3511,243 @@ async fn export_meeting_to_clipboard(store: &Store, id: &str) -> String {
             seg.text
         ));
     }
+    Ok((m.title, md))
+}
 
+async fn copy_meeting_to_clipboard(store: &Store, id: &str) -> (String, bool) {
+    let (_, md) = match render_meeting_markdown(store, id).await {
+        Ok(pair) => pair,
+        Err(msg) => return (msg.into(), true),
+    };
     match arboard::Clipboard::new().and_then(|mut cb| cb.set_text(md)) {
-        Ok(()) => "Exported meeting Markdown to clipboard.".into(),
-        Err(_) => "Could not copy Markdown to clipboard.".into(),
+        Ok(()) => ("Copied transcript Markdown to clipboard.".into(), false),
+        Err(_) => ("Could not copy transcript to clipboard.".into(), true),
     }
+}
+
+async fn export_meeting_markdown(
+    store: &Store,
+    id: &str,
+    export_dir: &std::path::Path,
+) -> (String, bool) {
+    let (title, md) = match render_meeting_markdown(store, id).await {
+        Ok(pair) => pair,
+        Err(msg) => return (msg.into(), true),
+    };
+    let slug: String = title
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() {
+                c.to_ascii_lowercase()
+            } else {
+                '-'
+            }
+        })
+        .collect::<String>()
+        .trim_matches('-')
+        .chars()
+        .take(40)
+        .collect();
+    let base = if slug.is_empty() {
+        "meeting"
+    } else {
+        slug.as_str()
+    };
+    let short_id: String = id.chars().take(8).collect();
+    let file_name = format!("{base}-{short_id}.md");
+    let out_path = export_dir.join(&file_name);
+
+    let file_ok = std::fs::create_dir_all(export_dir)
+        .and_then(|_| std::fs::write(&out_path, &md))
+        .is_ok();
+    let clip_ok = arboard::Clipboard::new()
+        .and_then(|mut cb| cb.set_text(md))
+        .is_ok();
+
+    match (file_ok, clip_ok) {
+        (true, true) => (
+            format!("Exported {file_name} and copied to clipboard."),
+            false,
+        ),
+        (true, false) => (format!("Exported to {}", out_path.display()), false),
+        (false, true) => (
+            "Copied Markdown to clipboard (file export failed).".into(),
+            false,
+        ),
+        (false, false) => (
+            "Export failed — could not write file or clipboard.".into(),
+            true,
+        ),
+    }
+}
+
+fn persist_settings_immediate(
+    cfg: Config,
+    path: std::path::PathBuf,
+    engine: EngineHandle,
+    hub_w: Weak<HubWindow>,
+    rt: &tokio::runtime::Handle,
+    ok_msg: &'static str,
+) {
+    rt.spawn(async move {
+        let (msg, is_err) = match cfg.save(&path) {
+            Ok(()) => {
+                let _ = engine
+                    .send(EngineCommand::ReloadConfig(Box::new(cfg)))
+                    .await;
+                (ok_msg.to_string(), false)
+            }
+            Err(e) => (format!("Failed to save setting: {e}"), true),
+        };
+        let _ = slint::invoke_from_event_loop(move || {
+            if let Some(hub) = hub_w.upgrade() {
+                hub.set_settings_save_status(SharedString::from(if is_err { "" } else { "Saved" }));
+                if is_err {
+                    set_settings_feedback(&hub, msg, true);
+                } else {
+                    hub.set_settings_feedback_error(false);
+                    hub.set_settings_feedback(SharedString::from(""));
+                }
+            }
+        });
+    });
+}
+
+#[allow(clippy::too_many_arguments)]
+fn start_model_download(
+    model_id: String,
+    catalog: &ModelCatalog,
+    mgr: Option<Arc<ModelManager>>,
+    state: &Arc<Mutex<UiState>>,
+    engine: &EngineHandle,
+    hub_weak: &Weak<HubWindow>,
+    overlay_weak: &Weak<OverlayWindow>,
+    rt: &tokio::runtime::Handle,
+) {
+    let Some(manager) = mgr else {
+        if let Some(hub) = hub_weak.upgrade() {
+            set_settings_feedback(&hub, "Model manager unavailable.", true);
+        }
+        return;
+    };
+    // Dedup in-flight click synchronously before starting HTTP request.
+    {
+        let mut st = state.lock().expect("state");
+        if st.model_progress.contains_key(&model_id) {
+            return;
+        }
+        let total = catalog
+            .all()
+            .iter()
+            .find(|s| s.id == model_id)
+            .map(|s| s.size_bytes);
+        st.model_errors.remove(&model_id);
+        st.model_progress.insert(
+            model_id.clone(),
+            ModelStatus::Downloading {
+                downloaded: 0,
+                total,
+            },
+        );
+    }
+    let is_rec_model = recommended_asr_model_id(catalog).as_deref() == Some(model_id.as_str());
+    if let Some(hub) = hub_weak.upgrade() {
+        mark_model_downloading_on_ui(&hub, &model_id);
+        if is_rec_model {
+            hub.set_model_downloading(true);
+            hub.set_model_download_progress(0.0);
+        }
+        set_settings_feedback(&hub, format!("Downloading '{model_id}'…"), false);
+    }
+    let catalog = catalog.clone();
+    let state = Arc::clone(state);
+    let engine = engine.clone();
+    let hub_w = hub_weak.clone();
+    let ov_w = overlay_weak.clone();
+    rt.spawn(async move {
+        refresh_models(&catalog, Some(&manager), &state, &hub_w).await;
+        let seen_ids: Arc<Mutex<HashSet<String>>> = {
+            let mut set = HashSet::new();
+            set.insert(model_id.clone());
+            Arc::new(Mutex::new(set))
+        };
+        let (tx, mut rx) = tokio::sync::mpsc::channel::<agam_models::DownloadProgress>(16);
+        let prog_state = Arc::clone(&state);
+        let prog_cat = catalog.clone();
+        let prog_hub = hub_w.clone();
+        let prog_mgr = Arc::clone(&manager);
+        let seen_prog = Arc::clone(&seen_ids);
+        let rec_id = recommended_asr_model_id(&catalog);
+        let progress_task = tokio::spawn(async move {
+            while let Some(p) = rx.recv().await {
+                let frac = p
+                    .total
+                    .filter(|&t| t > 0)
+                    .map(|t| (p.downloaded as f64 / t as f64).clamp(0.0, 1.0) as f32)
+                    .unwrap_or(0.0);
+                let is_rec = rec_id.as_deref() == Some(p.model_id.as_str());
+                {
+                    seen_prog
+                        .lock()
+                        .expect("seen_ids")
+                        .insert(p.model_id.clone());
+                    let mut st = prog_state.lock().expect("state");
+                    st.model_progress.insert(
+                        p.model_id.clone(),
+                        ModelStatus::Downloading {
+                            downloaded: p.downloaded,
+                            total: p.total,
+                        },
+                    );
+                    update_download_phase(&mut st.model_phases, &p.model_id, p.phase);
+                }
+                if is_rec {
+                    let hb = prog_hub.clone();
+                    let _ = slint::invoke_from_event_loop(move || {
+                        if let Some(hub) = hb.upgrade() {
+                            hub.set_model_download_progress(frac);
+                        }
+                    });
+                }
+                refresh_models(&prog_cat, Some(&prog_mgr), &prog_state, &prog_hub).await;
+            }
+        });
+        let res = manager.download(&model_id, Some(tx), None).await;
+        let _ = progress_task.await;
+        {
+            let tracked = seen_ids.lock().expect("seen_ids");
+            let mut st = state.lock().expect("state");
+            for id in tracked.iter() {
+                st.model_progress.remove(id);
+                st.model_phases.remove(id);
+            }
+            if let Err(ref e) = res {
+                st.model_errors.insert(model_id.clone(), e.to_string());
+            } else {
+                st.model_errors.remove(&model_id);
+            }
+        }
+        refresh_models(&catalog, Some(&manager), &state, &hub_w).await;
+        if res.is_ok() {
+            let _ = engine.send(EngineCommand::RefreshModels).await;
+            refresh_engine_readiness(&engine, &state, &hub_w, &ov_w).await;
+        }
+        let (msg, is_err) = match res {
+            Ok(_) => (format!("Downloaded and verified '{model_id}'."), false),
+            Err(e) => (format!("Download failed: {e}"), true),
+        };
+        let _ = slint::invoke_from_event_loop(move || {
+            if let Some(hub) = hub_w.upgrade() {
+                if is_rec_model {
+                    hub.set_model_downloading(false);
+                    if !is_err {
+                        hub.set_model_download_progress(1.0);
+                    }
+                }
+                set_settings_feedback(&hub, msg, is_err);
+            }
+        });
+    });
 }
 
 async fn refresh_models(
@@ -2620,65 +3756,95 @@ async fn refresh_models(
     state: &Arc<Mutex<UiState>>,
     hub_w: &Weak<HubWindow>,
 ) {
-    let progress_overrides = state.lock().expect("state").model_progress.clone();
-    let mut specs: Vec<_> = catalog.all().iter().collect();
-    specs.sort_by_key(|spec| model_sort_key(spec));
-
-    let mut items = Vec::with_capacity(specs.len());
-    for spec in specs {
-        let status = if let Some(ov) = progress_overrides.get(&spec.id) {
-            ov.clone()
-        } else if let Some(mgr) = manager {
-            mgr.status(&spec.id)
-                .await
-                .unwrap_or(ModelStatus::NotInstalled)
-        } else {
-            ModelStatus::NotInstalled
-        };
-        let (mut status_label, installed, downloading, corrupt, progress) =
-            model_status_info(&status);
-        if spec.experimental {
-            status_label.push_str(" · Experimental");
+    let (mut statuses, phases, errors, active_asr, active_asr_streaming) = {
+        let st = state.lock().expect("state");
+        (
+            st.model_progress.clone(),
+            st.model_phases.clone(),
+            st.model_errors.clone(),
+            st.active_asr.clone(),
+            st.active_asr_streaming,
+        )
+    };
+    if let Some(mgr) = manager {
+        for spec in catalog.all() {
+            if !statuses.contains_key(&spec.id) {
+                let disk_status = mgr
+                    .status(&spec.id)
+                    .await
+                    .unwrap_or(ModelStatus::NotInstalled);
+                statuses.insert(spec.id.clone(), disk_status);
+            }
         }
-        items.push(ModelItem {
-            id: SharedString::from(&spec.id),
-            display_name: SharedString::from(&spec.display_name),
-            kind_label: SharedString::from(model_kind_label(spec.kind)),
-            size_label: SharedString::from(format_bytes(spec.size_bytes)),
-            status_label: SharedString::from(status_label),
-            installed,
-            downloading,
-            corrupt,
-            recommended: spec.recommended && !spec.experimental,
-            progress,
-        });
     }
+
+    let descriptors = build_model_descriptors(
+        catalog,
+        &statuses,
+        &phases,
+        &errors,
+        &active_asr,
+        Some(active_asr_streaming),
+        |spec| ModelDescriptorExtras {
+            engine_kind: (!spec.engine_kind.is_empty()).then(|| spec.engine_kind.clone()),
+            streaming: Some(spec.streaming),
+            compression: spec.compression.clone(),
+            requires: spec.requires.clone(),
+            archive_size_bytes: spec.archive_size_bytes,
+            ..Default::default()
+        },
+    );
+
+    let items: Vec<ModelItem> = descriptors
+        .into_iter()
+        .map(|d| {
+            let state_str = d.state.as_str();
+            let installed = matches!(
+                d.state,
+                models_vm::ModelUiState::Installed | models_vm::ModelUiState::Active
+            );
+            let downloading = d.state == models_vm::ModelUiState::Downloading;
+            let verifying = d.state == models_vm::ModelUiState::Verifying;
+            let active = d.state == models_vm::ModelUiState::Active;
+            let corrupt = d.state == models_vm::ModelUiState::Failed;
+            ModelItem {
+                id: SharedString::from(d.id),
+                display_name: SharedString::from(d.display_name),
+                kind_label: SharedString::from(d.kind_label),
+                engine_kind: SharedString::from(d.engine_kind.as_str()),
+                engine_badge: SharedString::from(d.engine_badge),
+                language_group: SharedString::from(d.language_group),
+                languages_label: SharedString::from(d.languages_label),
+                show_group_header: d.show_group_header,
+                size_label: SharedString::from(d.size_label),
+                disk_size_label: SharedString::from(d.disk_size_label),
+                speed_label: SharedString::from(d.speed_label),
+                accuracy_label: SharedString::from(d.accuracy_label),
+                requires_label: SharedString::from(d.requires_label),
+                streaming: d.streaming,
+                state: SharedString::from(state_str),
+                status_label: SharedString::from(d.status_label),
+                error_message: SharedString::from(d.error_message),
+                installed,
+                downloading,
+                verifying,
+                active,
+                corrupt,
+                recommended: d.recommended,
+                experimental: d.experimental,
+                progress: d.progress,
+                can_activate: d.can_activate,
+                can_delete: d.can_delete,
+            }
+        })
+        .collect();
     let hb_w = hub_w.clone();
     let _ = slint::invoke_from_event_loop(move || {
         if let Some(hub) = hb_w.upgrade() {
+            hub.set_models_loading(false);
             hub.set_models(ModelRc::new(VecModel::from(items)));
         }
     });
-}
-
-fn model_sort_key(spec: &agam_models::ModelSpec) -> (u8, u8, &str) {
-    if spec.experimental {
-        (3, 0, spec.id.as_str())
-    } else if spec.id == "whisper-base" {
-        (0, 0, spec.id.as_str())
-    } else if spec.kind == agam_models::ModelKind::Asr {
-        let order = match spec.id.as_str() {
-            "whisper-tiny-en" => 1,
-            "whisper-tiny" => 2,
-            "whisper-base-en" => 3,
-            "whisper-small" => 4,
-            "whisper-turbo" => 5,
-            _ => 6,
-        };
-        (1, order, spec.id.as_str())
-    } else {
-        (2, 0, spec.id.as_str())
-    }
 }
 
 fn mark_model_downloading_on_ui(hub: &HubWindow, model_id: &str) {
@@ -2694,7 +3860,9 @@ fn mark_model_downloading_on_ui(hub: &HubWindow, model_id: &str) {
         if let Some(mut item) = model.row_data(i) {
             if item.id.as_str() == model_id && !item.downloading {
                 item.downloading = true;
-                item.status_label = SharedString::from("0%");
+                item.state = SharedString::from("downloading");
+                item.status_label = SharedString::from("Downloading 0%");
+                item.error_message = SharedString::from("");
                 item.progress = 0.0;
                 changed = true;
             }
@@ -2788,19 +3956,175 @@ fn refresh_keychain_flags(platform: Option<&dyn Platform>, hub: &HubWindow) {
     hub.set_key_cloud_asr_saved(has_key("cloud_asr_api_key"));
 }
 
-fn persist_onboarding_completed(
-    state: &Arc<Mutex<UiState>>,
+fn stop_onboarding_listeners(state: &Arc<Mutex<UiState>>) {
+    let mut st = state.lock().expect("state");
+    st.hub_visible = false;
+    st.mic_probe_cancel.store(true, Ordering::Release);
+    st.step4_listener_cancel.store(true, Ordering::Release);
+    st.step6_listener_cancel.store(true, Ordering::Release);
+    st.onboarding.clear_pressed_keys();
+    st.audio_level = 0.0;
+}
+
+fn sync_onboarding_banner(state: &Arc<Mutex<UiState>>, hub: &HubWindow) {
+    let (skipped, done_count, step) = {
+        let st = state.lock().expect("state");
+        (
+            st.onboarding.should_show_resume_banner(),
+            st.onboarding.completed_steps_count() as i32,
+            i32::from(st.onboarding.current_step),
+        )
+    };
+    hub.set_onboarding_skipped(skipped);
+    hub.set_onboarding_completed_steps(done_count);
+    hub.set_onboarding_total_steps(i32::from(crate::onboarding_vm::ONBOARDING_TOTAL_STEPS));
+    hub.set_onboarding_step(step);
+}
+
+fn sync_onboarding_full(state: &Arc<Mutex<UiState>>, catalog: &ModelCatalog, hub: &HubWindow) {
+    use crate::models_vm::parse_shortcut_keycaps;
+    use crate::onboarding_vm::{
+        OnboardingStepSummary, language_options_from_catalog, practice_phrases_for_language,
+        recommend_model_for_language, recommended_model_card,
+    };
+    use agam_core::config::OnboardingStepStatus;
+
+    let langs = language_options_from_catalog(catalog);
+    let lang_labels: Vec<String> = langs.iter().map(|l| l.label.clone()).collect();
+    let lang_codes: Vec<String> = langs.iter().map(|l| l.code.clone()).collect();
+
+    let (
+        step,
+        can_continue,
+        can_skip_step,
+        helper,
+        selected_lang,
+        dl_err,
+        mic_speech_ms,
+        mic_verified,
+        mic_err,
+        shortcut_verified,
+        ptt_binding,
+        pressed_caps,
+        practice_text,
+        practice_words,
+        step2_done,
+        step5_done,
+        step6_done,
+        step6_skipped,
+        ext_target,
+        prompt_copied,
+        summaries,
+    ) = {
+        let st = state.lock().expect("state");
+        let ob = &st.onboarding;
+        let ptt = st.config.hotkeys.push_to_talk.clone();
+        let caps = parse_shortcut_keycaps(&ptt)
+            .into_iter()
+            .map(|label| OnboardingKeycapItem {
+                lit: ob.is_keycap_pressed(&label),
+                label: SharedString::from(label),
+            })
+            .collect::<Vec<_>>();
+        (
+            ob.current_step,
+            ob.can_continue(),
+            ob.can_skip_current_step(),
+            ob.continue_helper_text().to_string(),
+            ob.selected_language.clone(),
+            ob.model_download_error.clone(),
+            ob.mic_speech_ms.min(i32::MAX as u64) as i32,
+            ob.step_status(3) == OnboardingStepStatus::Done,
+            ob.mic_error.clone(),
+            ob.step_status(4) == OnboardingStepStatus::Done,
+            ptt,
+            caps,
+            ob.practice_text.clone(),
+            ob.practice_word_count as i32,
+            ob.step_status(2) == OnboardingStepStatus::Done,
+            ob.step_status(5) == OnboardingStepStatus::Done,
+            ob.step_status(6) == OnboardingStepStatus::Done,
+            ob.step_status(6) == OnboardingStepStatus::Skipped,
+            ob.external_app_target.clone().unwrap_or_default(),
+            ob.prompt_copied,
+            ob.summaries(),
+        )
+    };
+    let _ = ptt_binding;
+
+    let lang_idx = langs
+        .iter()
+        .position(|l| l.code == selected_lang)
+        .unwrap_or(0) as i32;
+    let rec_card =
+        recommend_model_for_language(catalog, &selected_lang).map(recommended_model_card);
+    let phrases: Vec<String> = practice_phrases_for_language(&selected_lang)
+        .iter()
+        .map(|s| (*s).to_string())
+        .collect();
+    let summary_items: Vec<OnboardingStepSummaryItem> = summaries
+        .into_iter()
+        .map(|s: OnboardingStepSummary| OnboardingStepSummaryItem {
+            step: i32::from(s.step),
+            title: SharedString::from(s.title),
+            status: SharedString::from(match s.status {
+                OnboardingStepStatus::Done => "done",
+                OnboardingStepStatus::Skipped => "skipped",
+                OnboardingStepStatus::Pending => "pending",
+            }),
+            detail: SharedString::from(s.detail),
+        })
+        .collect();
+    let all_core_done = (1..=5).all(|n| {
+        state.lock().expect("state").onboarding.step_status(n) == OnboardingStepStatus::Done
+    });
+
+    hub.set_onboarding_step(i32::from(step));
+    hub.set_onboarding_can_continue(can_continue);
+    hub.set_onboarding_can_skip_step(can_skip_step);
+    hub.set_onboarding_helper_text(SharedString::from(helper));
+    hub.set_onboarding_all_core_done(all_core_done);
+    hub.set_onboarding_language_labels(strings_model(&lang_labels));
+    hub.set_onboarding_language_codes(strings_model(&lang_codes));
+    hub.set_onboarding_selected_language_index(lang_idx);
+    hub.set_onboarding_selected_language_code(SharedString::from(selected_lang));
+    if let Some(card) = rec_card {
+        hub.set_onboarding_rec_model_id(SharedString::from(card.id));
+        hub.set_onboarding_rec_model_name(SharedString::from(card.display_name));
+        hub.set_onboarding_rec_model_size(SharedString::from(card.size_label));
+        hub.set_onboarding_rec_model_speed(SharedString::from(card.speed_label));
+        hub.set_onboarding_rec_model_languages(SharedString::from(card.languages_label));
+        hub.set_onboarding_rec_model_on_device(card.on_device);
+        hub.set_onboarding_rec_model_streaming(card.streaming);
+    }
+    hub.set_onboarding_step2_done(step2_done);
+    hub.set_onboarding_model_download_error(SharedString::from(dl_err));
+    hub.set_onboarding_mic_speech_ms(mic_speech_ms);
+    hub.set_onboarding_mic_verified(mic_verified);
+    hub.set_onboarding_mic_error(SharedString::from(mic_err));
+    hub.set_onboarding_live_keycaps(ModelRc::new(VecModel::from(pressed_caps)));
+    hub.set_onboarding_shortcut_verified(shortcut_verified);
+    hub.set_onboarding_practice_phrases(strings_model(&phrases));
+    hub.set_onboarding_practice_text(SharedString::from(practice_text));
+    hub.set_onboarding_practice_word_count(practice_words);
+    hub.set_onboarding_step5_done(step5_done);
+    hub.set_onboarding_step6_done(step6_done);
+    hub.set_onboarding_step6_skipped(step6_skipped);
+    hub.set_onboarding_external_app_target(SharedString::from(ext_target));
+    hub.set_onboarding_prompt_copied(prompt_copied);
+    hub.set_onboarding_step_summaries(ModelRc::new(VecModel::from(summary_items)));
+}
+
+fn persist_onboarding_config(
+    cfg: Config,
     paths: &AppPaths,
     store: &Store,
+    state: &Arc<Mutex<UiState>>,
     hub_w: &Weak<HubWindow>,
     rt: &tokio::runtime::Handle,
 ) {
-    let cfg = {
-        let mut st = state.lock().expect("state");
-        st.config.onboarding_completed = true;
-        st.config.clone()
-    };
     if let Some(hub) = hub_w.upgrade() {
+        sync_onboarding_banner(state, &hub);
         hub.set_current_tab(0);
     }
     let path = paths.config_file.clone();
@@ -2809,18 +4133,19 @@ fn persist_onboarding_completed(
     let hb = hub_w.clone();
     rt.spawn(async move {
         if let Err(e) = cfg.save(&path) {
-            warn!(error = %e, "failed to persist onboarding_completed flag");
+            warn!(error = %e, "failed to persist onboarding state");
         }
         refresh_home(&store, &state, &hb).await;
         let _ = refresh_history(&store, &state, &hb, None, false).await;
     });
 }
 
-fn set_dict_feedback(hub_w: &Weak<HubWindow>, msg: &str) {
+fn set_dict_feedback(hub_w: &Weak<HubWindow>, msg: &str, is_error: bool) {
     let hb_w = hub_w.clone();
     let msg_s = msg.to_string();
     let _ = slint::invoke_from_event_loop(move || {
         if let Some(hub) = hb_w.upgrade() {
+            hub.set_dict_feedback_error(is_error);
             hub.set_dict_feedback(SharedString::from(msg_s));
         }
     });
@@ -2848,15 +4173,19 @@ async fn refresh_engine_readiness(
     engine: &EngineHandle,
     state: &Arc<Mutex<UiState>>,
     hub_w: &Weak<HubWindow>,
+    overlay_w: &Weak<OverlayWindow>,
 ) {
     let Ok(status) = engine.status().await else {
         return;
     };
-    {
+    let streaming = {
         let mut st = state.lock().expect("state");
         st.active_asr = status.active_asr.clone();
         st.active_llm = status.active_llm.clone();
-    }
+        let streaming = status.active_asr_streaming && st.config.asr.streaming_partials;
+        st.active_asr_streaming = streaming;
+        streaming
+    };
     let ready = status.asr_available;
     let asr = status.active_asr;
     let llm = status.active_llm;
@@ -2866,6 +4195,7 @@ async fn refresh_engine_readiness(
         "No speech model installed".to_string()
     };
     let hb_w = hub_w.clone();
+    let ov_w = overlay_w.clone();
     let _ = slint::invoke_from_event_loop(move || {
         trigger_main_thread_sync();
         if let Some(hub) = hb_w.upgrade() {
@@ -2874,6 +4204,9 @@ async fn refresh_engine_readiness(
             hub.set_asr_ready(ready);
             hub.set_step1_done(ready);
             hub.set_asr_setup_message(SharedString::from(msg));
+        }
+        if let Some(ov) = ov_w.upgrade() {
+            ov.set_streaming_enabled(streaming);
         }
     });
 }

@@ -1,6 +1,6 @@
 # Agam Open-Source, Security & Provenance Audit
 
-> **Status:** Updated for **`v1.3.2`** (repository: `https://github.com/YashvanthsKernel/AGAM`).  
+> **Status:** Updated for **`v1.4.0`** (repository: `https://github.com/YashvanthsKernel/AGAM`).  
 > **Policy:** No personal usernames, secrets, recordings, or private transcripts are printed in this document.
 
 ## Summary
@@ -12,10 +12,10 @@
 | Clean-room Wispr Flow audit (tracked files, history, release binaries) | **PASS (0 copied assets/URLs)** | Zero hits for `wisprflow`, `api.wispr`, or `wispr.ai`. Clean-room behavioural comparison relied strictly on static bundle inspection; runtime details not directly observed (e.g., native helper pre-roll/VAD thresholds and exact `pasteDelayMs` defaults) are treated as **hypotheses/unknowns**, never copied. |
 | Personal paths in tracked docs | **FIXED** | `docs/TOOLCHAIN.md:17` updated to `%LOCALAPPDATA%\Programs\Ollama\ollama.exe`. `crates/agam-platform/src/app_classifier.rs:394` is a benign unit test (`C:\Users\me\...`). |
 | Personal build paths in local release binaries | **MITIGATED (-87% to -95%)** | `scripts/release-windows.ps1` passes `--remap-path-prefix`, reducing Rust source path leaks by ~95% (`1,621 -> 82`). Remaining hits come from compiled C deps; clean CI runners eliminate them for public releases. |
-| `Cargo.lock` supply-chain sources | **PASS** | 100% crates.io (`0` git sources). `deny.toml` enforces allowlist and denies wildcards/unknown registries. |
+| `Cargo.lock` supply-chain sources | **PASS** | crates.io + 1 pinned vendored Apache-2.0 source path dep (`vendor/tinyasr`, commit `82df8aaa`, 0 git deps in `Cargo.lock`). |
 | `cargo-deny` & `cargo-cyclonedx` automated checks | **PENDING** | Neither tool is installed locally; run in CI before public release. |
 | Repository URL | **FIXED** | `Cargo.toml` and `Packager.toml` now point to `https://github.com/YashvanthsKernel/AGAM`. |
-| Local model SHA-256 verification | **QUARANTINED** | All 7 default catalog models (`experimental = false`) have `sha256_verified = true`. The 4 unverified non-Whisper entries are explicitly marked `experimental = true` (`sha256_verified = false`). |
+| Local model SHA-256 verification | **VERIFIED** | All 15 default catalog models (`experimental = false`: `silero-vad-v5` + 8 `tinyasr-*` + 6 `whisper-*`) have `sha256_verified = true`. The 4 unverified non-Whisper entries remain quarantined (`experimental = true`, `sha256_verified = false`). |
 | Bundled OFL-1.1 license text (`OFL.txt`) | **FIXED** | Root `OFL.txt` added and staged in NSIS installer alongside `LICENSE-MIT` and `LICENSE-APACHE`. |
 | Brand kit terms & code signing | **ACTION NEEDED (before release)** | `Agam-Brand-Kit/` terms must stay separate from `MIT OR Apache-2.0`; Windows Authenticode signing is not configured yet. |
 
@@ -68,11 +68,19 @@ Agam does **not** bundle model weights in the repository or installer. Optional 
 
 | Model ID | Upstream License | Catalog Tier | SHA-256 Status |
 | --- | --- | --- | --- |
+| `tinyasr-en` (`en-ru-uk.tzf.gz`) | Apache-2.0 (YODAS v3 CC-BY-3.0) | Default (**recommended**) | **Verified** (`5215d4e6...f2f53`) |
+| `tinyasr-ta` (`ta-te-kn-ml.tzf.gz`) | Apache-2.0 (YODAS v3 CC-BY-3.0) | Default | **Verified** (`650a602c...4853`) |
+| `tinyasr-hi` (`hi-mr-ur.tzf.gz`) | Apache-2.0 (YODAS v3 CC-BY-3.0) | Default | **Verified** (`e3e961db...94ed`) |
+| `tinyasr-indic` (`gu-bn-pa-si-or-as.tzf.gz`) | Apache-2.0 (YODAS v3 CC-BY-3.0) | Default | **Verified** (`5199fb89...c83d`) |
+| `tinyasr-eu-west` (`en-es-it-pt.tzf.gz`) | Apache-2.0 (YODAS v3 CC-BY-3.0) | Default | **Verified** (`7f2dcfcf...2e20`) |
+| `tinyasr-fr-de` (`fr-de.tzf.gz`) | Apache-2.0 (YODAS v3 CC-BY-3.0) | Default | **Verified** (`bad82450...b226`) |
+| `tinyasr-lid` (`tinylid.bin.gz`) | Apache-2.0 | Default | **Verified** (`40237963...9876`) |
+| `tinyasr-par` (`tinypar.tpar.gz`) | Apache-2.0 | Default | **Verified** (`cc84c450...4d50`) |
 | `silero-vad-v5` | MIT | Default | **Verified** (`2623a295...788f`) |
 | `whisper-tiny-en` | MIT | Default | **Verified** (`921e4cf8...920b1f`) |
 | `whisper-tiny` | MIT | Default | **Verified** (`be07e048...6e1b21`) |
 | `whisper-base-en` | MIT | Default | **Verified** (`a03779c8...6d002`) |
-| `whisper-base` | MIT | Default (recommended) | **Verified** (`60ed5bc3...ba2efe`) |
+| `whisper-base` | MIT | Default (fallback) | **Verified** (`60ed5bc3...ba2efe`) |
 | `whisper-small` | MIT | Default | **Verified** (`1be3a9b2...fea987b`) |
 | `whisper-turbo` | MIT | Default | **Verified** (`39422170...ffa7e2`) |
 | `sherpa-parakeet` | CC-BY-4.0 | Experimental | **Unverified** (`experimental = true`, `sha256_verified = false`) |

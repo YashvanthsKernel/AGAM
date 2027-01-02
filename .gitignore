@@ -26,6 +26,9 @@ Desktop.ini
 .vscode/*.log
 .idea/
 
+# Local agent config
+.gemini/
+
 # Impeccable ephemeral artifacts (keep durable config/design/surfaces tracked)
 .impeccable/mocks/
 .impeccable/review/

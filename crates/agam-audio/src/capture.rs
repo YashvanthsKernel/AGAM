@@ -365,8 +365,9 @@ pub(crate) fn start_cpal_stream(
                 };
                 recorded.extend_from_slice(&resampled);
 
-                let levels = meter.push(&resampled);
-                let rms = levels.last().copied().unwrap_or_else(|| meter.last_level());
+                let rms = meter
+                    .push_latest(&resampled)
+                    .unwrap_or_else(|| meter.last_level());
                 let timestamp_ms = (*total_frames * 1000) / (target_sample_rate as u64);
                 *total_frames += resampled.len() as u64;
 
