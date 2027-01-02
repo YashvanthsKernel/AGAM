@@ -638,14 +638,8 @@ mod tests {
         assert_eq!(vk_to_keycap_label(VK_CAPITAL).as_deref(), Some("Caps Lock"));
         assert_eq!(vk_to_keycap_label(VK_ESCAPE).as_deref(), Some("Esc"));
         assert_eq!(vk_to_keycap_label(VK_SPACE).as_deref(), Some("Space"));
-        assert_eq!(
-            vk_to_keycap_label(VIRTUAL_KEY(0x4E)).as_deref(),
-            Some("N")
-        );
-        assert_eq!(
-            vk_to_keycap_label(VIRTUAL_KEY(0x70)).as_deref(),
-            Some("F1")
-        );
+        assert_eq!(vk_to_keycap_label(VIRTUAL_KEY(0x4E)).as_deref(), Some("N"));
+        assert_eq!(vk_to_keycap_label(VIRTUAL_KEY(0x70)).as_deref(), Some("F1"));
         assert_eq!(
             vk_to_keycap_label(VIRTUAL_KEY(0x7B)).as_deref(),
             Some("F12")
