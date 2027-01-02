@@ -59,8 +59,7 @@ export component DictionaryView inherits Rectangle {
         padding-right: root.gutter;
 
         VerticalLayout {
-            horizontal-stretch: 1;
-            max-width: Theme.content-max-width;
+            width: root.inner-width;
             padding-bottom: Theme.space-16;
             spacing: Theme.space-16;
 
@@ -97,17 +96,17 @@ export component DictionaryView inherits Rectangle {
             // Search bar + count meta row
             HorizontalLayout {
                 spacing: Theme.space-12;
-                alignment: space-between;
 
                 SearchField {
-                    horizontal-stretch: 1;
-                    max-width: 360px;
+                    width: min(420px, max(240px, root.inner-width - 96px));
                     placeholder: root.snippets-mode ? "Search snippets…" : "Search words and replacements…";
                     accessible-name: root.snippets-mode ? "Search snippets" : "Search dictionary";
                     text <=> root.query;
                     edited(q) => { root.search-changed(q); }
                     accepted(q) => { root.search-changed(q); }
                 }
+
+                Rectangle { horizontal-stretch: 1; }
 
                 Text {
                     text: root.entries.length == 1
