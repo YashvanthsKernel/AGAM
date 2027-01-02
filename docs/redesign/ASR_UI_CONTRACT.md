@@ -92,8 +92,8 @@ Existing enum: `agam_core::AgamEvent` (there is no separate `EngineEvent` type �
 | `AgamEvent` variant | Current fields | Current UI behavior | v1.4 UI behavior |
 |---|---|---|---|
 | `StateChanged` | `{ state: DictationState, mode: DictationMode }` | Updates `pill_state`, `status_text`, `show_cancel`, `is_active`, `state_label`, `step3_done` | Same + drives zero-idle-animation rule (overlay hidden when `Idle`) and `Done` green check for **600 ms** then fade |
-| `AudioLevel` | `(f32)` | Clamps `0..=1`, updates overlay waveform & Hub `mic_level` | Drives **7 yellow bars** in overlay pill and **Onboarding Step 3** live RMS visualiser (**gated to Step 3 only**) |
-| `Partial` | `(String)` | Sets `overlay.partial_text` unconditionally | **Only widen overlay pill (to ≤520 px, single-line tail)** when active engine reports `streaming == true` |
+| `AudioLevel` | `(f32)` | Clamps `0..=1`, updates overlay waveform & Hub `mic_level` | Drives **7 yellow bars** in overlay pill and **Onboarding Step 3** live RMS visualiser (**gated to Step 3 only**). Note: `feat/tinyasr-integration` fixes double `normalize_rms` on `AudioLevel`, so UI must consume it as-is without re-normalizing. |
+| `Partial` | `(String)` | Sets `overlay.partial_text` unconditionally | Driven live from `TinyAsrEngine` streaming sessions (`committed + open + tail`), while `finalize_capture()` calls `session.finish()` (full-context second pass). **Only widen overlay pill (to ≤520 px, single-line tail)** when active engine reports `streaming == true` |
 | `Final` | `{ id, asr_text, cleaned_text, final_text, engine, llm_engine, lat_total_ms }` | Refreshes Home + History; sets pill `"done"` and `partial_text = final_text` | Refresh Home + History; trigger `Done` 600 ms check + fade; **Onboarding Step 5** completes iff `final_text.split_whitespace().count() >= 1` while on Step 5 |
 | `Inserted` | `{ outcome: PasteOutcome }` | Plays `SoundCue::Paste` for `Pasted`/`Typed` | **Onboarding Step 6** needs target process name (see §4) to verify `target_process != "agam.exe"` |
 | `Error` | `{ stage, message }` | Shows red pill (3 s timer), sets `asr_ready = false` when `stage == "asr_unavailable"` | Truncate pill message to **≤40 chars** (currently 44 in `lib.rs:2249`); clicking pill opens Hub |
@@ -113,10 +113,27 @@ Existing enum: `agam_core::AgamEvent` (there is no separate `EngineEvent` type �
 
 1. User clicks **Download** on a model card.
 2. `ModelManager::download(id, progress_tx, cancel)` resolves any `spec.requires` dependencies first (e.g., `silero-vad-v5` before `tinyasr-*`).
-3. **Onboarding Step 2 `Continue` unlocks** as soon as the download **starts** (honest async transition — user can continue to Mic & Shortcut while downloading).
-4. **Top-bar download progress** persists across Steps 3–6 until completion or failure.
-5. **Step 2 status becomes `done`** *only* when: model file exists on disk, SHA-256 is verified (including archive decompression for `compression = Some("gzip")`), and the engine reports `asr_available == true` (ready).
-6. If download or verification fails, emit failure reason, show inline error + **Retry**, and send an OS tray notification (notifications are reserved strictly for model download complete/failed and blocking errors).
+3. Integrity & fast status on `feat/tinyasr-integration`: `ModelManager::status(id)` is **O(1)** via a `.verified.json` sidecar stamp; call explicit `ModelManager::verify(model_id)` for a full SHA-256 re-hash (e.g. from a "Verify" action or before trusting an already-present model on Onboarding Step 2). Atomic gzip verify + unpack runs before final rename.
+4. **Onboarding Step 2 `Continue` unlocks** as soon as the download **starts** (honest async transition — user can continue to Mic & Shortcut while downloading).
+5. **Top-bar download progress** persists across Steps 3–6 until completion or failure.
+6. **Step 2 status becomes `done`** *only* when: model file exists on disk, SHA-256 is verified (including archive decompression for `compression = Some("gzip")`), and the engine reports `asr_available == true` (ready).
+7. If download or verification fails, emit failure reason, show inline error + **Retry**, and send an OS tray notification (notifications are reserved strictly for model download complete/failed and blocking errors).
+
+### 2.4 Additive `AsrConfig` Fields on `feat/tinyasr-integration`
+
+All `#[serde(default)]`:
+- `threads: Option<usize>` — override TinyASR worker thread count (`None` auto-selects physical-core-friendly `2..=4`)
+- `beam_size: Option<usize>` — full-context second-pass beam width (`1` = greedy, default `4`)
+- `low_cpu: bool` — enable low-CPU live streaming schedule for low-power laptops
+- `streaming_partials: bool` — default `true`; Settings/UI toggle to enable or disable live streaming partial text on the overlay pill
+
+### 2.5 Hardcoded `"whisper-base"` / Backend List Spots to Replace in `agam-ui`
+
+During Phase 2 (when wiring `agam_models::recommended_asr_model_id()` and descriptor-driven model lists), replace every hardcoded reference below:
+- `crates/agam-ui/src/lib.rs`: lines `376`, `385`, `1401`, `1426`, `1460` (recommended model download/progress checks), `2667` (`model_sort_key`), `2673` (`whisper-base-en` sort rank).
+- `crates/agam-ui/src/models_vm.rs`: lines `12`, `15` (`DEFAULT_ASR_BACKENDS`), `208`, `211` (`format_engine_tag`).
+- `crates/agam-ui/ui/hub.slint`: lines `45` (`active-asr`), `86` (`asr-backends` default array).
+- `crates/agam-ui/ui/settings.slint`: lines `23` (`asr-backends` default array), `30` (`active-asr`).
 
 ---
 
