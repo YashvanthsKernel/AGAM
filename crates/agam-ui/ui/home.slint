@@ -41,6 +41,11 @@ export component HomeView inherits Rectangle {
     in property <string> status-note: "";
     in property <bool> undo-visible: false;
     in property <string> undo-message: "Dictation removed";
+    in property <int> focus-search-nonce: 0;
+
+    changed focus-search-nonce => {
+        search-box.focus-input();
+    }
 
     callback toggle-dictation();
     callback open-engines();
@@ -318,7 +323,7 @@ export component HomeView inherits Rectangle {
                         vertical-alignment: center;
                     }
                     Text {
-                        text: "time saved";
+                        text: "time saved (30d)";
                         font-family: Theme.font-body;
                         font-size: Theme.text-meta;
                         color: Theme.ink-secondary;
@@ -403,7 +408,7 @@ export component HomeView inherits Rectangle {
                         : (root.show-archived
                             ? "Show recent"
                             : (root.asr-ready ? "Start dictating" : "Browse models"));
-                    action-variant: root.search-query == "" && !root.show-archived ? "primary" : "secondary";
+                    action-variant: root.search-query == "" && !root.show-archived && !root.asr-ready ? "primary" : "secondary";
                     action-clicked => {
                         if (root.search-query != "") {
                             root.search-query = "";
@@ -444,16 +449,15 @@ export component HomeView inherits Rectangle {
                     VerticalLayout {
                         spacing: 0px;
 
-                        HorizontalLayout {
-                            padding-top: Theme.space-12;
-                            padding-bottom: Theme.space-12;
-                            padding-left: Theme.space-8;
-                            padding-right: Theme.space-4;
-                            spacing: Theme.space-12;
+                        Rectangle {
+                            min-height: 58px;
 
-                            // Main content: meta line (app name · relative time) + 2-line preview
+                            // Main content spans 100% of row width at rest (no invisible dead strip!)
                             VerticalLayout {
-                                horizontal-stretch: 1;
+                                padding-top: Theme.space-12;
+                                padding-bottom: Theme.space-12;
+                                padding-left: Theme.space-8;
+                                padding-right: Theme.space-8;
                                 spacing: Theme.space-4;
 
                                 HorizontalLayout {
@@ -504,19 +508,27 @@ export component HomeView inherits Rectangle {
                                 }
                             }
 
-                            // Hover- & keyboard-focus-revealed inline actions (copy / replay / archive / delete)
-                            VerticalLayout {
-                                horizontal-stretch: 0;
-                                alignment: center;
+                            // Floating hover- & keyboard-focus-revealed actions (zero width reserved at rest!)
+                            Rectangle {
+                                x: parent.width - self.width - Theme.space-4;
+                                y: Theme.space-8;
+                                height: 32px;
+                                border-radius: Theme.radius-sm;
+                                background: show-actions ? Theme.bg-subtle : transparent;
+                                border-width: show-actions ? 1px : 0px;
+                                border-color: Theme.border;
+                                opacity: show-actions ? 1.0 : 0.0;
+
+                                animate opacity {
+                                    duration: Theme.motion-fast;
+                                    easing: ease-out;
+                                }
 
                                 HorizontalLayout {
-                                    spacing: Theme.space-4;
-                                    opacity: show-actions ? 1.0 : 0.0;
-
-                                    animate opacity {
-                                        duration: Theme.motion-fast;
-                                        easing: ease-out;
-                                    }
+                                    padding-left: 2px;
+                                    padding-right: 2px;
+                                    spacing: 2px;
+                                    alignment: center;
 
                                     copy-btn := RowIconBtn {
                                         icon: @image-url("icons/copy.svg");

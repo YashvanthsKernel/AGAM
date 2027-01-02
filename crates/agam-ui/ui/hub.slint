@@ -35,6 +35,7 @@ export component HubWindow inherits Window {
 
     // Responsive rail collapse below 900px window width
     private property <bool> compact-rail: root.width < 900px;
+    private property <int> home-search-nonce: 0;
 
     // Global engine, greeting & dynamic shortcut state
     in property <string> greeting: "Good evening.";
@@ -203,7 +204,11 @@ export component HubWindow inherits Window {
     callback onboarding-complete();
     callback quit-requested();
 
-    FocusScope {
+    init => {
+        root-focus.focus();
+    }
+
+    root-focus := FocusScope {
         width: parent.width;
         height: parent.height;
         key-pressed(ev) => {
@@ -221,7 +226,7 @@ export component HubWindow inherits Window {
                     root.current-tab = 0;
                     root.tab-changed(0);
                 }
-                home-view.focus-search();
+                root.home-search-nonce += 1;
                 return accept;
             }
             if (ev.modifiers.control) {
@@ -231,6 +236,7 @@ export component HubWindow inherits Window {
                 if (ev.text == "4") { root.current-tab = 3; root.tab-changed(3); return accept; }
                 if (ev.text == "5") { root.current-tab = 4; root.tab-changed(4); return accept; }
                 if (ev.text == "6") { root.current-tab = 5; root.tab-changed(5); return accept; }
+                if (ev.text == "7") { root.resume-onboarding(); return accept; }
             }
             if (ev.text == Key.Escape) {
                 if (root.undo-visible) {
@@ -406,6 +412,7 @@ export component HubWindow inherits Window {
                     status-note: root.history-status;
                     undo-visible: root.undo-visible;
                     undo-message: root.undo-message;
+                    focus-search-nonce: root.home-search-nonce;
                     toggle-dictation => { root.toggle-dictation(); }
                     open-engines => { root.open-engines(); }
                     resume-onboarding => { root.resume-onboarding(); }
