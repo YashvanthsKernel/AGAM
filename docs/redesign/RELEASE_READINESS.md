@@ -1,20 +1,22 @@
 # Agam v1.4 ("Warm Quiet Studio") — Independent Release Readiness Review
 
-- **Branch / Commit Reviewed:** `redesign/experience` @ `41b3575` (code at `9098d79`) in `D:\AGAM-redesign`
-- **Binary Tested:** `D:\agam-target\release\agam.exe` (`43.51 MiB`, `45,622,784 B`)
+- **Branch / Commit Reviewed:** `redesign/experience` @ `ea77653` (code at `ab32297`; initial review `0e4f9fc` on `9098d79`) in `D:\AGAM-redesign`
+- **Binary Tested:** `D:\agam-target\release\agam.exe` (rebuilt at `ab32297`)
 - **Review Mode:** Independent, read-only code/diff/design/perf audit + live fresh-eyes walkthrough (no edits to Rust/Slint source code; `D:\AGAM` untouched)
 - **Date:** 2027-01-02
 
-## Verdict: **NO-GO (Conditional GO after 2 small P1 fixes)**
+## Verdict: **GO**
 
-The v1.4 redesign is visually cohesive, faithful to `DESIGN_DIRECTION.md`, cleanly scoped, well-tested (`177 passed / 0 failed`), and free of idle CPU/memory regressions. However, independent fresh-eyes testing uncovered **two real P1 defects** in onboarding-skip restart behavior and `--config` save-path isolation that should be fixed and re-verified before merging to `main` or tagging v1.4:
+Both P1 blockers discovered during the initial fresh-eyes review (`REV-001`, `REV-002`) have been cleanly fixed (`c0ba30f`, `5ed60e9`, merged at `ab32297`), unit-tested (`180 passed / 0 failed / 0 ignored`), QA-verified (`ea77653`), and independently re-verified live on the rebuilt release binary.
 
-| ID | Severity | Owner | File / Line | Summary |
+- **Open P0:** **0**
+- **Open P1:** **0**
+- **Branch ready to merge into `main`** (bump `Cargo.toml:19` from `1.3.2` → `1.4.0` before tagging v1.4; remaining P2/P3 and manual checks listed in §6 are non-blocking).
+
+| ID | Severity | Owner | Commit / File | Status |
 | --- | --- | --- | --- | --- |
-| **REV-001** | **P1** | `@onboarding` | `crates/agam-ui/src/lib.rs:2428` | Restarting after **Skip setup** (with 0 history items) forcibly re-opens the full-window Onboarding takeover instead of landing on **Home** with the `"Finish setup · 1 of 7"` resume banner. |
-| **REV-002** | **P1** | `@shell` | `apps/agam/src/main.rs:62-70` | Passing `--config <path>` loads from `<path>` but never updates `paths.config_file`, so runtime saves write to `paths.config_file` (`<data_dir>\config\config.toml` or real `%APPDATA%\agam\config.toml` if `--data-dir` is omitted) instead of `<path>`. |
-
-Once **REV-001** and **REV-002** are patched (each is a 1-line fix + regression test) and spot-checked, this branch is **GO** for merge to `main` (subject to the non-blocking items and version bump listed in §6).
+| **REV-001** | **P1** | `@onboarding` | `c0ba30f` — `crates/agam-ui/src/lib.rs:2428`, `onboarding_vm.rs` | **FIXED & VERIFIED LIVE** (`OnboardingVm::should_auto_open_on_start` checks `!onboarding_completed && !onboarding_skipped`; restart after Skip lands on Home with `"Finish setup · 1 of 7"` resume banner) |
+| **REV-002** | **P1** | `@shell` | `5ed60e9` — `apps/agam/src/main.rs:56-83` | **FIXED & VERIFIED LIVE** (`apply_config_override` updates `paths.config_file` + `paths.config_dir`; saves write exclusively to `--config` with zero leak to default path) |
 
 ---
 
@@ -77,7 +79,9 @@ Executed live against `D:\agam-target\release\agam.exe --open-hub` with isolated
   - Clicking `Skip setup` navigated to Home showing the `"Finish setup · 1 of 7"` yellow resume banner (`Resume setup` uses secondary style so only one primary yellow CTA competes per section).
   - Step 6 (`Try in another app`) explicitly states `"Copying the prompt does not complete this step."` and `on_copy_sample_prompt` (`lib.rs:2106-2118`) only sets `prompt_copied = true`, never `Done`.
   - Restarting with `--data-dir` alone resumed at **Step 2 of 7** (`Continue` disabled), proving `OnboardingVm::from_config` + `sync_onboarding_full` work accurately — only the auto-reopen guard (`REV-001`) is missing `!onboarding_skipped`.
-- **UI-034 live verification:** Although QA's committed `docs/redesign/screenshots/after/home-maximized@1.0.png` and `home-1920x1080@1.0.png` were stale captures from Pass 1 (`1:06 PM`, `7eac742`), live maximizing of `9098d79` at `1936x1045` confirmed **UI-034 IS FIXED**: Home spans the full centered `880 px` column cleanly with crisp alignment.
+- **UI-034 & refreshed screenshots:** Both `docs/redesign/screenshots/after/home-maximized@1.0.png` and `home-1920x1080@1.0.png` were re-captured on `ab32297` (`ea77653`) and visually verified to show the full centered `880 px` column cleanly with single-line prose and crisp Tamil script.
+- **Final independent live check (`ab32297`):** Combined `--config <override> --data-dir <temp>` launch → Step 1 `Continue` → Step 2 `Skip setup` → verified `defaultExists=False`, `overrideSize=966 B`, `onboarding_skipped = true`, `onboarding_step = 2` → restarted with exact same flags → verified `onboardingReopened=False`, `resumeBannerVisible=True` (`"Finish setup · 1 of 7"`). Also confirmed `docs/redesign/screenshots/after/home-resume-banner@1.0.png`.
+- **Automated gates (`ab32297`, per QA #68):** `cargo build --release` PASS, `cargo test --workspace` **180 passed / 0 failed / 0 ignored**, `cargo clippy --all-targets -- -D warnings` PASS, `cargo fmt --all -- --check` PASS, `smoke.ps1` `PASS=20 FAIL=0 WARN=2 SKIP=1`.
 - **Visual spot-check (`docs/redesign/screenshots/after/*.png`):** Reviewed `home@1.0.png`, `home@1.0-dark.png`, `home-row-hover@1.0.png`, `home-820x560@1.0.png`, `models@1.0.png`, `models@1.0-dark.png`, `settings-dictation@1.0.png`, `settings-privacy@1.0.png`, `settings-about@1.0.png`, `meetings-detail-1366x768@1.0.png`, and `onboarding-step1..7@1.0.png`. All look clean, balanced, and consistent across Light (`#FAF9F5`) and Dark (`#101010`), with crisp `Noto Sans Tamil` glyphs, collapsed `64 px` icon rail at `820x560`, full-height Settings `ScrollView` + model catalog + all 3 API keys + About paths, and auto-sizing Meetings split view.
 
 ---
@@ -139,7 +143,7 @@ Executed live against `D:\agam-target\release\agam.exe --open-hub` with isolated
 - **Minor review observations (P3, non-blocking):**
   - `components.slint:105` `Button` omits `accessible-action-default => { root.clicked(); }`, so UIA `InvokePattern` throws `Unsupported Pattern` (mouse and keyboard Enter/Space work properly).
   - `settings-dictation@1.0.png`: `Polish selection` text field sits slightly above its keycap baseline vertically.
-  - QA's committed `home-maximized@1.0.png` and `home-1920x1080@1.0.png` are Pass 1 captures (live `9098d79` confirmed fixed).
+  - ~~QA's committed `home-maximized@1.0.png` and `home-1920x1080@1.0.png` are Pass 1 captures~~ — **resolved** in `ea77653` (refreshed on `ab32297` and visually verified).
 - **Unverified environments / manual checks recommended pre-release:**
   - **Real Windows 125–200% DPI scaling** (current host is `96 DPI` / `100%`; only simulated `SLINT_SCALE_FACTOR` was tested).
   - **Windows system tray menu** unattended capture (verified by code audit of `crates/agam-ui/src/tray.rs` and `icons.rs`; recommend one manual right-click check on the taskbar overflow icon).
