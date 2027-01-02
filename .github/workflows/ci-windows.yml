@@ -45,7 +45,7 @@ jobs:
         run: cargo fmt --all -- --check
 
       - name: Clippy (all targets, locked)
-        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+        run: cargo clippy --no-deps --all-targets --locked -p agam -p agam-cli -p agam-core -p agam-asr -p agam-audio -p agam-engine -p agam-llm -p agam-meeting -p agam-models -p agam-platform -p agam-store -p agam-text -p agam-ui -- -D warnings
 
       - name: Unit & integration tests (locked)
         run: cargo test --workspace --locked

@@ -3,13 +3,22 @@
 All notable changes to Agam are documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [1.4.0] - 2027-01-02
 
 ### Added
 - **Native Telegram TinyASR integration (`vendor/tinyasr`, commit `82df8aaa`, Apache-2.0):** Implemented `agam_asr::TinyAsrEngine` & `TinyAsrStreamSession` using the existing `SpeechEngine` / `StreamingSession` interfaces, supporting official INT4 `.tzf` models, real-time streaming partial transcripts (`committed + open + tail`) with full-context `beam=4` second-pass refinement on `finish()`, optional `tinypar` paragraphing, optional `tinylid` spoken-language detection, cooperative cancellation, and zero-contention lazy `unload()`.
 - **8 verified TinyASR catalog models (`crates/agam-models/src/catalog.toml`):** Added `tinyasr-en`, `tinyasr-ta`, `tinyasr-hi`, `tinyasr-indic`, `tinyasr-eu-west`, `tinyasr-fr-de`, `tinyasr-lid`, and `tinyasr-par` (all pinned HuggingFace LFS SHA-256, `compression = "gzip"`, automatic `silero-vad-v5` dependency resolution via `requires`, plus additive `engine_kind` / `streaming` / `archive_size_bytes` fields).
 - **Additive contract & CLI upgrades:** Added `ModelCatalog::{recommended_id, recommended_for_language}`, `recommended_asr_model_id()`, `DownloadPhase` on `DownloadProgress`, `EngineStatus::active_asr_streaming`, `AsrConfig::{threads, beam_size, low_cpu, streaming_partials}`, `agam-cli models verify` (full SHA-256 re-hash), `agam-cli bench` (`--tinyasr-model`, `--vad-model`, `--para-model`, `--lid-model`, `--lang`, `--beam`, `--low-cpu`, `--stream`, `agam_text::eval` WER/CER), and [`docs/TINYASR_UI_CONTRACT.md`](docs/TINYASR_UI_CONTRACT.md).
+- **Warm Quiet Studio UI Redesign (`crates/agam-ui`):** Rebuilt the desktop UI with refined typography, 4 px spacing tokens, Light/Dark persistence (`Config::dark_mode`), `7`-step honest onboarding with real microphone RMS detection, physical keycap feedback, and external-app insertion verification, descriptor-driven Models catalog with TinyASR badges/download phases (`Downloading`/`Verifying`/`Unpacking`)/full SHA-256 `verify()`, streaming partial overlay pill gated to streaming backends, and `Reduce Motion` support (`SPI_GETCLIENTAREAANIMATION`).
 - **Benchmarks (`docs/perf/tinyasr_vs_whisper.json`):** Measured `tinyasr-en` vs `whisper-base` (CPU `/O2`, `GGML_NATIVE=OFF`) plus 28 real human multilingual clips (`en_us`, `en_in` NPTEL, `ta` FLEURS/IndicVoices-R, `hi` FLEURS/IndicVoices-R, and `Tanglish` Xinclix).
+
+### Fixed
+- **REV-001 (Onboarding skip persistence):** Restarting after **Skip setup** with zero history items now lands on **Home** with the resume banner instead of forcibly reopening the full-window onboarding takeover.
+- **REV-002 (`--config` path isolation):** Passing `--config <path>` now updates `AppPaths::{config_dir, config_file}` so runtime saves never leak into `%APPDATA%\agam\config.toml`.
+- **TinyASR ↔ UI contract wiring:** Populated `ModelDescriptorExtras` directly from `ModelSpec`, synced `active_asr_streaming` to the overlay pill across startup/`refresh_engine_readiness`/`BackendSwitched`, cleared auto-downloaded dependency rows (`silero-vad-v5`) on completion/error, grouped `tinyasr-en` under `English`, and preferred streaming `tinyasr-ta` for Tanglish (`ta-en`).
+
+### Verified (`v1.4.0` Release Gate)
+- **Tests:** **`236/236` passed** (`234` unit/integration + `2` `tinyasr` doctests; `0` failed, `0` ignored); `cargo fmt --all -- --check` and 13-crate `cargo clippy --no-deps --all-targets --locked -- -D warnings` clean.
 
 ### Changed
 - **Default recommended ASR switched to `tinyasr-en` (fallback `whisper-base`):** After head-to-head validation (`13.3×` faster short command, `6.1×` faster 30s note, `8.0×` less peak private RAM, `3.6×` smaller disk footprint, dramatically stronger Indian English / Tamil / Hindi / Tanglish accuracy). Existing user `config.toml` files pointing to `whisper-base` remain fully supported.

@@ -1,6 +1,6 @@
 # Agam Open-Source, Security & Provenance Audit
 
-> **Status:** Updated for **`v1.3.2`** (repository: `https://github.com/YashvanthsKernel/AGAM`).  
+> **Status:** Updated for **`v1.4.0`** (repository: `https://github.com/YashvanthsKernel/AGAM`).  
 > **Policy:** No personal usernames, secrets, recordings, or private transcripts are printed in this document.
 
 ## Summary

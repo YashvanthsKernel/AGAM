@@ -2,7 +2,7 @@
 
 ![Agam — On-device dictation for Windows](docs/assets/readme-banner.png)
 
-**Website:** [yashvanthskernel.github.io/AGAM](https://yashvanthskernel.github.io/AGAM/) · **Latest Windows Release:** [Agam v1.3.2 (Unsigned)](https://github.com/YashvanthsKernel/AGAM/releases/latest)
+**Website:** [yashvanthskernel.github.io/AGAM](https://yashvanthskernel.github.io/AGAM/) · **Latest Windows Release:** [Agam v1.4.0 (Unsigned)](https://github.com/YashvanthsKernel/AGAM/releases/latest)
 
 Agam (அகம்) is a local-first, clean-room voice dictation, text-polish, and meeting-transcription desktop app built in pure Rust with a Slint UI. Your voice, transcripts, dictionary, notes, and meetings stay on your computer by default — with zero telemetry and zero account required.
 
@@ -40,7 +40,7 @@ Externally measured on Intel Core i5-13450HX, 15.71 GiB RAM, RTX 4050 Laptop GPU
 | CPU Whisper `silence_2s` | **`0 ms`**, `""` | VAD silence short-circuit, zero hallucinations |
 | Optional RTX 4050 CUDA (`--features gpu-cuda`) | **`128.4 ms`** p50 (`whisper-base`) | Separate opt-in GPU build (`495 MiB` VRAM) |
 
-> **Snapshot note:** Git tags mark exact source commits (`v1.0.0`, `v1.3.1`, `v1.3.2`). Published Windows installers are built from a clean commit and labeled `(Unsigned)` until Authenticode signing is configured.
+> **Snapshot note:** Git tags mark exact source commits (`v1.0.0`, `v1.3.1`, `v1.3.2`, `v1.4.0`). Published Windows installers are built from a clean commit and labeled `(Unsigned)` until Authenticode signing is configured.
 >
 > **Honest language coverage status:** English (`en-US` synthetic SAPI fixtures) is measured above. **Indian English (`en-IN`), Tamil (`ta-IN`), and Tanglish** benchmarks remain **Pending** (no local `en-IN`/`ta-IN` TTS voices or physical speaker fixtures on the build host).
 
@@ -74,7 +74,7 @@ cargo run -p agam -- --headless-smoke
 # Launch desktop Hub (or --tray-only)
 cargo run -p agam -- --open-hub
 
-# Build /O2, path-redacted release binaries + per-user NSIS installer (dist\v1.3.2\)
+# Build /O2, path-redacted release binaries + per-user NSIS installer (dist\v1.4.0\)
 .\scripts\release-windows.ps1
 ```
 

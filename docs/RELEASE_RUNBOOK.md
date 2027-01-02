@@ -17,7 +17,7 @@ This runbook covers building, verifying, drafting, rolling back, and hotfixing p
 ## Building a Local Windows Release Bundle
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File scripts/release-windows.ps1 -Version 1.3.2
+powershell -ExecutionPolicy Bypass -File scripts/release-windows.ps1 -Version 1.4.0
 ```
 (Also compatible with `pwsh`. Outputs staged under `dist/v<version>/`.)
 
