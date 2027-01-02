@@ -579,8 +579,10 @@ impl UiApp {
                                 .map(|t| (p.downloaded as f64 / t as f64).clamp(0.0, 1.0) as f32)
                                 .unwrap_or(0.0);
                             let (is_new_id, phase_changed) = {
-                                let is_new =
-                                    seen_prog.lock().expect("seen_ids").insert(p.model_id.clone());
+                                let is_new = seen_prog
+                                    .lock()
+                                    .expect("seen_ids")
+                                    .insert(p.model_id.clone());
                                 let mut st = prog_state.lock().expect("state");
                                 st.model_progress.insert(
                                     p.model_id.clone(),
@@ -3685,7 +3687,10 @@ fn start_model_download(
                     .unwrap_or(0.0);
                 let is_rec = rec_id.as_deref() == Some(p.model_id.as_str());
                 {
-                    seen_prog.lock().expect("seen_ids").insert(p.model_id.clone());
+                    seen_prog
+                        .lock()
+                        .expect("seen_ids")
+                        .insert(p.model_id.clone());
                     let mut st = prog_state.lock().expect("state");
                     st.model_progress.insert(
                         p.model_id.clone(),

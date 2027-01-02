@@ -279,9 +279,7 @@ pub fn language_group_for(spec: &ModelSpec) -> &'static str {
     if spec.kind != ModelKind::Asr {
         return "Supporting Models";
     }
-    if spec.languages.len() <= 4
-        && spec.languages.iter().any(|l| l.eq_ignore_ascii_case("en"))
-    {
+    if spec.languages.len() <= 4 && spec.languages.iter().any(|l| l.eq_ignore_ascii_case("en")) {
         return "English";
     }
     if spec
