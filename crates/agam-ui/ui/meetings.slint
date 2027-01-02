@@ -1,10 +1,20 @@
+// Agam v1.4 — "Warm Quiet Studio" Meetings view.
+// Shared list-page pattern: 64px PageHeader, SearchField, dense hairline-separated rows,
+// inline speaker rename, real export/copy/delete actions, and empty/loading/error states.
+// Responsive detail pane: split view at >=1100px window width, push view with Back below that.
+
 import { ListView, ScrollView } from "std-widgets.slint";
 import { Theme } from "theme.slint";
 import {
-    ActionBtn,
+    Banner,
+    Button,
     EmptyState,
+    FocusRing,
     HairlineDivider,
-    VellumInput,
+    PageHeader,
+    RowIconBtn,
+    SearchField,
+    TextField,
 } from "components.slint";
 import { MeetingListItem, MeetingSegmentItem, SpeakerChipItem } from "types.slint";
 
@@ -15,392 +25,595 @@ export component MeetingsView inherits Rectangle {
     in-out property <string> selected-id: "";
     in property <string> selected-title: "";
     in property <string> selected-summary: "";
+    in-out property <string> query: "";
+    in property <bool> loading: false;
+    in property <string> error-message: "";
     in property <string> feedback: "";
+    in property <bool> feedback-is-error: false;
 
-    property <int> editing-speaker-id: -1;
-    property <string> editing-speaker-name: "";
+    private property <int> editing-speaker-id: -1;
+    private property <string> editing-speaker-name: "";
+    private property <bool> detail-open: false;
+    private property <bool> confirm-delete: false;
+    // Sidebar is 216px when window >= 900px, so root.width >= 884px maps to >=1100px window width.
+    private property <bool> split-mode: root.width >= 884px;
+    private property <length> gutter: root.width < 900px ? Theme.gutter-narrow : Theme.gutter-wide;
+    private property <bool> show-list: root.split-mode || !root.detail-open;
+    private property <bool> show-detail: root.split-mode || root.detail-open;
 
     callback select-meeting(string);
     callback rename-speaker(int, string);
     callback export-markdown(string);
+    callback copy-meeting(string);
+    callback delete-meeting(string);
+    callback search-changed(string);
     callback refresh();
 
     background: Theme.bg-canvas;
 
-    HorizontalLayout {
-        spacing: 0px;
+    FocusScope {
+        width: parent.width;
+        height: parent.height;
+        key-pressed(ev) => {
+            if (ev.text == Key.Escape) {
+                if (root.editing-speaker-id >= 0) {
+                    root.editing-speaker-id = -1;
+                    root.editing-speaker-name = "";
+                    return accept;
+                }
+                if (!root.split-mode && root.detail-open) {
+                    root.detail-open = false;
+                    return accept;
+                }
+            }
+            if (ev.modifiers.alt && ev.text == Key.LeftArrow && !root.split-mode && root.detail-open) {
+                root.detail-open = false;
+                return accept;
+            }
+            return reject;
+        }
 
-        // Left meeting index (224px)
-        Rectangle {
-            width: 224px;
-            background: Theme.bg-canvas;
+        HorizontalLayout {
+            alignment: center;
+            padding-left: root.gutter;
+            padding-right: root.gutter;
 
             VerticalLayout {
-                padding-top: 22px;
-                padding-bottom: 14px;
-                padding-left: 16px;
-                padding-right: 12px;
-                spacing: 12px;
+                horizontal-stretch: 1;
+                max-width: root.split-mode ? 1120px : Theme.content-max-width;
+                padding-bottom: Theme.space-16;
+                spacing: Theme.space-16;
+
+                // Unified 64px PageHeader
+                PageHeader {
+                    title: "Meetings";
+                    subtitle: "Recorded calls with speaker-labeled transcripts and summaries.";
+
+                    VerticalLayout {
+                        alignment: center;
+                        Button {
+                            label: "Refresh";
+                            variant: "secondary";
+                            size: "md";
+                            icon: @image-url("icons/refresh.svg");
+                            has-icon: true;
+                            accessible-name: "Refresh meetings";
+                            clicked => { root.refresh(); }
+                        }
+                    }
+                }
+
+                if root.error-message != "" : Banner {
+                    tone: "error";
+                    title: "Could not load meetings";
+                    description: root.error-message;
+                    action-label: "Retry";
+                    action-clicked => { root.refresh(); }
+                }
 
                 HorizontalLayout {
-                    alignment: space-between;
-                    Text {
-                        text: "Meetings";
-                        font-family: Theme.font-heading;
-                        font-size: 22px;
-                        font-weight: 600;
-                        letter-spacing: -0.3px;
-                        color: Theme.ink-primary;
-                        vertical-alignment: center;
-                    }
-                    ActionBtn {
-                        label: "Refresh";
-                        ghost: true;
-                        height: 26px;
-                        clicked => { root.refresh(); }
-                    }
-                }
-
-                HairlineDivider {}
-
-                if root.meetings.length == 0 : EmptyState {
                     vertical-stretch: 1;
-                    title: "No meetings yet.";
-                    subtitle: "Recorded calls appear here with speaker transcripts.";
-                }
+                    spacing: root.split-mode ? Theme.space-24 : 0px;
 
-                if root.meetings.length > 0 : ListView {
-                    vertical-stretch: 1;
-
-                    for m in root.meetings : Rectangle {
-                        height: 58px;
-                        border-radius: Theme.radius-sm;
-                        background: m.id == root.selected-id ? Theme.bg-nav-active
-                            : (mtouch.has-hover ? Theme.bg-hover : transparent);
-
-                        animate background { duration: 100ms; }
-
-                        VerticalLayout {
-                            padding-left: 10px;
-                            padding-right: 10px;
-                            padding-top: 8px;
-                            padding-bottom: 8px;
-                            spacing: 3px;
-
-                            Text {
-                                text: m.title;
-                                font-family: Theme.font-body;
-                                font-size: Theme.text-base;
-                                font-weight: m.id == root.selected-id ? 600 : 500;
-                                color: Theme.ink-primary;
-                                overflow: elide;
-                            }
-                            Text {
-                                text: m.started + " · " + m.duration-label;
-                                font-family: Theme.font-mono;
-                                font-size: 10.5px;
-                                color: Theme.ink-secondary;
-                                overflow: elide;
-                            }
-                        }
-
-                        mtouch := TouchArea {
-                            mouse-cursor: pointer;
-                            clicked => {
-                                root.editing-speaker-id = -1;
-                                root.editing-speaker-name = "";
-                                root.select-meeting(m.id);
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
-        // Crisp vertical hairline divider
-        Rectangle {
-            width: 1px;
-            background: Theme.border;
-        }
-
-        // Right transcript & summary workspace
-        Rectangle {
-            horizontal-stretch: 1;
-            background: Theme.bg-canvas;
-
-            if root.selected-id == "" : EmptyState {
-                vertical-stretch: 1;
-                title: "Select a meeting to read its transcript.";
-                subtitle: "Click any speaker chip to rename them directly inline.";
-            }
-
-            if root.selected-id != "" : VerticalLayout {
-                padding-top: 22px;
-                padding-bottom: 16px;
-                padding-left: 28px;
-                padding-right: 28px;
-                spacing: 12px;
-
-                // Header row
-                HorizontalLayout {
-                    alignment: space-between;
-                    spacing: 12px;
-
-                    Text {
-                        text: root.selected-title;
-                        font-family: Theme.font-heading;
-                        font-size: 22px;
-                        font-weight: 600;
-                        letter-spacing: -0.3px;
-                        color: Theme.ink-primary;
-                        overflow: elide;
-                        vertical-alignment: center;
-                        horizontal-stretch: 1;
-                    }
-
-                    ActionBtn {
-                        label: "Export Markdown";
-                        primary: true;
-                        clicked => { root.export-markdown(root.selected-id); }
-                    }
-                }
-
-                if root.feedback != "" : Text {
-                    text: root.feedback;
-                    font-family: Theme.font-body;
-                    font-size: Theme.text-xs;
-                    color: Theme.success;
-                }
-
-                // Summary block
-                if root.selected-summary != "" : VerticalLayout {
-                    spacing: 6px;
-                    max-height: 140px;
-
-                    Text {
-                        text: "SUMMARY";
-                        font-family: Theme.font-body;
-                        font-size: Theme.text-xs;
-                        font-weight: 600;
-                        letter-spacing: 0.7px;
-                        color: Theme.ink-secondary;
-                    }
-
-                    Rectangle {
-                        background: Theme.bg-surface;
-                        border-radius: Theme.radius-sm;
-                        border-width: 1px;
-                        border-color: Theme.border;
-                        vertical-stretch: 1;
-
-                        ScrollView {
-                            VerticalLayout {
-                                padding: 12px;
-                                Text {
-                                    text: root.selected-summary;
-                                    font-family: Theme.font-body;
-                                    font-size: Theme.text-base;
-                                    color: Theme.ink-secondary;
-                                    wrap: word-wrap;
-                                }
-                            }
-                        }
-                    }
-                }
-
-                // Clickable speaker chips (replaces raw numeric ID input!)
-                if root.speakers.length > 0 : VerticalLayout {
-                    spacing: 8px;
-
-                    HorizontalLayout {
-                        spacing: 6px;
-                        alignment: start;
-
-                        Text {
-                            text: "SPEAKERS";
-                            font-family: Theme.font-body;
-                            font-size: Theme.text-xs;
-                            font-weight: 600;
-                            letter-spacing: 0.7px;
-                            color: Theme.ink-secondary;
-                            vertical-alignment: center;
-                        }
-
-                        for sp in root.speakers : Rectangle {
-                            height: 24px;
-                            border-radius: Theme.radius-pill;
-                            background: sp.id == root.editing-speaker-id
-                                ? (sp.color-index == 0 ? Theme.accent-soft
-                                    : sp.color-index == 1 ? Theme.success-soft
-                                    : sp.color-index == 2 ? Theme.amber-soft
-                                    : Theme.danger-soft)
-                                : Theme.bg-surface;
-                            border-width: 1px;
-                            border-color: sp.id == root.editing-speaker-id
-                                ? (sp.color-index == 0 ? Theme.speaker-0
-                                    : sp.color-index == 1 ? Theme.speaker-1
-                                    : sp.color-index == 2 ? Theme.speaker-2
-                                    : Theme.speaker-3)
-                                : Theme.border;
-
-                            HorizontalLayout {
-                                padding-left: 9px;
-                                padding-right: 9px;
-                                spacing: 6px;
-                                alignment: center;
-
-                                VerticalLayout {
-                                    alignment: center;
-                                    Rectangle {
-                                        width: 6px;
-                                        height: 6px;
-                                        border-radius: 3px;
-                                        background: sp.color-index == 0 ? Theme.speaker-0
-                                            : sp.color-index == 1 ? Theme.speaker-1
-                                            : sp.color-index == 2 ? Theme.speaker-2
-                                            : Theme.speaker-3;
-                                    }
-                                }
-
-                                Text {
-                                    text: sp.label;
-                                    font-family: Theme.font-body;
-                                    font-size: Theme.text-xs;
-                                    font-weight: 600;
-                                    color: Theme.ink-primary;
-                                    vertical-alignment: center;
-                                }
-                            }
-
-                            sp-touch := TouchArea {
-                                mouse-cursor: pointer;
-                                clicked => {
-                                    root.editing-speaker-id = sp.id;
-                                    root.editing-speaker-name = sp.label;
-                                }
-                            }
-                        }
-                    }
-
-                    // Inline speaker rename strip (only shown after clicking a chip)
-                    if root.editing-speaker-id >= 0 : Rectangle {
-                        background: Theme.bg-surface;
-                        border-radius: Theme.radius-sm;
-                        border-width: 1px;
-                        border-color: Theme.accent.with-alpha(0.4);
+                    // Meeting list pane
+                    if root.show-list : VerticalLayout {
+                        width: root.split-mode ? 300px : root.width - 2 * root.gutter;
+                        horizontal-stretch: root.split-mode ? 0 : 1;
+                        spacing: Theme.space-12;
 
                         HorizontalLayout {
-                            padding: 8px;
-                            spacing: 8px;
-
+                            spacing: Theme.space-12;
+                            SearchField {
+                                horizontal-stretch: 1;
+                                placeholder: "Search meetings…";
+                                accessible-name: "Search meetings";
+                                text <=> root.query;
+                                edited(q) => { root.search-changed(q); }
+                                accepted(q) => { root.search-changed(q); }
+                            }
                             Text {
-                                text: "Rename speaker:";
-                                font-family: Theme.font-body;
-                                font-size: Theme.text-sm;
+                                text: root.meetings.length == 1
+                                    ? "1 call"
+                                    : "\{root.meetings.length} calls";
+                                font-family: Theme.font-mono;
+                                font-size: Theme.text-mono;
                                 color: Theme.ink-secondary;
                                 vertical-alignment: center;
                             }
+                        }
 
-                            VellumInput {
-                                horizontal-stretch: 1;
-                                placeholder: "Speaker name…";
-                                text <=> root.editing-speaker-name;
-                                accepted(val) => {
-                                    root.rename-speaker(root.editing-speaker-id, val);
-                                    root.editing-speaker-id = -1;
+                        HairlineDivider {}
+
+                        if root.loading && root.meetings.length == 0 : EmptyState {
+                            vertical-stretch: 1;
+                            title: "Loading meetings…";
+                            subtitle: "Reading meeting transcripts from your local store.";
+                        }
+
+                        if !root.loading && root.error-message == "" && root.meetings.length == 0 : EmptyState {
+                            vertical-stretch: 1;
+                            show-icon: root.query == "";
+                            title: root.query != "" ? "No matching meetings." : "No meetings yet.";
+                            subtitle: root.query != ""
+                                ? "Try a different keyword or clear the search filter."
+                                : "Recorded calls appear here automatically with speaker transcripts.";
+                            action-label: root.query != "" ? "Clear search" : "Refresh";
+                            action-clicked => {
+                                if root.query != "" {
+                                    root.query = "";
+                                    root.search-changed("");
+                                } else {
+                                    root.refresh();
                                 }
                             }
+                        }
 
-                            ActionBtn {
-                                label: "Save";
-                                primary: true;
-                                height: 28px;
-                                clicked => {
-                                    root.rename-speaker(root.editing-speaker-id, root.editing-speaker-name);
-                                    root.editing-speaker-id = -1;
+                        if root.meetings.length > 0 : ListView {
+                            vertical-stretch: 1;
+
+                            for m in root.meetings : Rectangle {
+                                min-height: 56px;
+                                border-radius: Theme.radius-xs;
+                                background: m.id == root.selected-id
+                                    ? Theme.bg-nav-active
+                                    : (mtouch.has-hover ? Theme.bg-subtle : transparent);
+
+                                animate background {
+                                    duration: Theme.motion-fast;
+                                    easing: ease-out;
                                 }
-                            }
-                            ActionBtn {
-                                label: "Cancel";
-                                ghost: true;
-                                height: 28px;
-                                clicked => {
-                                    root.editing-speaker-id = -1;
-                                    root.editing-speaker-name = "";
+
+                                if m.id == root.selected-id : Rectangle {
+                                    x: 0px;
+                                    y: Theme.space-8;
+                                    width: 2px;
+                                    height: parent.height - Theme.space-16;
+                                    border-radius: 1px;
+                                    background: Theme.nav-active-bar;
+                                }
+
+                                VerticalLayout {
+                                    spacing: 0px;
+
+                                    HorizontalLayout {
+                                        padding-left: Theme.space-12;
+                                        padding-right: Theme.space-8;
+                                        padding-top: Theme.space-8;
+                                        padding-bottom: Theme.space-8;
+                                        spacing: Theme.space-8;
+
+                                        VerticalLayout {
+                                            horizontal-stretch: 1;
+                                            spacing: Theme.space-4;
+
+                                            Text {
+                                                text: m.title == "" ? "Untitled meeting" : m.title;
+                                                font-family: Theme.font-body;
+                                                font-size: Theme.text-strong;
+                                                font-weight: m.id == root.selected-id ? 600 : 500;
+                                                color: Theme.ink-primary;
+                                                overflow: elide;
+                                            }
+                                            Text {
+                                                text: m.started + " · " + m.duration-label;
+                                                font-family: Theme.font-mono;
+                                                font-size: Theme.text-mono;
+                                                color: Theme.ink-secondary;
+                                                overflow: elide;
+                                            }
+                                        }
+
+                                        if mtouch.has-hover || m.id == root.selected-id : VerticalLayout {
+                                            alignment: center;
+                                            RowIconBtn {
+                                                icon: @image-url("icons/trash.svg");
+                                                danger: true;
+                                                accessible-name: "Delete meeting \{m.title}";
+                                                clicked => {
+                                                    root.delete-meeting(m.id);
+                                                    if root.selected-id == m.id {
+                                                        root.detail-open = false;
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+
+                                    HairlineDivider {}
+                                }
+
+                                mtouch := TouchArea {
+                                    mouse-cursor: pointer;
+                                    clicked => {
+                                        root.editing-speaker-id = -1;
+                                        root.editing-speaker-name = "";
+                                        root.confirm-delete = false;
+                                        root.detail-open = true;
+                                        root.select-meeting(m.id);
+                                    }
                                 }
                             }
                         }
                     }
-                }
 
-                HairlineDivider {}
+                    // Hairline divider in split mode
+                    if root.split-mode : Rectangle {
+                        width: 1px;
+                        background: Theme.border;
+                    }
 
-                // Transcript rows
-                Text {
-                    text: "TRANSCRIPT";
-                    font-family: Theme.font-body;
-                    font-size: Theme.text-xs;
-                    font-weight: 600;
-                    letter-spacing: 0.7px;
-                    color: Theme.ink-secondary;
-                }
+                    // Detail pane
+                    if root.show-detail : VerticalLayout {
+                        horizontal-stretch: 1;
+                        spacing: Theme.space-12;
 
-                if root.segments.length == 0 : EmptyState {
-                    vertical-stretch: 1;
-                    title: "No transcript segments available.";
-                }
-
-                if root.segments.length > 0 : ListView {
-                    vertical-stretch: 1;
-
-                    for seg in root.segments : Rectangle {
-                        height: 62px;
-                        background: transparent;
-
-                        HorizontalLayout {
-                            padding-top: 8px;
-                            padding-bottom: 8px;
-                            spacing: 12px;
-
-                            Text {
-                                width: 48px;
-                                text: seg.timestamp;
-                                font-family: Theme.font-mono;
-                                font-size: Theme.text-xs;
-                                color: Theme.ink-secondary;
-                                vertical-alignment: top;
-                            }
-
-                            VerticalLayout {
-                                horizontal-stretch: 1;
-                                spacing: 3px;
-
-                                Text {
-                                    text: seg.speaker-label;
-                                    font-family: Theme.font-body;
-                                    font-size: Theme.text-xs;
-                                    font-weight: 600;
-                                    color: seg.color-index == 0 ? Theme.speaker-0
-                                        : seg.color-index == 1 ? Theme.speaker-1
-                                        : seg.color-index == 2 ? Theme.speaker-2
-                                        : Theme.speaker-3;
-                                }
-                                Text {
-                                    text: seg.text;
-                                    font-family: Theme.font-body;
-                                    font-size: Theme.text-md;
-                                    color: Theme.ink-primary;
-                                    wrap: word-wrap;
-                                    overflow: elide;
-                                }
+                        if !root.split-mode : HorizontalLayout {
+                            alignment: start;
+                            Button {
+                                label: "Back to meetings";
+                                variant: "ghost";
+                                size: "sm";
+                                icon: @image-url("icons/chevron-left.svg");
+                                has-icon: true;
+                                clicked => { root.detail-open = false; }
                             }
                         }
 
-                        Rectangle {
-                            y: parent.height - 1px;
-                            width: parent.width;
-                            height: 1px;
-                            background: Theme.border-subtle;
+                        if root.selected-id == "" : EmptyState {
+                            vertical-stretch: 1;
+                            title: "Select a meeting to read its transcript.";
+                            subtitle: "Click any speaker chip to rename them inline.";
+                        }
+
+                        if root.selected-id != "" : VerticalLayout {
+                            vertical-stretch: 1;
+                            spacing: Theme.space-12;
+
+                            // Detail header + real actions (Copy / Export / Delete)
+                            HorizontalLayout {
+                                spacing: Theme.space-12;
+                                alignment: space-between;
+
+                                Text {
+                                    horizontal-stretch: 1;
+                                    text: root.selected-title == "" ? "Untitled meeting" : root.selected-title;
+                                    font-family: Theme.font-heading;
+                                    font-size: Theme.text-section;
+                                    font-weight: 600;
+                                    color: Theme.ink-primary;
+                                    overflow: elide;
+                                    vertical-alignment: center;
+                                }
+
+                                HorizontalLayout {
+                                    spacing: Theme.space-8;
+                                    alignment: end;
+
+                                    Button {
+                                        label: "Copy";
+                                        variant: "secondary";
+                                        size: "sm";
+                                        icon: @image-url("icons/copy.svg");
+                                        has-icon: true;
+                                        accessible-name: "Copy transcript to clipboard";
+                                        clicked => { root.copy-meeting(root.selected-id); }
+                                    }
+
+                                    Button {
+                                        label: "Export";
+                                        variant: "primary";
+                                        size: "sm";
+                                        icon: @image-url("icons/download.svg");
+                                        has-icon: true;
+                                        accessible-name: "Export meeting Markdown";
+                                        clicked => { root.export-markdown(root.selected-id); }
+                                    }
+
+                                    if !root.confirm-delete : RowIconBtn {
+                                        icon: @image-url("icons/trash.svg");
+                                        danger: true;
+                                        accessible-name: "Delete meeting";
+                                        clicked => {
+                                            root.confirm-delete = true;
+                                        }
+                                    }
+
+                                    if root.confirm-delete : Button {
+                                        label: "Cancel";
+                                        variant: "ghost";
+                                        size: "sm";
+                                        clicked => { root.confirm-delete = false; }
+                                    }
+
+                                    if root.confirm-delete : Button {
+                                        label: "Confirm delete";
+                                        variant: "danger";
+                                        size: "sm";
+                                        clicked => {
+                                            root.confirm-delete = false;
+                                            root.delete-meeting(root.selected-id);
+                                            root.detail-open = false;
+                                        }
+                                    }
+                                }
+                            }
+
+                            if root.feedback != "" : Text {
+                                text: root.feedback;
+                                font-family: Theme.font-body;
+                                font-size: Theme.text-meta;
+                                color: root.feedback-is-error ? Theme.danger : Theme.success;
+                            }
+
+                            // Summary section
+                            if root.selected-summary != "" : VerticalLayout {
+                                spacing: Theme.space-8;
+                                max-height: 160px;
+
+                                Text {
+                                    text: "SUMMARY";
+                                    font-family: Theme.font-body;
+                                    font-size: Theme.text-mono;
+                                    font-weight: 600;
+                                    letter-spacing: 0.6px;
+                                    color: Theme.ink-secondary;
+                                }
+
+                                Rectangle {
+                                    background: Theme.bg-surface;
+                                    border-radius: Theme.radius-sm;
+                                    border-width: 1px;
+                                    border-color: Theme.border;
+                                    vertical-stretch: 1;
+
+                                    ScrollView {
+                                        VerticalLayout {
+                                            padding: Theme.space-12;
+                                            Text {
+                                                text: root.selected-summary;
+                                                font-family: Theme.font-body;
+                                                font-size: Theme.text-body;
+                                                color: Theme.ink-secondary;
+                                                wrap: word-wrap;
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            // Clickable speaker chips with inline rename
+                            if root.speakers.length > 0 : VerticalLayout {
+                                spacing: Theme.space-8;
+
+                                HorizontalLayout {
+                                    spacing: Theme.space-8;
+                                    alignment: start;
+
+                                    Text {
+                                        text: "SPEAKERS";
+                                        font-family: Theme.font-body;
+                                        font-size: Theme.text-mono;
+                                        font-weight: 600;
+                                        letter-spacing: 0.6px;
+                                        color: Theme.ink-secondary;
+                                        vertical-alignment: center;
+                                    }
+
+                                    for sp in root.speakers : Rectangle {
+                                        height: 24px;
+                                        border-radius: Theme.radius-pill;
+                                        background: sp.id == root.editing-speaker-id
+                                            ? (sp.color-index == 0 ? Theme.accent-soft
+                                                : sp.color-index == 1 ? Theme.success-soft
+                                                : sp.color-index == 2 ? Theme.amber-soft
+                                                : Theme.danger-soft)
+                                            : Theme.bg-surface;
+                                        border-width: 1px;
+                                        border-color: sp.id == root.editing-speaker-id
+                                            ? (sp.color-index == 0 ? Theme.speaker-0
+                                                : sp.color-index == 1 ? Theme.speaker-1
+                                                : sp.color-index == 2 ? Theme.speaker-2
+                                                : Theme.speaker-3)
+                                            : Theme.border;
+
+                                        sp-focus := FocusScope {
+                                            key-pressed(ev) => {
+                                                if (ev.text == Key.Return || ev.text == " ") {
+                                                    root.editing-speaker-id = sp.id;
+                                                    root.editing-speaker-name = sp.label;
+                                                    return accept;
+                                                }
+                                                return reject;
+                                            }
+                                        }
+
+                                        HorizontalLayout {
+                                            padding-left: Theme.space-8;
+                                            padding-right: Theme.space-8;
+                                            spacing: Theme.space-8;
+                                            alignment: center;
+
+                                            VerticalLayout {
+                                                alignment: center;
+                                                Rectangle {
+                                                    width: 6px;
+                                                    height: 6px;
+                                                    border-radius: 3px;
+                                                    background: sp.color-index == 0 ? Theme.speaker-0
+                                                        : sp.color-index == 1 ? Theme.speaker-1
+                                                        : sp.color-index == 2 ? Theme.speaker-2
+                                                        : Theme.speaker-3;
+                                                }
+                                            }
+
+                                            Text {
+                                                text: sp.label;
+                                                font-family: Theme.font-body;
+                                                font-size: Theme.text-meta;
+                                                font-weight: 600;
+                                                color: Theme.ink-primary;
+                                                vertical-alignment: center;
+                                            }
+                                        }
+
+                                        TouchArea {
+                                            mouse-cursor: pointer;
+                                            clicked => {
+                                                root.editing-speaker-id = sp.id;
+                                                root.editing-speaker-name = sp.label;
+                                            }
+                                        }
+
+                                        FocusRing {
+                                            active: sp-focus.has-focus;
+                                            radius: Theme.radius-pill;
+                                        }
+                                    }
+                                }
+
+                                if root.editing-speaker-id >= 0 : Rectangle {
+                                    background: Theme.bg-surface;
+                                    border-radius: Theme.radius-sm;
+                                    border-width: 1px;
+                                    border-color: Theme.border-strong;
+
+                                    HorizontalLayout {
+                                        padding: Theme.space-8;
+                                        spacing: Theme.space-8;
+
+                                        Text {
+                                            text: "Rename:";
+                                            font-family: Theme.font-body;
+                                            font-size: Theme.text-meta;
+                                            color: Theme.ink-secondary;
+                                            vertical-alignment: center;
+                                        }
+
+                                        TextField {
+                                            horizontal-stretch: 1;
+                                            placeholder: "Speaker name…";
+                                            accessible-name: "New speaker name";
+                                            text <=> root.editing-speaker-name;
+                                            accepted(val) => {
+                                                if (val != "") {
+                                                    root.rename-speaker(root.editing-speaker-id, val);
+                                                    root.editing-speaker-id = -1;
+                                                }
+                                            }
+                                        }
+
+                                        Button {
+                                            label: "Save";
+                                            variant: "primary";
+                                            size: "sm";
+                                            enabled: root.editing-speaker-name != "";
+                                            clicked => {
+                                                root.rename-speaker(root.editing-speaker-id, root.editing-speaker-name);
+                                                root.editing-speaker-id = -1;
+                                            }
+                                        }
+
+                                        Button {
+                                            label: "Cancel";
+                                            variant: "ghost";
+                                            size: "sm";
+                                            clicked => {
+                                                root.editing-speaker-id = -1;
+                                                root.editing-speaker-name = "";
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            HairlineDivider {}
+
+                            Text {
+                                text: "TRANSCRIPT";
+                                font-family: Theme.font-body;
+                                font-size: Theme.text-mono;
+                                font-weight: 600;
+                                letter-spacing: 0.6px;
+                                color: Theme.ink-secondary;
+                            }
+
+                            if root.segments.length == 0 : EmptyState {
+                                vertical-stretch: 1;
+                                title: "No transcript segments available.";
+                                subtitle: "Segments will appear once audio is processed.";
+                            }
+
+                            if root.segments.length > 0 : ListView {
+                                vertical-stretch: 1;
+
+                                for seg in root.segments : Rectangle {
+                                    background: transparent;
+
+                                    VerticalLayout {
+                                        spacing: 0px;
+
+                                        HorizontalLayout {
+                                            padding-top: Theme.space-12;
+                                            padding-bottom: Theme.space-12;
+                                            spacing: Theme.space-12;
+
+                                            Text {
+                                                width: 48px;
+                                                text: seg.timestamp;
+                                                font-family: Theme.font-mono;
+                                                font-size: Theme.text-mono;
+                                                color: Theme.ink-secondary;
+                                                vertical-alignment: top;
+                                            }
+
+                                            VerticalLayout {
+                                                horizontal-stretch: 1;
+                                                spacing: Theme.space-4;
+
+                                                Text {
+                                                    text: seg.speaker-label;
+                                                    font-family: Theme.font-body;
+                                                    font-size: Theme.text-meta;
+                                                    font-weight: 600;
+                                                    color: seg.color-index == 0 ? Theme.speaker-0
+                                                        : seg.color-index == 1 ? Theme.speaker-1
+                                                        : seg.color-index == 2 ? Theme.speaker-2
+                                                        : Theme.speaker-3;
+                                                }
+                                                Text {
+                                                    text: seg.text;
+                                                    font-family: Theme.font-body;
+                                                    font-size: Theme.text-body;
+                                                    color: Theme.ink-primary;
+                                                    wrap: word-wrap;
+                                                }
+                                            }
+                                        }
+
+                                        HairlineDivider {}
+                                    }
+                                }
+                            }
                         }
                     }
                 }

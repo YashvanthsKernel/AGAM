@@ -234,6 +234,8 @@ pub struct Config {
     pub user_name: Option<String>,
     /// Whether the user has completed or dismissed first-run onboarding.
     pub onboarding_completed: bool,
+    /// Persist Light/Dark appearance choice across restarts.
+    pub dark_mode: bool,
 }
 
 impl Config {
@@ -346,16 +348,19 @@ launch_at_login = false
         let loaded: Config = toml::from_str(legacy_toml).expect("legacy config parses");
         assert_eq!(loaded.user_name, None);
         assert!(!loaded.onboarding_completed);
+        assert!(!loaded.dark_mode);
 
         let mut cfg = Config {
             user_name: Some("Asha".to_string()),
             onboarding_completed: true,
+            dark_mode: true,
             ..Default::default()
         };
         let encoded = toml::to_string_pretty(&cfg).expect("serialize");
         let roundtrip: Config = toml::from_str(&encoded).expect("deserialize");
         assert_eq!(roundtrip.user_name.as_deref(), Some("Asha"));
         assert!(roundtrip.onboarding_completed);
+        assert!(roundtrip.dark_mode);
         cfg.user_name = None;
         assert!(cfg.validate().is_ok());
     }

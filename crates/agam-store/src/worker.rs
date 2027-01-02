@@ -180,6 +180,10 @@ pub(crate) enum Command {
         limit: u64,
         reply: oneshot::Sender<Result<Vec<MeetingRecord>>>,
     },
+    DeleteMeeting {
+        id: String,
+        reply: oneshot::Sender<Result<bool>>,
+    },
     AddMeetingSegment {
         segment: MeetingSegment,
         reply: oneshot::Sender<Result<i64>>,
@@ -525,6 +529,9 @@ pub(crate) fn run_worker(
             }
             Command::ListMeetings { limit, reply } => {
                 let _ = reply.send(list_meetings(&conn, limit));
+            }
+            Command::DeleteMeeting { id, reply } => {
+                let _ = reply.send(delete_meeting(&conn, &id));
             }
             Command::AddMeetingSegment { segment, reply } => {
                 let _ = reply.send(add_meeting_segment(&conn, &segment));
@@ -1327,6 +1334,18 @@ fn list_meetings(conn: &Connection, limit: u64) -> Result<Vec<MeetingRecord>> {
         out.push(row.map_err(db_err)?);
     }
     Ok(out)
+}
+
+fn delete_meeting(conn: &Connection, id: &str) -> Result<bool> {
+    conn.execute(
+        "DELETE FROM meeting_segments WHERE meeting_id = ?1",
+        params![id],
+    )
+    .map_err(db_err)?;
+    let deleted = conn
+        .execute("DELETE FROM meetings WHERE id = ?1", params![id])
+        .map_err(db_err)?;
+    Ok(deleted > 0)
 }
 
 fn add_meeting_segment(conn: &Connection, seg: &MeetingSegment) -> Result<i64> {
