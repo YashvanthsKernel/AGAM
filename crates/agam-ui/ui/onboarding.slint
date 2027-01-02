@@ -287,17 +287,16 @@ export component OnboardingView inherits Rectangle {
                 vertical-stretch: 1;
 
                 HorizontalLayout {
-                    padding-top: Theme.space-32;
-                    padding-bottom: Theme.space-32;
+                    padding-top: Theme.space-20;
+                    padding-bottom: Theme.space-20;
                     padding-left: Theme.space-24;
                     padding-right: Theme.space-24;
                     alignment: center;
 
                     VerticalLayout {
-                        horizontal-stretch: 1;
-                        max-width: 520px;
+                        width: min(root.width - Theme.space-48, 520px);
                         alignment: center;
-                        spacing: Theme.space-24;
+                        spacing: Theme.space-20;
 
                         // ===== STEP 1: WELCOME =====
                         if root.current-step == 1 : VerticalLayout {
@@ -976,7 +975,7 @@ export component OnboardingView inherits Rectangle {
 
                         // ===== STEP 7: DONE SUMMARY =====
                         if root.current-step == 7 : VerticalLayout {
-                            spacing: Theme.space-20;
+                            spacing: Theme.space-16;
 
                             Rectangle {
                                 background: Theme.bg-surface;
@@ -987,15 +986,15 @@ export component OnboardingView inherits Rectangle {
                                 VerticalLayout {
                                     padding-left: Theme.space-20;
                                     padding-right: Theme.space-20;
-                                    padding-top: Theme.space-8;
-                                    padding-bottom: Theme.space-8;
+                                    padding-top: Theme.space-4;
+                                    padding-bottom: Theme.space-4;
                                     spacing: 0px;
 
                                     for item[idx] in root.step-summaries : VerticalLayout {
                                         if idx > 0 : HairlineDivider {}
                                         HorizontalLayout {
-                                            padding-top: Theme.space-12;
-                                            padding-bottom: Theme.space-12;
+                                            padding-top: Theme.space-8;
+                                            padding-bottom: Theme.space-8;
                                             spacing: Theme.space-12;
 
                                             VerticalLayout {
@@ -1044,8 +1043,8 @@ export component OnboardingView inherits Rectangle {
                                     HairlineDivider {}
 
                                     HorizontalLayout {
-                                        padding-top: Theme.space-12;
-                                        padding-bottom: Theme.space-12;
+                                        padding-top: Theme.space-8;
+                                        padding-bottom: Theme.space-8;
                                         spacing: Theme.space-8;
                                         alignment: space-between;
 
