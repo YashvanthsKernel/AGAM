@@ -29,7 +29,7 @@ export component OverlayWindow inherits Window {
     in property <[float]> wave-bars: [0.15, 0.25, 0.4, 0.55, 0.4, 0.25, 0.15];
     in property <int> processing-dot: 0; // 0..3 pulsed by Rust timer strictly while processing
     in property <bool> show-cancel: false;
-    in property <bool> reduce-motion <=> Theme.reduce-motion;
+    in-out property <bool> reduce-motion <=> Theme.reduce-motion;
 
     callback cancel-clicked();
     callback pill-clicked();
@@ -50,6 +50,12 @@ export component OverlayWindow inherits Window {
     pill := Rectangle {
         visible: !root.is-idle;
         opacity: root.is-idle ? 0.0 : 1.0;
+        accessible-role: text;
+        accessible-label: root.is-error ? root.status-text
+            : root.is-done ? "Dictation inserted"
+            : root.is-processing ? "Processing dictation"
+            : root.is-listening ? (root.partial-text != "" ? root.partial-text : "Listening")
+            : "Agam";
         width: root.target-width;
         height: 40px;
         x: (root.width - self.width) / 2;
