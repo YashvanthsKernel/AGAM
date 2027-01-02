@@ -120,3 +120,10 @@ Baseline live desktop product audit of clean `main` (`redesign/experience` @ `c4
 - `UI-021` (P2, `shell` / `agam-store`): Deferred lightweight SQL `audio_opus IS NOT NULL` boolean query so Home Replay button lights up without loading 200 blobs into RAM.
 - `UI-016` (P2, OS/env note): Under simulated `SLINT_SCALE_FACTOR=1.5`/`2.0` at physical `820x560`, Windows does not update min-track size so logical viewport drops below `820x560` (minor eliding on Home stats strip). Real Windows scaling on this host is `96 DPI` (100%).
 - **P0 open: 0 | P1 open: 0.**
+
+## Final Reviewer Blocker Pass (`ab32297`)
+
+- `REV-001` (P1, `onboarding`) — **verified fixed**: Skip setup + restart with 0 history lands cleanly on Home with `"Finish setup · 1 of 7"` + secondary `"Resume setup"` button (`Step2Takeover=0`, `screenshots/after/home-resume-banner@1.0.png`, unit test `skip_setup_prevents_auto_open_takeover_on_restart`).
+- `REV-002` (P1, `shell`) — **verified fixed**: `--config <override>` updates `paths.config_file` + `paths.config_dir` (`DefaultPathCreated=False`, `OverrideHasDark=True`, 2/2 `agam` unit tests).
+- Refreshed `screenshots/after/home-1920x1080@1.0.png` and `screenshots/after/home-maximized@1.0.png` confirming full 880 px centered column (`UI-034`).
+- **Final status: P0 open: 0 | P1 open: 0.**

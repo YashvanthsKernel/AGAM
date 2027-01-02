@@ -1,5 +1,5 @@
 {
-  "GeneratedAt": "2027-01-02T14:38:32.1105731+05:30",
+  "GeneratedAt": "2027-01-02T15:15:16.8902554+05:30",
   "AgamExe": "D:\\agam-target\\release\\agam.exe",
   "ScaleFactor": 0.0,
   "Summary": {
@@ -12,12 +12,12 @@
     {
       "Test": "headless-smoke",
       "Status": "PASS",
-      "Details": "exit=0 len=556"
+      "Details": "exit=0 len=542"
     },
     {
       "Test": "launch-hub",
       "Status": "PASS",
-      "Details": "hwnd=274408 size=1056x719"
+      "Details": "hwnd=403804 size=1056x719"
     },
     {
       "Test": "uia-interactive-roles",
@@ -32,72 +32,72 @@
     {
       "Test": "nav-dictionary",
       "Status": "PASS",
-      "Details": "Dictionary (clicked@272,346)"
+      "Details": "Dictionary (clicked@194,268)"
     },
     {
       "Test": "nav-snippets",
       "Status": "PASS",
-      "Details": "Snippets (clicked@272,382)"
+      "Details": "Snippets (clicked@194,304)"
     },
     {
       "Test": "nav-notes",
       "Status": "PASS",
-      "Details": "Notes (clicked@272,418)"
+      "Details": "Notes (clicked@194,340)"
     },
     {
       "Test": "nav-meetings",
       "Status": "PASS",
-      "Details": "Meetings (clicked@272,454)"
+      "Details": "Meetings (clicked@194,376)"
     },
     {
       "Test": "nav-settings",
       "Status": "PASS",
-      "Details": "Settings (clicked@272,854)"
+      "Details": "Settings (clicked@194,776)"
     },
     {
       "Test": "nav-home",
       "Status": "PASS",
-      "Details": "Home (clicked@272,310)"
+      "Details": "Home (clicked@194,232)"
     },
     {
       "Test": "settings-sub-general",
       "Status": "PASS",
-      "Details": "General (clicked@495,334)"
+      "Details": "General (clicked@417,256)"
     },
     {
       "Test": "settings-sub-dictation-shortcut",
       "Status": "PASS",
-      "Details": "Dictation & Shortcut (clicked@495,368)"
+      "Details": "Dictation & Shortcut (clicked@417,290)"
     },
     {
       "Test": "settings-sub-microphone",
       "Status": "PASS",
-      "Details": "Microphone (clicked@495,402)"
+      "Details": "Microphone (clicked@417,324)"
     },
     {
       "Test": "settings-sub-models",
       "Status": "PASS",
-      "Details": "Models (clicked@495,436)"
+      "Details": "Models (clicked@417,358)"
     },
     {
       "Test": "settings-sub-appearance",
       "Status": "PASS",
-      "Details": "Appearance (clicked@495,470)"
+      "Details": "Appearance (clicked@417,392)"
     },
     {
       "Test": "settings-sub-privacy",
       "Status": "PASS",
-      "Details": "Privacy (clicked@495,504)"
+      "Details": "Privacy (clicked@417,426)"
     },
     {
       "Test": "settings-sub-about",
       "Status": "PASS",
-      "Details": "About (clicked@495,538)"
+      "Details": "About (clicked@417,460)"
     },
     {
       "Test": "settings-persistence",
       "Status": "WARN",
-      "Details": "UIA click(settings=True, appearance=True, dark=True), darkInConfig=False"
+      "Details": "UIA click(settings=True, appearance=False, dark=False), darkInConfig=False"
     },
     {
       "Test": "onboarding-visible",

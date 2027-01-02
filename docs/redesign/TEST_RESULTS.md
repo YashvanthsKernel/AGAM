@@ -1,17 +1,23 @@
 # Agam v1.4 "Warm Quiet Studio" — QA Test Results
 
-Final verification report on branch `redesign/experience` @ **`9098d79`** in `D:\AGAM-redesign` (`CARGO_TARGET_DIR=D:\agam-target`).
+Final verification report on branch `redesign/experience` @ **`ab32297`** in `D:\AGAM-redesign` (`CARGO_TARGET_DIR=D:\agam-target`).
 
-**Verdict: PASS (0 open P0, 0 open P1).** Ready for independent `reviewer`.
+**Verdict: PASS (0 open P0, 0 open P1 — including `REV-001` & `REV-002`).** Ready for `@reviewer` final **GO**.
 
-## 1. Build & Automated Cargo Gates (`9098d79`)
+## 1. Build & Automated Cargo Gates (`ab32297`)
 
 | Gate | Command | Result | Log |
 | --- | --- | --- | --- |
-| Release build | `cargo build --release -p agam -p agam-cli` (`CMAKE_C_FLAGS_RELEASE="/O2 /Ob2 /DNDEBUG"`, `GGML_NATIVE=OFF`) | **PASS (exit 0)**, 5m 03s | `docs/redesign/qa-logs/build-release.log` |
-| Unit & integration tests | `cargo test --workspace` | **PASS (exit 0)**, **177 passed / 0 failed / 0 ignored** (28 suites) | `docs/redesign/qa-logs/test.log` |
+| Release build | `cargo build --release -p agam -p agam-cli` (`CMAKE_C_FLAGS_RELEASE="/O2 /Ob2 /DNDEBUG"`, `GGML_NATIVE=OFF`) | **PASS (exit 0)**, 6m 26s | `docs/redesign/qa-logs/build-release.log` |
+| Unit & integration tests | `cargo test --workspace` | **PASS (exit 0)**, **180 passed / 0 failed / 0 ignored** (28 suites, incl. `REV-001` + `REV-002` tests) | `docs/redesign/qa-logs/test.log` |
 | Clippy | `cargo clippy --workspace --all-targets -- -D warnings` | **PASS (exit 0)** | `docs/redesign/qa-logs/clippy.log` |
 | Formatting | `cargo fmt --all -- --check` | **PASS (exit 0)** | `docs/redesign/qa-logs/fmt.log` |
+
+## 1b. Live Reviewer Blocker Checks (`ab32297`)
+
+- **`REV-001` (Skip setup + restart, 0 history):** Launched with `onboarding_completed = false`, `onboarding_skipped = true`, `onboarding_step = 2`, `1 = "done"`. Landed on **Home** with **`Finish setup · 1 of 7`** + secondary **`Resume setup`** button (`Step2Takeover=0`). Screenshot: `screenshots/after/home-resume-banner@1.0.png`.
+- **`REV-002` (`--config` override persistence):** Launched with `--data-dir <r2>\data --config <r2>\override-only.toml`. Clicked Dark mode toggle (`ControlType.Button @ 980,248`). Verified **`DefaultPathCreated=False`** (`<r2>\data\config\config.toml` untouched/not created) and **`OverrideHasDark=True`** (`dark_mode = true` written to `<r2>\override-only.toml`).
+- **Stale screenshots refreshed:** `screenshots/after/home-1920x1080@1.0.png` and `screenshots/after/home-maximized@1.0.png` re-captured on `ab32297`, confirming full 880 px centered column (`UI-034`).
 
 ## 2. UI & Functional Smoke Suite (`tests/ui/smoke.ps1`)
 
