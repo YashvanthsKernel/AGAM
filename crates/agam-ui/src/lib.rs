@@ -35,6 +35,7 @@ use crate::models_vm::{
     format_timestamp_ms, index_to_retention, map_dictation_state, model_kind_label,
     model_status_info, parse_shortcut_keycaps, preset_to_binding, retention_to_index,
 };
+use crate::onboarding_vm::{OnboardingVm, SAMPLE_EXTERNAL_PROMPT};
 use crate::sounds::{SoundCue, SoundPlayer};
 use crate::tray::{SystemTray, TrayAction};
 
@@ -52,7 +53,6 @@ const OVERLAY_LOGICAL_H: f32 = 56.0;
 const OVERLAY_WAVE_BARS: usize = 7;
 const OVERLAY_DONE_HOLD_MS: u64 = 600;
 const OVERLAY_ERROR_MAX_CHARS: usize = 40;
-const SAMPLE_DICTATION_PROMPT: &str = "Agam keeps my notes private on this PC.";
 const UNDO_DELETE_WINDOW_SECS: u64 = 6;
 
 /// Select the catalog's recommended non-experimental ASR model ID without hard-coding.
@@ -147,11 +147,16 @@ pub struct UiState {
     pub overlay_error_gen: u64,
     pub overlay_done_gen: u64,
     pub onboarding_checked: bool,
+    pub onboarding: OnboardingVm,
+    pub hub_visible: bool,
     pub mic_probe_cancel: Arc<AtomicBool>,
+    pub step4_listener_cancel: Arc<AtomicBool>,
+    pub step6_listener_cancel: Arc<AtomicBool>,
 }
 
 impl UiState {
     pub fn from_config(config: Config) -> Self {
+        let onboarding = OnboardingVm::from_config(&config);
         let active_asr = config.asr.default.clone();
         let active_llm = config.llm.default.clone();
         let active_mic = config
@@ -188,7 +193,11 @@ impl UiState {
             overlay_error_gen: 0,
             overlay_done_gen: 0,
             onboarding_checked: false,
+            onboarding,
+            hub_visible: false,
             mic_probe_cancel: Arc::new(AtomicBool::new(false)),
+            step4_listener_cancel: Arc::new(AtomicBool::new(false)),
+            step6_listener_cancel: Arc::new(AtomicBool::new(false)),
         }
     }
 }
@@ -358,6 +367,8 @@ impl UiApp {
         self.hub.set_launch_at_login(cfg.launch_at_login);
 
         refresh_keychain_flags(self.platform.as_deref(), &self.hub);
+        drop(st);
+        sync_onboarding_banner(&self.state, &self.hub);
 
         self.overlay.set_pill_state(SharedString::from("idle"));
         self.overlay.set_status_text(SharedString::from(""));
@@ -410,10 +421,13 @@ impl UiApp {
         }
 
         // Close-to-tray: clicking X hides Hub unless an explicit quit was requested.
+        // Immediately stop gated onboarding mic/hook/insertion listeners when hiding Hub.
         {
             let quit_flag = Arc::clone(&self.quit_requested);
+            let state_close = Arc::clone(&self.state);
             let hub_close = self.hub.as_weak();
             self.hub.window().on_close_requested(move || {
+                stop_onboarding_listeners(&state_close);
                 if quit_flag.load(Ordering::Acquire) {
                     slint::CloseRequestResponse::HideWindow
                 } else {
@@ -488,6 +502,7 @@ impl UiApp {
                             total,
                         },
                     );
+                    st.onboarding.on_model_download_started(&model_id);
                 }
                 if let Some(hub) = hub_weak.upgrade() {
                     let msg = format!("Downloading {model_name}…");
@@ -523,6 +538,7 @@ impl UiApp {
                                         total: p.total,
                                     },
                                 );
+                                st.onboarding.on_model_download_progress(frac);
                             }
                             let hb = prog_hub.clone();
                             let _ = slint::invoke_from_event_loop(move || {
@@ -543,14 +559,30 @@ impl UiApp {
                         Ok(_) => {
                             let _ = engine.send(EngineCommand::RefreshModels).await;
                             refresh_engine_readiness(&engine, &state, &hub_w).await;
+                            let verified = matches!(
+                                manager.status(&model_id).await,
+                                Ok(ModelStatus::Installed { .. })
+                            );
+                            let asr_ok = engine
+                                .status()
+                                .await
+                                .map(|s| s.asr_available)
+                                .unwrap_or(false);
+                            {
+                                let mut st = state.lock().expect("state");
+                                st.onboarding
+                                    .update_model_readiness(verified, verified, asr_ok);
+                            }
                             let hb = hub_w.clone();
+                            let st_done = Arc::clone(&state);
                             let _ = slint::invoke_from_event_loop(move || {
                                 if let Some(hub) = hb.upgrade() {
                                     hub.set_model_downloading(false);
                                     hub.set_model_download_progress(1.0);
+                                    sync_onboarding_banner(&st_done, &hub);
                                     set_settings_feedback(
                                         &hub,
-                                        "Whisper Base installed and ready.",
+                                        format!("{model_name} installed and ready."),
                                         false,
                                     );
                                 }
@@ -558,6 +590,11 @@ impl UiApp {
                         }
                         Err(e) => {
                             let msg = format!("Download failed: {e}");
+                            state
+                                .lock()
+                                .expect("state")
+                                .onboarding
+                                .on_model_download_failed(&msg);
                             let hb = hub_w.clone();
                             let _ = slint::invoke_from_event_loop(move || {
                                 if let Some(hub) = hb.upgrade() {
@@ -596,10 +633,18 @@ impl UiApp {
 
         // Resume onboarding from Home banner or sidebar "Get Started"
         {
+            let state = Arc::clone(&self.state);
             let hub_weak = self.hub.as_weak();
             self.hub.on_resume_onboarding(move || {
+                let step = {
+                    let mut st = state.lock().expect("state");
+                    st.hub_visible = true;
+                    st.onboarding.current_step
+                };
                 if let Some(hub) = hub_weak.upgrade() {
+                    hub.set_onboarding_step(i32::from(step));
                     hub.set_current_tab(6);
+                    sync_onboarding_banner(&state, &hub);
                 }
             });
         }
@@ -733,6 +778,11 @@ impl UiApp {
                     // Stop any active microphone probe when leaving Settings/Onboarding.
                     if tab != 5 && tab != 6 {
                         st.mic_probe_cancel.store(true, Ordering::Release);
+                    }
+                    if tab != 6 {
+                        st.step4_listener_cancel.store(true, Ordering::Release);
+                        st.step6_listener_cancel.store(true, Ordering::Release);
+                        st.onboarding.clear_pressed_keys();
                     }
                     st.hydrated_tabs.insert(tab)
                 };
@@ -1321,6 +1371,7 @@ impl UiApp {
                 } else {
                     Some(dev.to_string())
                 };
+                st.onboarding.on_mic_device_changed();
                 if let Some(hub) = hub_weak.upgrade() {
                     hub.set_active_mic(dev);
                 }
@@ -1347,6 +1398,7 @@ impl UiApp {
                 let cfg = {
                     let mut st = state.lock().expect("state");
                     st.config.hotkeys.push_to_talk = binding.to_string();
+                    st.onboarding.on_shortcut_preset_changed();
                     if let Some(hub) = hub_weak.upgrade() {
                         hub.set_hk_ptt(SharedString::from(binding));
                         apply_hotkey_keycaps(
@@ -1527,6 +1579,7 @@ impl UiApp {
                                         total: p.total,
                                     },
                                 );
+                                st.onboarding.on_model_download_progress(frac);
                             }
                             if is_rec {
                                 let hb = prog_hub.clone();
@@ -1670,17 +1723,21 @@ impl UiApp {
             });
         }
 
-        // Onboarding callbacks
+        // Onboarding callbacks (honest state machine in onboarding_vm.rs)
         {
+            let state = Arc::clone(&self.state);
             let hub_weak = self.hub.as_weak();
             self.hub.on_copy_sample_prompt(move || {
                 let ok = arboard::Clipboard::new()
-                    .and_then(|mut cb| cb.set_text(SAMPLE_DICTATION_PROMPT))
+                    .and_then(|mut cb| cb.set_text(SAMPLE_EXTERNAL_PROMPT))
                     .is_ok();
-                if let Some(hub) = hub_weak.upgrade()
-                    && ok
-                {
-                    hub.set_step4_done(true);
+                if ok {
+                    // Copying the sample prompt NEVER marks Step 6 done.
+                    let mut st = state.lock().expect("state");
+                    st.onboarding.on_sample_prompt_copied();
+                }
+                if let Some(hub) = hub_weak.upgrade() {
+                    sync_onboarding_banner(&state, &hub);
                 }
             });
         }
@@ -1691,12 +1748,16 @@ impl UiApp {
             let hub_weak = self.hub.as_weak();
             let rt = self.runtime.clone();
             self.hub.on_onboarding_skip(move || {
-                state
-                    .lock()
-                    .expect("state")
-                    .mic_probe_cancel
-                    .store(true, Ordering::Release);
-                persist_onboarding_completed(&state, &paths, &store, &hub_weak, &rt);
+                stop_onboarding_listeners(&state);
+                let cfg = {
+                    let mut st = state.lock().expect("state");
+                    st.onboarding.skip_setup();
+                    let mut cfg = st.config.clone();
+                    st.onboarding.apply_to_config(&mut cfg);
+                    st.config = cfg.clone();
+                    cfg
+                };
+                persist_onboarding_config(cfg, &paths, &store, &state, &hub_weak, &rt);
             });
         }
         {
@@ -1706,12 +1767,16 @@ impl UiApp {
             let hub_weak = self.hub.as_weak();
             let rt = self.runtime.clone();
             self.hub.on_onboarding_complete(move || {
-                state
-                    .lock()
-                    .expect("state")
-                    .mic_probe_cancel
-                    .store(true, Ordering::Release);
-                persist_onboarding_completed(&state, &paths, &store, &hub_weak, &rt);
+                stop_onboarding_listeners(&state);
+                let cfg = {
+                    let mut st = state.lock().expect("state");
+                    let _ = st.onboarding.continue_step();
+                    let mut cfg = st.config.clone();
+                    st.onboarding.apply_to_config(&mut cfg);
+                    st.config = cfg.clone();
+                    cfg
+                };
+                persist_onboarding_config(cfg, &paths, &store, &state, &hub_weak, &rt);
             });
         }
         // Real non-blocking microphone probe (up to 5 s on a dedicated worker thread)
@@ -1934,6 +1999,7 @@ impl UiApp {
                             });
                         }
                         Ok(LifecycleEvent::PowerSuspend | LifecycleEvent::SessionLock) => {
+                            stop_onboarding_listeners(&state_l);
                             {
                                 let mut st = state_l.lock().expect("state");
                                 st.is_active = false;
@@ -2363,6 +2429,7 @@ fn handle_engine_event(
             let hb_w = hub_w.clone();
             let done_gen = {
                 let mut st = state.lock().expect("state");
+                st.onboarding.on_transcription_final(&final_text);
                 st.overlay_done_gen = st.overlay_done_gen.wrapping_add(1).max(1);
                 st.overlay_done_gen
             };
@@ -2513,9 +2580,23 @@ fn handle_engine_event(
             downloaded,
             total,
         } => {
-            let mut st = state.lock().expect("state");
-            st.model_progress
-                .insert(model_id, ModelStatus::Downloading { downloaded, total });
+            let frac = total
+                .filter(|&t| t > 0)
+                .map(|t| (downloaded as f64 / t as f64).clamp(0.0, 1.0) as f32)
+                .unwrap_or(0.0);
+            {
+                let mut st = state.lock().expect("state");
+                st.model_progress
+                    .insert(model_id, ModelStatus::Downloading { downloaded, total });
+                st.onboarding.on_model_download_progress(frac);
+            }
+            let hb_w = hub_w.clone();
+            let _ = slint::invoke_from_event_loop(move || {
+                if let Some(hub) = hb_w.upgrade() {
+                    hub.set_model_downloading(true);
+                    hub.set_model_download_progress(frac);
+                }
+            });
         }
         AgamEvent::MeetingDetected { app } => {
             let hb_w = hub_w.clone();
@@ -2987,19 +3068,41 @@ fn refresh_keychain_flags(platform: Option<&dyn Platform>, hub: &HubWindow) {
     hub.set_key_cloud_asr_saved(has_key("cloud_asr_api_key"));
 }
 
-fn persist_onboarding_completed(
-    state: &Arc<Mutex<UiState>>,
+fn stop_onboarding_listeners(state: &Arc<Mutex<UiState>>) {
+    let mut st = state.lock().expect("state");
+    st.hub_visible = false;
+    st.mic_probe_cancel.store(true, Ordering::Release);
+    st.step4_listener_cancel.store(true, Ordering::Release);
+    st.step6_listener_cancel.store(true, Ordering::Release);
+    st.onboarding.clear_pressed_keys();
+    st.audio_level = 0.0;
+}
+
+fn sync_onboarding_banner(state: &Arc<Mutex<UiState>>, hub: &HubWindow) {
+    let (skipped, done_count, step) = {
+        let st = state.lock().expect("state");
+        (
+            st.onboarding.should_show_resume_banner(),
+            st.onboarding.completed_steps_count() as i32,
+            i32::from(st.onboarding.current_step),
+        )
+    };
+    hub.set_onboarding_skipped(skipped);
+    hub.set_onboarding_completed_steps(done_count);
+    hub.set_onboarding_total_steps(i32::from(crate::onboarding_vm::ONBOARDING_TOTAL_STEPS));
+    hub.set_onboarding_step(step);
+}
+
+fn persist_onboarding_config(
+    cfg: Config,
     paths: &AppPaths,
     store: &Store,
+    state: &Arc<Mutex<UiState>>,
     hub_w: &Weak<HubWindow>,
     rt: &tokio::runtime::Handle,
 ) {
-    let cfg = {
-        let mut st = state.lock().expect("state");
-        st.config.onboarding_completed = true;
-        st.config.clone()
-    };
     if let Some(hub) = hub_w.upgrade() {
+        sync_onboarding_banner(state, &hub);
         hub.set_current_tab(0);
     }
     let path = paths.config_file.clone();
@@ -3008,7 +3111,7 @@ fn persist_onboarding_completed(
     let hb = hub_w.clone();
     rt.spawn(async move {
         if let Err(e) = cfg.save(&path) {
-            warn!(error = %e, "failed to persist onboarding_completed flag");
+            warn!(error = %e, "failed to persist onboarding state");
         }
         refresh_home(&store, &state, &hb).await;
         let _ = refresh_history(&store, &state, &hb, None, false).await;

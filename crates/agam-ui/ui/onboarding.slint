@@ -1,347 +1,634 @@
+// Agam v1.4 — "Warm Quiet Studio" 7-step interactive Onboarding ("Get Started").
+// Full-window takeover (no sidebar):
+// - Top bar: spiral + wordmark left, 7-segment progress bar + "Step n of 7" centre,
+//   persistent download progress pill + "Skip setup" right.
+// - Centre column: 520px wide, actionable stage (radius 14px), 32px Manrope Bold (-0.8) title,
+//   <= 2 lines 14px secondary body.
+// - Footer: Back (ghost) left; helper line + optional "Skip this step" + primary Continue (lg 40px, yellow) right.
+// - Keys: Enter = Continue, Alt+Left = Back.
+// - Zero idle animation; all transitions honor Theme.reduce-motion.
+
 import { ScrollView } from "std-widgets.slint";
 import { Theme } from "theme.slint";
 import {
-    ActionBtn,
+    Badge,
+    Banner,
+    BrandLockup,
+    Button,
     HairlineDivider,
     Keycap,
-    TagChip,
+    ProgressBar,
+    SegmentedControl,
+    Select,
 } from "components.slint";
 
+export struct OnboardingKeycapItem {
+    label: string,
+    lit: bool,
+}
+
+export struct OnboardingStepSummaryItem {
+    step: int,
+    title: string,
+    status: string, // "pending" | "done" | "skipped"
+    detail: string,
+}
+
 export component OnboardingView inherits Rectangle {
-    in property <[string]> shortcut-keycaps: ["Ctrl", "Win"];
-    in property <string> shortcut-label: "Ctrl + Win";
+    // Core navigation & progress
+    in property <int> current-step: 1; // 1..=7
+    in property <int> total-steps: 7;
+    in property <bool> can-continue: true;
+    in property <bool> can-skip-step: false;
+    in property <string> helper-text: "";
+    in property <bool> all-core-done: false;
+
+    // Step 2: Language & Model
+    in property <[string]> language-labels: ["English", "Tamil", "Tamil + English"];
+    in property <[string]> language-codes: ["en", "ta", "ta-en"];
+    in property <int> selected-language-index: 0;
+    in property <string> selected-language-code: "en";
+    in property <string> rec-model-id: "";
+    in property <string> rec-model-name: "Recommended speech model";
+    in property <string> rec-model-size: "";
+    in property <string> rec-model-speed: "";
+    in property <string> rec-model-languages: "";
+    in property <bool> rec-model-on-device: true;
+    in property <bool> rec-model-streaming: false;
     in property <bool> asr-ready: false;
+    in property <bool> step2-done: false;
     in property <bool> model-downloading: false;
     in property <float> model-download-progress: 0.0;
+    in property <string> model-download-error: "";
     in property <string> asr-setup-message: "";
 
+    // Step 3: Microphone (strictly gated to Step 3 visibility by host)
+    in property <[string]> mic-devices: ["System Default"];
+    in property <int> selected-mic-index: 0;
     in property <float> mic-level: 0.0;
+    in property <int> mic-speech-ms: 0;
+    in property <int> mic-speech-required-ms: 300;
     in property <bool> mic-testing: false;
-    in property <string> mic-status: "Speak normally for a second to confirm your microphone responds.";
+    in property <bool> mic-verified: false;
+    in property <string> mic-status: "Speak normally for a moment to confirm your microphone responds.";
+    in property <string> mic-error: "";
+
+    // Step 4: Shortcut & physical keycaps
+    in property <[string]> shortcut-keycaps: ["Ctrl", "Win"];
+    in property <[OnboardingKeycapItem]> live-keycaps: [
+        { label: "Ctrl", lit: false },
+        { label: "Win", lit: false },
+    ];
+    in property <string> shortcut-label: "Ctrl + Win";
+    in property <[string]> shortcut-presets: ["Ctrl + Win", "Hold Caps Lock", "Hold Alt", "Custom"];
+    in property <int> shortcut-preset-index: 0;
+    in property <bool> shortcut-verified: false;
+    in property <string> shortcut-feedback: "";
+
+    // Step 5: Practice
+    in property <[string]> practice-phrases: ["Agam keeps my notes private on this PC."];
+    in property <string> practice-text: "";
+    in property <int> practice-word-count: 0;
+    in property <bool> step5-done: false;
+
+    // Step 6: External app
+    in property <bool> step6-done: false;
+    in property <bool> step6-skipped: false;
+    in property <string> external-app-target: "";
+    in property <bool> prompt-copied: false;
+
+    // Step 7: Summary
+    in property <[OnboardingStepSummaryItem]> step-summaries: [];
+
+    // Legacy compatibility props (kept so older Hub bindings continue compiling cleanly)
     in property <bool> step1-done: false;
-    in property <bool> step2-done: false;
     in property <bool> step3-done: false;
     in property <bool> step4-done: false;
 
-    callback download-recommended-model();
-    callback open-models();
-    callback test-mic();
-    callback run-first-dictation();
-    callback copy-sample-prompt();
+    // Callbacks
+    callback continue-clicked();
+    callback back-clicked();
+    callback skip-step-clicked();
     callback skip-onboarding();
     callback finish-onboarding();
 
+    callback select-language(int);
+    callback download-recommended-model();
+    callback open-models();
+
+    callback select-mic-device(string);
+    callback test-mic();
+
+    callback select-shortcut-preset(int);
+
+    callback run-first-dictation();
+
+    callback open-notepad();
+    callback copy-sample-prompt();
+
+    private property <bool> is-tamil-lang: root.selected-language-code == "ta" || root.selected-language-code == "ta-en";
+    private property <float> mic-speech-frac: min(1.0, max(0.0, root.mic-speech-ms / max(1, root.mic-speech-required-ms)));
+    private property <string> dl-percent: "\{round(max(0.0, min(1.0, root.model-download-progress)) * 100)}%";
+
+    // One-shot welcome entrance (runs once on Step 1 mount, zero idle loop).
+    private property <bool> welcome-entered: false;
+
     background: Theme.bg-canvas;
 
-    ScrollView {
-        HorizontalLayout {
-            padding-top: 26px;
-            padding-bottom: 24px;
-            padding-left: 28px;
-            padding-right: 28px;
-            alignment: center;
+    init => {
+        root.welcome-entered = true;
+    }
 
-            VerticalLayout {
-                horizontal-stretch: 1;
-                max-width: 680px;
-                spacing: 16px;
+    focus := FocusScope {
+        width: parent.width;
+        height: parent.height;
 
-                // Calm header with subtle clean-room spiral mark
+        key-pressed(ev) => {
+            if (ev.text == Key.Return) {
+                if (root.can-continue) {
+                    if (root.current-step >= root.total-steps) {
+                        root.finish-onboarding();
+                    } else {
+                        root.continue-clicked();
+                    }
+                    return accept;
+                }
+            }
+            if (ev.modifiers.alt && ev.text == Key.LeftArrow) {
+                if (root.current-step > 1) {
+                    root.back-clicked();
+                    return accept;
+                }
+            }
+            return reject;
+        }
+
+        VerticalLayout {
+            spacing: 0px;
+
+            // ===== TOP BAR (64px) =====
+            Rectangle {
+                height: Theme.page-header-height;
+                background: Theme.bg-canvas;
+
                 HorizontalLayout {
-                    spacing: 14px;
+                    padding-left: Theme.space-24;
+                    padding-right: Theme.space-24;
+                    spacing: Theme.space-16;
                     alignment: space-between;
 
-                    HorizontalLayout {
-                        spacing: 14px;
-                        alignment: start;
-
-                        VerticalLayout {
-                            alignment: center;
-                            Image {
-                                width: 40px;
-                                height: 40px;
-                                source: @image-url("icons/spiral-empty.svg");
-                                colorize: Theme.ink-primary;
-                                opacity: 0.22;
-                                image-fit: contain;
-                            }
-                        }
-
-                        VerticalLayout {
-                            spacing: 3px;
-                            Text {
-                                text: "Welcome to Agam";
-                                font-family: Theme.font-heading;
-                                font-size: 24px;
-                                font-weight: 700;
-                                letter-spacing: -0.5px;
-                                color: Theme.ink-primary;
-                            }
-                            Text {
-                                text: "Four quick steps to start private, on-device dictation on this PC.";
-                                font-family: Theme.font-body;
-                                font-size: 13px;
-                                color: Theme.ink-secondary;
-                            }
-                        }
-                    }
-
+                    // Left: Spiral + wordmark
                     VerticalLayout {
+                        horizontal-stretch: 0;
                         alignment: center;
-                        ActionBtn {
-                            label: "Skip for now";
-                            ghost: true;
-                            clicked => { root.skip-onboarding(); }
+                        BrandLockup {}
+                    }
+
+                    // Centre: 7-segment progress bar + "Step n of 7"
+                    VerticalLayout {
+                        horizontal-stretch: 1;
+                        alignment: center;
+                        spacing: Theme.space-4;
+
+                        HorizontalLayout {
+                            alignment: center;
+                            spacing: Theme.space-4;
+
+                            for seg in [1, 2, 3, 4, 5, 6, 7] : Rectangle {
+                                width: 28px;
+                                height: 4px;
+                                border-radius: 2px;
+                                background: seg <= root.current-step ? Theme.accent : Theme.border;
+
+                                animate background {
+                                    duration: Theme.motion-progress;
+                                    easing: ease-out;
+                                }
+                            }
+                        }
+
+                        Text {
+                            text: "Step \{root.current-step} of \{root.total-steps}";
+                            font-family: Theme.font-body;
+                            font-size: Theme.text-meta;
+                            color: Theme.ink-secondary;
+                            horizontal-alignment: center;
                         }
                     }
-                }
 
-                // Elevated checklist sheet
-                Rectangle {
-                    background: Theme.bg-surface;
-                    border-radius: Theme.radius-md;
-                    border-width: 1px;
-                    border-color: Theme.border;
+                    // Right: Persistent download progress across later steps + Skip setup
+                    HorizontalLayout {
+                        horizontal-stretch: 0;
+                        spacing: Theme.space-12;
+                        alignment: end;
 
-                    VerticalLayout {
-                        padding-left: 22px;
-                        padding-right: 22px;
-                        padding-top: 6px;
-                        padding-bottom: 6px;
-                        spacing: 0px;
+                        if root.model-downloading && root.current-step != 2 : VerticalLayout {
+                            alignment: center;
+                            Rectangle {
+                                width: 140px;
+                                height: 28px;
+                                border-radius: Theme.radius-pill;
+                                background: Theme.bg-subtle;
+                                border-width: 1px;
+                                border-color: Theme.border;
 
-                        // Step 1: Speech Model
-                        VerticalLayout {
-                            padding-top: 16px;
-                            padding-bottom: 16px;
-                            spacing: 10px;
+                                HorizontalLayout {
+                                    padding-left: Theme.space-8;
+                                    padding-right: Theme.space-8;
+                                    spacing: Theme.space-8;
+                                    alignment: center;
 
-                            HorizontalLayout {
-                                spacing: 16px;
-
-                                Text {
-                                    width: 26px;
-                                    text: "01";
-                                    font-family: Theme.font-mono;
-                                    font-size: Theme.text-sm;
-                                    font-weight: 500;
-                                    color: (root.asr-ready || root.step1-done) ? Theme.success : Theme.ink-secondary;
-                                    vertical-alignment: top;
-                                }
-
-                                VerticalLayout {
-                                    horizontal-stretch: 1;
-                                    spacing: 4px;
-
-                                    HorizontalLayout {
-                                        spacing: 8px;
-                                        Text {
-                                            text: "Speech model";
-                                            font-family: Theme.font-heading;
-                                            font-size: 14.5px;
-                                            font-weight: 600;
-                                            color: Theme.ink-primary;
-                                            vertical-alignment: center;
-                                        }
-                                        if root.asr-ready : TagChip {
-                                            label: "Ready";
-                                            fg: Theme.success;
-                                            bg: Theme.success-soft;
+                                    VerticalLayout {
+                                        horizontal-stretch: 1;
+                                        alignment: center;
+                                        ProgressBar {
+                                            value: root.model-download-progress;
+                                            height-px: 4px;
+                                            track-color: Theme.border;
+                                            fill-color: Theme.accent;
                                         }
                                     }
 
                                     Text {
-                                        text: root.asr-ready
-                                            ? "Your offline speech model is installed and ready to transcribe locally."
-                                            : (root.asr-setup-message != ""
-                                                ? root.asr-setup-message
-                                                : "Download Whisper Base (141 MB) once so voice never leaves this PC.");
-                                        font-family: Theme.font-body;
-                                        font-size: Theme.text-xs;
-                                        color: Theme.ink-secondary;
-                                        wrap: word-wrap;
+                                        text: root.dl-percent;
+                                        font-family: Theme.font-mono;
+                                        font-size: Theme.text-mono;
+                                        color: Theme.ink-primary;
+                                        vertical-alignment: center;
                                     }
                                 }
+                            }
+                        }
+
+                        VerticalLayout {
+                            alignment: center;
+                            Button {
+                                label: "Skip setup";
+                                variant: "ghost";
+                                size: "sm";
+                                accessible-name: "Skip onboarding setup";
+                                clicked => { root.skip-onboarding(); }
+                            }
+                        }
+                    }
+                }
+
+                // Hairline bottom seam
+                Rectangle {
+                    y: parent.height - 1px;
+                    width: parent.width;
+                    height: 1px;
+                    background: Theme.border-subtle;
+                }
+            }
+
+            // ===== MAIN CENTRE COLUMN (520px wide, scrollable on 820x560) =====
+            ScrollView {
+                vertical-stretch: 1;
+
+                HorizontalLayout {
+                    padding-top: Theme.space-32;
+                    padding-bottom: Theme.space-32;
+                    padding-left: Theme.space-24;
+                    padding-right: Theme.space-24;
+                    alignment: center;
+
+                    VerticalLayout {
+                        horizontal-stretch: 1;
+                        max-width: 520px;
+                        alignment: center;
+                        spacing: Theme.space-24;
+
+                        // ===== STEP 1: WELCOME =====
+                        if root.current-step == 1 : VerticalLayout {
+                            spacing: Theme.space-24;
+                            alignment: center;
+                            opacity: root.welcome-entered ? 1.0 : 0.0;
+                            y: root.welcome-entered ? 0px : 8px;
+
+                            animate opacity, y {
+                                duration: Theme.motion-panel;
+                                easing: ease-out;
+                            }
+
+                            HorizontalLayout {
+                                alignment: center;
+                                Rectangle {
+                                    width: 96px;
+                                    height: 96px;
+                                    border-radius: Theme.radius-lg;
+                                    background: Theme.bg-surface;
+                                    border-width: 1px;
+                                    border-color: Theme.border;
+
+                                    Image {
+                                        x: (parent.width - self.width) / 2;
+                                        y: (parent.height - self.height) / 2;
+                                        width: root.welcome-entered ? 56px : 44px;
+                                        height: root.welcome-entered ? 56px : 44px;
+                                        source: @image-url("icons/agam.svg");
+                                        image-fit: contain;
+
+                                        animate width, height {
+                                            duration: Theme.motion-panel;
+                                            easing: ease-out;
+                                        }
+                                    }
+                                }
+                            }
+
+                            VerticalLayout {
+                                spacing: Theme.space-12;
+                                alignment: center;
+
+                                Text {
+                                    text: "Welcome to Agam";
+                                    font-family: Theme.font-heading;
+                                    font-size: Theme.text-display;
+                                    font-weight: 700;
+                                    letter-spacing: Theme.tracking-display;
+                                    color: Theme.ink-primary;
+                                    horizontal-alignment: center;
+                                    wrap: word-wrap;
+                                }
+
+                                Text {
+                                    text: "Speak. Agam writes. On your device.";
+                                    font-family: Theme.font-body;
+                                    font-size: Theme.text-strong;
+                                    color: Theme.ink-secondary;
+                                    horizontal-alignment: center;
+                                    wrap: word-wrap;
+                                }
+
+                                Text {
+                                    text: "Five quick checks verify your model, microphone, shortcut, and dictation.";
+                                    font-family: Theme.font-body;
+                                    font-size: Theme.text-body;
+                                    color: Theme.ink-muted;
+                                    horizontal-alignment: center;
+                                    wrap: word-wrap;
+                                }
+                            }
+                        }
+
+                        // ===== STEP 2: LANGUAGE & MODEL =====
+                        if root.current-step == 2 : VerticalLayout {
+                            spacing: Theme.space-20;
+
+                            // Language selector row
+                            HorizontalLayout {
+                                spacing: Theme.space-8;
+                                alignment: start;
+
+                                for label[idx] in root.language-labels : Rectangle {
+                                    height: Theme.btn-height-md;
+                                    border-radius: Theme.radius-sm;
+                                    background: idx == root.selected-language-index ? Theme.bg-nav-active
+                                        : (lang-touch.has-hover ? Theme.bg-hover : Theme.bg-surface);
+                                    border-width: idx == root.selected-language-index ? 1.5px : 1px;
+                                    border-color: idx == root.selected-language-index ? Theme.ink-primary : Theme.border;
+
+                                    animate background, border-color {
+                                        duration: Theme.motion-fast;
+                                        easing: ease-out;
+                                    }
+
+                                    HorizontalLayout {
+                                        padding-left: Theme.space-12;
+                                        padding-right: Theme.space-12;
+                                        alignment: center;
+
+                                        Text {
+                                            text: label;
+                                            font-family: label == "Tamil" ? Theme.font-tamil : Theme.font-body;
+                                            font-size: label == "Tamil" ? Theme.text-tamil : Theme.text-body;
+                                            font-weight: idx == root.selected-language-index ? 600 : 500;
+                                            color: Theme.ink-primary;
+                                            vertical-alignment: center;
+                                        }
+                                    }
+
+                                    lang-touch := TouchArea {
+                                        mouse-cursor: pointer;
+                                        clicked => { root.select-language(idx); }
+                                    }
+                                }
+                            }
+
+                            // Actionable recommended model card (radius 14px)
+                            Rectangle {
+                                background: Theme.bg-surface;
+                                border-radius: Theme.radius-lg;
+                                border-width: 1px;
+                                border-color: Theme.border;
 
                                 VerticalLayout {
-                                    alignment: center;
+                                    padding: Theme.space-20;
+                                    spacing: Theme.space-16;
+
                                     HorizontalLayout {
-                                        spacing: 6px;
-                                        if !root.asr-ready : ActionBtn {
-                                            label: root.model-downloading
-                                                ? "Downloading…"
-                                                : (root.asr-setup-message != "" ? "Retry" : "Download");
-                                            primary: true;
+                                        spacing: Theme.space-12;
+                                        alignment: space-between;
+
+                                        VerticalLayout {
+                                            horizontal-stretch: 1;
+                                            spacing: Theme.space-4;
+
+                                            Text {
+                                                text: root.rec-model-name;
+                                                font-family: Theme.font-heading;
+                                                font-size: Theme.text-section;
+                                                font-weight: 600;
+                                                color: Theme.ink-primary;
+                                                wrap: word-wrap;
+                                            }
+
+                                            if root.rec-model-languages != "" : Text {
+                                                text: root.rec-model-languages;
+                                                font-family: Theme.font-body;
+                                                font-size: Theme.text-meta;
+                                                color: Theme.ink-secondary;
+                                            }
+                                        }
+
+                                        if root.step2-done : VerticalLayout {
+                                            alignment: start;
+                                            Badge {
+                                                label: "Verified & ready";
+                                                variant: "success";
+                                                mono: false;
+                                            }
+                                        }
+                                    }
+
+                                    HorizontalLayout {
+                                        spacing: Theme.space-8;
+                                        alignment: start;
+
+                                        if root.rec-model-size != "" : Badge {
+                                            label: root.rec-model-size;
+                                            variant: "outline";
+                                        }
+                                        if root.rec-model-on-device : Badge {
+                                            label: "On-device";
+                                            variant: "neutral";
+                                            mono: false;
+                                        }
+                                        if root.rec-model-speed != "" : Badge {
+                                            label: root.rec-model-speed;
+                                            variant: "neutral";
+                                            mono: false;
+                                        }
+                                        if root.rec-model-streaming : Badge {
+                                            label: "Streaming";
+                                            variant: "processing";
+                                            mono: false;
+                                        }
+                                    }
+
+                                    if root.model-downloading : VerticalLayout {
+                                        spacing: Theme.space-8;
+                                        ProgressBar {
+                                            value: root.model-download-progress;
+                                            height-px: 6px;
+                                            track-color: Theme.bg-track;
+                                            fill-color: Theme.accent;
+                                        }
+                                        Text {
+                                            text: "Downloading… \{root.dl-percent} — you can continue while it finishes in the background.";
+                                            font-family: Theme.font-body;
+                                            font-size: Theme.text-meta;
+                                            color: Theme.ink-secondary;
+                                            wrap: word-wrap;
+                                        }
+                                    }
+
+                                    if root.model-download-error != "" : Text {
+                                        text: root.model-download-error;
+                                        font-family: Theme.font-body;
+                                        font-size: Theme.text-meta;
+                                        color: Theme.danger;
+                                        wrap: word-wrap;
+                                    }
+
+                                    HorizontalLayout {
+                                        spacing: Theme.space-8;
+                                        alignment: start;
+
+                                        if !root.step2-done : Button {
+                                            label: root.model-downloading ? "Downloading…"
+                                                : (root.model-download-error != "" ? "Retry download" : "Download model");
+                                            variant: "primary";
                                             enabled: !root.model-downloading;
+                                            has-icon: !root.model-downloading;
+                                            icon: @image-url("icons/download.svg");
                                             clicked => { root.download-recommended-model(); }
                                         }
-                                        ActionBtn {
-                                            label: root.asr-ready ? "Manage" : "Open Models";
-                                            ghost: true;
+
+                                        Button {
+                                            label: "Browse all models";
+                                            variant: "ghost";
                                             clicked => { root.open-models(); }
                                         }
                                     }
                                 }
                             }
 
-                            if root.model-downloading : Rectangle {
-                                height: 4px;
-                                border-radius: 2px;
-                                background: Theme.border;
-                                Rectangle {
-                                    x: 0px;
-                                    width: parent.width * max(0.0, min(1.0, root.model-download-progress));
-                                    height: parent.height;
-                                    border-radius: 2px;
-                                    background: Theme.brand-ink;
-                                }
-                            }
-                        }
-
-                        HairlineDivider {}
-
-                        // Step 2: Real Microphone Check (20-bar #49C98B / #FFEA58 / #F46B65 meter)
-                        HorizontalLayout {
-                            padding-top: 16px;
-                            padding-bottom: 16px;
-                            spacing: 16px;
-
-                            Text {
-                                width: 26px;
-                                text: "02";
-                                font-family: Theme.font-mono;
-                                font-size: Theme.text-sm;
-                                font-weight: 500;
-                                color: root.step2-done ? Theme.success : Theme.ink-secondary;
-                                vertical-alignment: top;
-                            }
-
                             VerticalLayout {
-                                horizontal-stretch: 1;
-                                spacing: 7px;
-
-                                HorizontalLayout {
-                                    spacing: 8px;
-                                    Text {
-                                        text: "Microphone check";
-                                        font-family: Theme.font-heading;
-                                        font-size: 14.5px;
-                                        font-weight: 600;
-                                        color: Theme.ink-primary;
-                                        vertical-alignment: center;
-                                    }
-                                    if root.step2-done : TagChip {
-                                        label: "Verified";
-                                        fg: Theme.success;
-                                        bg: Theme.success-soft;
-                                    }
-                                }
-
-                                HorizontalLayout {
-                                    height: 20px;
-                                    spacing: 4px;
-                                    alignment: start;
-                                    for bar_idx in [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19] : VerticalLayout {
-                                        alignment: center;
-                                        Rectangle {
-                                            width: 4px;
-                                            height: 14px;
-                                            border-radius: 2px;
-                                            background: root.mic-level >= (bar_idx + 1) / 20.0
-                                                ? (bar_idx >= 17 ? #F46B65
-                                                    : (bar_idx >= 12 ? #FFEA58 : #49C98B))
-                                                : Theme.border;
-                                        }
-                                    }
-                                }
-
+                                spacing: Theme.space-8;
                                 Text {
-                                    text: root.mic-status;
+                                    text: "Choose your language";
+                                    font-family: Theme.font-heading;
+                                    font-size: Theme.text-display;
+                                    font-weight: 700;
+                                    letter-spacing: Theme.tracking-display;
+                                    color: Theme.ink-primary;
+                                }
+                                Text {
+                                    text: "Pick a language to download a verified offline model. Speech never leaves this PC.";
                                     font-family: Theme.font-body;
-                                    font-size: Theme.text-xs;
+                                    font-size: Theme.text-strong;
                                     color: Theme.ink-secondary;
                                     wrap: word-wrap;
                                 }
                             }
-
-                            VerticalLayout {
-                                alignment: center;
-                                ActionBtn {
-                                    label: root.mic-testing ? "Listening…" : "Test mic";
-                                    enabled: !root.mic-testing;
-                                    clicked => { root.test-mic(); }
-                                }
-                            }
                         }
 
-                        HairlineDivider {}
+                        // ===== STEP 3: MICROPHONE =====
+                        if root.current-step == 3 : VerticalLayout {
+                            spacing: Theme.space-20;
 
-                        // Step 3: Try your first dictation
-                        HorizontalLayout {
-                            padding-top: 16px;
-                            padding-bottom: 16px;
-                            spacing: 16px;
+                            Rectangle {
+                                background: Theme.bg-surface;
+                                border-radius: Theme.radius-lg;
+                                border-width: 1px;
+                                border-color: root.mic-verified ? Theme.success : Theme.border;
 
-                            Text {
-                                width: 26px;
-                                text: "03";
-                                font-family: Theme.font-mono;
-                                font-size: Theme.text-sm;
-                                font-weight: 500;
-                                color: root.step3-done ? Theme.success : Theme.ink-secondary;
-                                vertical-alignment: top;
-                            }
+                                VerticalLayout {
+                                    padding: Theme.space-20;
+                                    spacing: Theme.space-16;
 
-                            VerticalLayout {
-                                horizontal-stretch: 1;
-                                spacing: 7px;
-
-                                HorizontalLayout {
-                                    spacing: 8px;
-                                    Text {
-                                        text: "Try your first dictation";
-                                        font-family: Theme.font-heading;
-                                        font-size: 14.5px;
-                                        font-weight: 600;
-                                        color: Theme.ink-primary;
-                                        vertical-alignment: center;
-                                    }
-                                    if root.step3-done : TagChip {
-                                        label: "Done";
-                                        fg: Theme.success;
-                                        bg: Theme.success-soft;
-                                    }
-                                }
-
-                                HorizontalLayout {
-                                    spacing: 6px;
-                                    alignment: start;
-                                    Text { text: "Hold"; font-family: Theme.font-body; font-size: Theme.text-xs; color: Theme.ink-secondary; vertical-alignment: center; }
-                                    for key[idx] in root.shortcut-keycaps : HorizontalLayout {
-                                        spacing: 6px;
-                                        alignment: start;
-                                        if idx > 0 : Text { text: "+"; font-family: Theme.font-mono; font-size: 11px; color: Theme.ink-secondary; vertical-alignment: center; }
-                                        Keycap { label: key; }
-                                    }
-                                    Text { text: "and read this phrase aloud:"; font-family: Theme.font-body; font-size: Theme.text-xs; color: Theme.ink-secondary; vertical-alignment: center; }
-                                }
-
-                                Rectangle {
-                                    background: Theme.bg-subtle;
-                                    border-radius: Theme.radius-sm;
-                                    border-width: 1px;
-                                    border-color: Theme.border;
                                     HorizontalLayout {
-                                        padding-left: 12px;
-                                        padding-right: 12px;
-                                        padding-top: 8px;
-                                        padding-bottom: 8px;
+                                        spacing: Theme.space-12;
+                                        alignment: space-between;
+
+                                        Select {
+                                            horizontal-stretch: 1;
+                                            options: root.mic-devices;
+                                            current-index: root.selected-mic-index;
+                                            accessible-name: "Microphone device";
+                                            selected(idx, dev) => { root.select-mic-device(dev); }
+                                        }
+
+                                        if root.mic-verified : VerticalLayout {
+                                            alignment: center;
+                                            Badge {
+                                                label: "Verified";
+                                                variant: "success";
+                                                mono: false;
+                                            }
+                                        }
+                                    }
+
+                                    // Real-time 24-bar RMS level visualiser (active only on Step 3)
+                                    HorizontalLayout {
+                                        height: 36px;
+                                        spacing: Theme.space-4;
+                                        alignment: center;
+
+                                        for bar_idx in [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23] : VerticalLayout {
+                                            alignment: center;
+                                            Rectangle {
+                                                width: 6px;
+                                                height: root.mic-level >= (bar_idx + 1) / 24.0
+                                                    ? 28px : 10px;
+                                                border-radius: 3px;
+                                                background: root.mic-level >= (bar_idx + 1) / 24.0
+                                                    ? (bar_idx >= 20 ? Theme.state-error : Theme.state-listening)
+                                                    : Theme.border;
+
+                                                animate height {
+                                                    duration: Theme.motion-fast;
+                                                    easing: ease-out;
+                                                }
+                                            }
+                                        }
+                                    }
+
+                                    VerticalLayout {
+                                        spacing: Theme.space-4;
+                                        ProgressBar {
+                                            value: root.mic-verified ? 1.0 : root.mic-speech-frac;
+                                            height-px: 4px;
+                                            track-color: Theme.bg-track;
+                                            fill-color: root.mic-verified ? Theme.state-success : Theme.accent;
+                                        }
                                         Text {
-                                            text: "\"Agam keeps my notes private on this PC.\"";
+                                            text: root.mic-error != "" ? root.mic-error : root.mic-status;
                                             font-family: Theme.font-body;
-                                            font-size: Theme.text-sm;
-                                            font-weight: 500;
-                                            color: Theme.ink-primary;
+                                            font-size: Theme.text-meta;
+                                            color: root.mic-error != "" ? Theme.danger : Theme.ink-secondary;
                                             wrap: word-wrap;
                                         }
                                     }
@@ -349,92 +636,541 @@ export component OnboardingView inherits Rectangle {
                             }
 
                             VerticalLayout {
-                                alignment: center;
-                                ActionBtn {
-                                    label: "Try dictation";
-                                    primary: root.asr-ready && !root.step3-done;
-                                    enabled: root.asr-ready;
-                                    clicked => { root.run-first-dictation(); }
-                                }
-                            }
-                        }
-
-                        HairlineDivider {}
-
-                        // Step 4: Try in another app
-                        HorizontalLayout {
-                            padding-top: 16px;
-                            padding-bottom: 16px;
-                            spacing: 16px;
-
-                            Text {
-                                width: 26px;
-                                text: "04";
-                                font-family: Theme.font-mono;
-                                font-size: Theme.text-sm;
-                                font-weight: 500;
-                                color: root.step4-done ? Theme.success : Theme.ink-secondary;
-                                vertical-alignment: top;
-                            }
-
-                            VerticalLayout {
-                                horizontal-stretch: 1;
-                                spacing: 4px;
-
-                                HorizontalLayout {
-                                    spacing: 8px;
-                                    Text {
-                                        text: "Try in another app";
-                                        font-family: Theme.font-heading;
-                                        font-size: 14.5px;
-                                        font-weight: 600;
-                                        color: Theme.ink-primary;
-                                        vertical-alignment: center;
-                                    }
-                                    if root.step4-done : TagChip {
-                                        label: "Copied";
-                                        fg: Theme.success;
-                                        bg: Theme.success-soft;
-                                    }
-                                }
-
+                                spacing: Theme.space-8;
                                 Text {
-                                    text: "Open Notepad, Slack, or your browser, click in any text box, hold " + root.shortcut-label + ", speak, and release. Agam pastes right at your cursor.";
+                                    text: "Check your microphone";
+                                    font-family: Theme.font-heading;
+                                    font-size: Theme.text-display;
+                                    font-weight: 700;
+                                    letter-spacing: Theme.tracking-display;
+                                    color: Theme.ink-primary;
+                                }
+                                Text {
+                                    text: "Say a few words to confirm Agam hears you clearly. The mic closes as soon as you leave this step.";
                                     font-family: Theme.font-body;
-                                    font-size: Theme.text-xs;
+                                    font-size: Theme.text-strong;
                                     color: Theme.ink-secondary;
                                     wrap: word-wrap;
                                 }
                             }
+                        }
+
+                        // ===== STEP 4: SHORTCUT =====
+                        if root.current-step == 4 : VerticalLayout {
+                            spacing: Theme.space-20;
+
+                            Rectangle {
+                                background: Theme.bg-surface;
+                                border-radius: Theme.radius-lg;
+                                border-width: 1px;
+                                border-color: root.shortcut-verified ? Theme.success : Theme.border;
+
+                                VerticalLayout {
+                                    padding: Theme.space-24;
+                                    spacing: Theme.space-20;
+
+                                    // Live physical keycaps lit directly from global hook key-down/up events
+                                    HorizontalLayout {
+                                        alignment: center;
+                                        spacing: Theme.space-12;
+
+                                        for kc[idx] in root.live-keycaps : HorizontalLayout {
+                                            spacing: Theme.space-12;
+                                            alignment: center;
+                                            if idx > 0 : Text {
+                                                text: "+";
+                                                font-family: Theme.font-mono;
+                                                font-size: Theme.text-strong;
+                                                color: Theme.ink-muted;
+                                                vertical-alignment: center;
+                                            }
+                                            Keycap {
+                                                label: kc.label;
+                                                lit: kc.lit;
+                                                size: "md";
+                                            }
+                                        }
+                                    }
+
+                                    HorizontalLayout {
+                                        alignment: center;
+                                        if root.shortcut-verified : Badge {
+                                            label: "Shortcut verified by global hook";
+                                            variant: "success";
+                                            mono: false;
+                                        }
+                                        if !root.shortcut-verified : Text {
+                                            text: root.shortcut-feedback != "" ? root.shortcut-feedback
+                                                : "Press and hold \{root.shortcut-label} now.";
+                                            font-family: Theme.font-body;
+                                            font-size: Theme.text-meta;
+                                            color: Theme.ink-secondary;
+                                            horizontal-alignment: center;
+                                        }
+                                    }
+
+                                    HairlineDivider {}
+
+                                    VerticalLayout {
+                                        spacing: Theme.space-8;
+                                        Text {
+                                            text: "Or pick a different shortcut";
+                                            font-family: Theme.font-body;
+                                            font-size: Theme.text-meta;
+                                            color: Theme.ink-secondary;
+                                            horizontal-alignment: center;
+                                        }
+                                        HorizontalLayout {
+                                            alignment: center;
+                                            SegmentedControl {
+                                                labels: root.shortcut-presets;
+                                                active-index: root.shortcut-preset-index;
+                                                accessible-name: "Dictation shortcut preset";
+                                                changed(idx) => { root.select-shortcut-preset(idx); }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
 
                             VerticalLayout {
-                                alignment: center;
-                                ActionBtn {
-                                    label: "Copy prompt";
-                                    clicked => { root.copy-sample-prompt(); }
+                                spacing: Theme.space-8;
+                                Text {
+                                    text: "Try your shortcut";
+                                    font-family: Theme.font-heading;
+                                    font-size: Theme.text-display;
+                                    font-weight: 700;
+                                    letter-spacing: Theme.tracking-display;
+                                    color: Theme.ink-primary;
+                                }
+                                Text {
+                                    text: "Each keycap lights up from real keyboard events when you press it.";
+                                    font-family: Theme.font-body;
+                                    font-size: Theme.text-strong;
+                                    color: Theme.ink-secondary;
+                                    wrap: word-wrap;
+                                }
+                            }
+                        }
+
+                        // ===== STEP 5: PRACTICE =====
+                        if root.current-step == 5 : VerticalLayout {
+                            spacing: Theme.space-20;
+
+                            if !root.asr-ready : Banner {
+                                tone: root.model-download-error != "" ? "error" : "info";
+                                title: root.model-download-error != "" ? "Speech model failed" : "Waiting for speech model";
+                                description: root.model-download-error != "" ? root.model-download-error
+                                    : (root.model-downloading ? "Downloading your model (\{root.dl-percent}) — practice unlocks automatically when ready."
+                                        : "Download a speech model in Step 2 before practicing.");
+                                progress: root.model-downloading ? root.model-download-progress : -1.0;
+                                action-label: root.model-download-error != "" ? "Retry" : "";
+                                action-clicked => { root.download-recommended-model(); }
+                            }
+
+                            Rectangle {
+                                background: Theme.bg-surface;
+                                border-radius: Theme.radius-lg;
+                                border-width: 1px;
+                                border-color: root.step5-done ? Theme.success : Theme.border;
+
+                                VerticalLayout {
+                                    padding: Theme.space-20;
+                                    spacing: Theme.space-16;
+
+                                    // Suggested phrases
+                                    VerticalLayout {
+                                        spacing: Theme.space-8;
+                                        Text {
+                                            text: "Suggested phrase";
+                                            font-family: Theme.font-body;
+                                            font-size: Theme.text-meta;
+                                            color: Theme.ink-secondary;
+                                        }
+                                        for phrase in root.practice-phrases : Rectangle {
+                                            background: Theme.bg-subtle;
+                                            border-radius: Theme.radius-sm;
+                                            border-width: 1px;
+                                            border-color: Theme.border-subtle;
+                                            HorizontalLayout {
+                                                padding-left: Theme.space-12;
+                                                padding-right: Theme.space-12;
+                                                padding-top: Theme.space-8;
+                                                padding-bottom: Theme.space-8;
+                                                Text {
+                                                    text: phrase;
+                                                    font-family: root.is-tamil-lang ? Theme.font-tamil : Theme.font-body;
+                                                    font-size: root.is-tamil-lang ? Theme.text-tamil : Theme.text-body;
+                                                    color: Theme.ink-primary;
+                                                    wrap: word-wrap;
+                                                }
+                                            }
+                                        }
+                                    }
+
+                                    // Real transcription output area (read-only so typing cannot fake completion)
+                                    Rectangle {
+                                        min-height: 76px;
+                                        background: Theme.bg-input;
+                                        border-radius: Theme.radius-sm;
+                                        border-width: 1px;
+                                        border-color: root.step5-done ? Theme.success : Theme.border;
+
+                                        VerticalLayout {
+                                            padding: Theme.space-12;
+                                            spacing: Theme.space-4;
+
+                                            Text {
+                                                text: root.practice-text != ""
+                                                    ? root.practice-text
+                                                    : (root.asr-ready
+                                                        ? "Hold \{root.shortcut-label} and speak — your real transcription appears here."
+                                                        : "Practice unlocks once your speech model finishes downloading.");
+                                                font-family: root.is-tamil-lang ? Theme.font-tamil : Theme.font-body;
+                                                font-size: root.is-tamil-lang ? Theme.text-tamil : Theme.text-strong;
+                                                color: root.practice-text != "" ? Theme.ink-primary : Theme.ink-muted;
+                                                wrap: word-wrap;
+                                            }
+                                        }
+                                    }
+
+                                    HorizontalLayout {
+                                        alignment: space-between;
+                                        if root.step5-done : Badge {
+                                            label: "\{root.practice-word-count} words transcribed";
+                                            variant: "success";
+                                            mono: false;
+                                        }
+                                        if !root.step5-done : HorizontalLayout {
+                                            spacing: Theme.space-4;
+                                            Text {
+                                                text: "Hold";
+                                                font-family: Theme.font-body;
+                                                font-size: Theme.text-meta;
+                                                color: Theme.ink-secondary;
+                                                vertical-alignment: center;
+                                            }
+                                            for k in root.shortcut-keycaps : Keycap {
+                                                label: k;
+                                            }
+                                            Text {
+                                                text: "and speak";
+                                                font-family: Theme.font-body;
+                                                font-size: Theme.text-meta;
+                                                color: Theme.ink-secondary;
+                                                vertical-alignment: center;
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            VerticalLayout {
+                                spacing: Theme.space-8;
+                                Text {
+                                    text: "Practice dictation";
+                                    font-family: Theme.font-heading;
+                                    font-size: Theme.text-display;
+                                    font-weight: 700;
+                                    letter-spacing: Theme.tracking-display;
+                                    color: Theme.ink-primary;
+                                }
+                                Text {
+                                    text: "Say at least one word using your shortcut to verify real on-device transcription.";
+                                    font-family: Theme.font-body;
+                                    font-size: Theme.text-strong;
+                                    color: Theme.ink-secondary;
+                                    wrap: word-wrap;
+                                }
+                            }
+                        }
+
+                        // ===== STEP 6: ANOTHER APP =====
+                        if root.current-step == 6 : VerticalLayout {
+                            spacing: Theme.space-20;
+
+                            Rectangle {
+                                background: Theme.bg-surface;
+                                border-radius: Theme.radius-lg;
+                                border-width: 1px;
+                                border-color: root.step6-done ? Theme.success : Theme.border;
+
+                                VerticalLayout {
+                                    padding: Theme.space-20;
+                                    spacing: Theme.space-16;
+
+                                    Text {
+                                        text: "1. Click Open Notepad below.\n2. Click inside the blank document.\n3. Hold \{root.shortcut-label}, speak, and release.";
+                                        font-family: Theme.font-body;
+                                        font-size: Theme.text-body;
+                                        color: Theme.ink-primary;
+                                        wrap: word-wrap;
+                                    }
+
+                                    HorizontalLayout {
+                                        spacing: Theme.space-8;
+                                        alignment: start;
+
+                                        Button {
+                                            label: "Open Notepad";
+                                            variant: "secondary";
+                                            has-icon: true;
+                                            icon: @image-url("icons/external-link.svg");
+                                            clicked => { root.open-notepad(); }
+                                        }
+
+                                        Button {
+                                            label: root.prompt-copied ? "Prompt copied" : "Copy sample prompt";
+                                            variant: "ghost";
+                                            has-icon: true;
+                                            icon: @image-url("icons/copy.svg");
+                                            clicked => { root.copy-sample-prompt(); }
+                                        }
+                                    }
+
+                                    HairlineDivider {}
+
+                                    HorizontalLayout {
+                                        spacing: Theme.space-8;
+                                        alignment: start;
+
+                                        if root.step6-done : Badge {
+                                            label: root.external-app-target != ""
+                                                ? "Verified in \{root.external-app-target}"
+                                                : "Verified in another app";
+                                            variant: "success";
+                                            mono: false;
+                                        }
+                                        if !root.step6-done : Text {
+                                            text: root.step6-skipped
+                                                ? "Skipped — you can test this later from Get Started."
+                                                : "Waiting for real dictation inserted into another app (not Agam).";
+                                            font-family: Theme.font-body;
+                                            font-size: Theme.text-meta;
+                                            color: Theme.ink-secondary;
+                                            wrap: word-wrap;
+                                        }
+                                    }
+                                }
+                            }
+
+                            VerticalLayout {
+                                spacing: Theme.space-8;
+                                Text {
+                                    text: "Try in another app";
+                                    font-family: Theme.font-heading;
+                                    font-size: Theme.text-display;
+                                    font-weight: 700;
+                                    letter-spacing: Theme.tracking-display;
+                                    color: Theme.ink-primary;
+                                }
+                                Text {
+                                    text: "Agam types directly at your cursor in any Windows app. Copying the prompt does not complete this step.";
+                                    font-family: Theme.font-body;
+                                    font-size: Theme.text-strong;
+                                    color: Theme.ink-secondary;
+                                    wrap: word-wrap;
+                                }
+                            }
+                        }
+
+                        // ===== STEP 7: DONE SUMMARY =====
+                        if root.current-step == 7 : VerticalLayout {
+                            spacing: Theme.space-20;
+
+                            Rectangle {
+                                background: Theme.bg-surface;
+                                border-radius: Theme.radius-lg;
+                                border-width: 1px;
+                                border-color: Theme.border;
+
+                                VerticalLayout {
+                                    padding-left: Theme.space-20;
+                                    padding-right: Theme.space-20;
+                                    padding-top: Theme.space-8;
+                                    padding-bottom: Theme.space-8;
+                                    spacing: 0px;
+
+                                    for item[idx] in root.step-summaries : VerticalLayout {
+                                        if idx > 0 : HairlineDivider {}
+                                        HorizontalLayout {
+                                            padding-top: Theme.space-12;
+                                            padding-bottom: Theme.space-12;
+                                            spacing: Theme.space-12;
+
+                                            VerticalLayout {
+                                                alignment: center;
+                                                width: 20px;
+                                                Text {
+                                                    text: item.status == "done" ? "✓" : (item.status == "skipped" ? "–" : "○");
+                                                    font-family: Theme.font-mono;
+                                                    font-size: Theme.text-strong;
+                                                    font-weight: 600;
+                                                    color: item.status == "done" ? Theme.success : Theme.ink-muted;
+                                                    horizontal-alignment: center;
+                                                }
+                                            }
+
+                                            VerticalLayout {
+                                                horizontal-stretch: 1;
+                                                spacing: 2px;
+                                                Text {
+                                                    text: item.title;
+                                                    font-family: Theme.font-body;
+                                                    font-size: Theme.text-body;
+                                                    font-weight: 600;
+                                                    color: Theme.ink-primary;
+                                                }
+                                                Text {
+                                                    text: item.detail;
+                                                    font-family: Theme.font-body;
+                                                    font-size: Theme.text-meta;
+                                                    color: Theme.ink-secondary;
+                                                }
+                                            }
+
+                                            VerticalLayout {
+                                                alignment: center;
+                                                Badge {
+                                                    label: item.status == "done" ? "Done"
+                                                        : (item.status == "skipped" ? "Skipped" : "Pending");
+                                                    variant: item.status == "done" ? "success" : "neutral";
+                                                    mono: false;
+                                                }
+                                            }
+                                        }
+                                    }
+
+                                    HairlineDivider {}
+
+                                    HorizontalLayout {
+                                        padding-top: Theme.space-12;
+                                        padding-bottom: Theme.space-12;
+                                        spacing: Theme.space-8;
+                                        alignment: space-between;
+
+                                        Text {
+                                            text: "Your dictation shortcut";
+                                            font-family: Theme.font-body;
+                                            font-size: Theme.text-meta;
+                                            color: Theme.ink-secondary;
+                                            vertical-alignment: center;
+                                        }
+
+                                        HorizontalLayout {
+                                            spacing: Theme.space-4;
+                                            alignment: end;
+                                            for k in root.shortcut-keycaps : Keycap {
+                                                label: k;
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            VerticalLayout {
+                                spacing: Theme.space-8;
+                                Text {
+                                    text: root.all-core-done ? "You're ready to speak" : "Setup saved";
+                                    font-family: Theme.font-heading;
+                                    font-size: Theme.text-display;
+                                    font-weight: 700;
+                                    letter-spacing: Theme.tracking-display;
+                                    color: Theme.ink-primary;
+                                }
+                                Text {
+                                    text: root.all-core-done
+                                        ? "Hold \{root.shortcut-label} anywhere on Windows to dictate privately."
+                                        : "Skipped or pending steps can be finished anytime from Home.";
+                                    font-family: Theme.font-body;
+                                    font-size: Theme.text-strong;
+                                    color: Theme.ink-secondary;
+                                    wrap: word-wrap;
                                 }
                             }
                         }
                     }
                 }
+            }
 
-                // Footer action row
+            // ===== FOOTER =====
+            Rectangle {
+                height: 64px;
+                background: Theme.bg-canvas;
+
+                Rectangle {
+                    y: 0px;
+                    width: parent.width;
+                    height: 1px;
+                    background: Theme.border-subtle;
+                }
+
                 HorizontalLayout {
-                    padding-top: 4px;
+                    padding-left: Theme.space-24;
+                    padding-right: Theme.space-24;
+                    spacing: Theme.space-16;
                     alignment: space-between;
 
-                    Text {
-                        text: "You can reopen this guide anytime from Get Started in the sidebar.";
-                        font-family: Theme.font-body;
-                        font-size: Theme.text-xs;
-                        color: Theme.ink-secondary;
-                        vertical-alignment: center;
+                    // Left: Back (ghost)
+                    VerticalLayout {
+                        horizontal-stretch: 0;
+                        alignment: center;
+                        if root.current-step > 1 : Button {
+                            label: "Back";
+                            variant: "ghost";
+                            has-icon: true;
+                            icon: @image-url("icons/chevron-left.svg");
+                            accessible-name: "Go back (Alt+Left)";
+                            clicked => { root.back-clicked(); }
+                        }
                     }
 
-                    ActionBtn {
-                        label: "Finish setup";
-                        primary: true;
-                        clicked => { root.finish-onboarding(); }
+                    // Right: helper line + optional Skip this step + primary Continue (lg 40px, yellow)
+                    HorizontalLayout {
+                        horizontal-stretch: 1;
+                        spacing: Theme.space-12;
+                        alignment: end;
+
+                        if !root.can-continue && root.helper-text != "" : VerticalLayout {
+                            horizontal-stretch: 1;
+                            alignment: center;
+                            Text {
+                                text: root.helper-text;
+                                font-family: Theme.font-body;
+                                font-size: Theme.text-meta;
+                                color: Theme.ink-secondary;
+                                horizontal-alignment: right;
+                                overflow: elide;
+                            }
+                        }
+
+                        if root.can-skip-step : VerticalLayout {
+                            horizontal-stretch: 0;
+                            alignment: center;
+                            Button {
+                                label: "Skip this step";
+                                variant: "ghost";
+                                clicked => { root.skip-step-clicked(); }
+                            }
+                        }
+
+                        VerticalLayout {
+                            horizontal-stretch: 0;
+                            alignment: center;
+                            Button {
+                                label: root.current-step >= root.total-steps ? "Go to Home" : "Continue";
+                                size: "lg";
+                                variant: "primary";
+                                enabled: root.can-continue;
+                                clicked => {
+                                    if (root.current-step >= root.total-steps) {
+                                        root.finish-onboarding();
+                                    } else {
+                                        root.continue-clicked();
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
             }
