@@ -137,6 +137,9 @@ impl SpeechEngine for MockSpeechEngine {
         _opts: &AsrOptions,
         partial_tx: mpsc::Sender<String>,
     ) -> Result<Box<dyn StreamingSession>> {
+        if self.fail.load(Ordering::Acquire) {
+            return Err(AgamError::Asr(format!("mock engine '{}' failed", self.id)));
+        }
         Ok(Box::new(MockStream {
             id: self.id.clone(),
             response: self.response.clone(),

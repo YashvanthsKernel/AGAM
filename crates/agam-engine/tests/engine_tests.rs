@@ -1850,3 +1850,289 @@ async fn test_24_startup_recovers_interrupted_meeting_once_without_duplicates() 
         "startup #2 must NOT duplicate recovered meeting"
     );
 }
+
+use agam_asr::{AsrOptions, StreamingSession, Transcript};
+
+struct RecordingStreamingEngine {
+    id: BackendId,
+    finishes: Arc<AtomicUsize>,
+    cancels: Arc<AtomicUsize>,
+    batch_calls: Arc<AtomicUsize>,
+}
+
+struct RecordingStreamSession {
+    id: BackendId,
+    partial_tx: mpsc::Sender<String>,
+    finishes: Arc<AtomicUsize>,
+    cancels: Arc<AtomicUsize>,
+}
+
+#[async_trait]
+impl StreamingSession for RecordingStreamSession {
+    async fn push_audio(&mut self, _samples: &[f32], _sample_rate: u32) -> Result<()> {
+        let _ = self.partial_tx.try_send("live partial text".into());
+        Ok(())
+    }
+
+    async fn finish(self: Box<Self>) -> Result<Transcript> {
+        self.finishes.fetch_add(1, Ordering::AcqRel);
+        Ok(Transcript {
+            text: "final second pass text".into(),
+            language: Some("en".into()),
+            duration_ms: 200,
+            latency_ms: 5,
+            engine: self.id,
+            segments: Vec::new(),
+        })
+    }
+
+    fn cancel(self: Box<Self>) {
+        self.cancels.fetch_add(1, Ordering::AcqRel);
+    }
+}
+
+#[async_trait]
+impl SpeechEngine for RecordingStreamingEngine {
+    fn id(&self) -> BackendId {
+        self.id.clone()
+    }
+
+    fn capabilities(&self) -> agam_asr::AsrCaps {
+        agam_asr::AsrCaps {
+            streaming: true,
+            local: true,
+            gpu_accelerated: false,
+            timestamps: true,
+            supported_languages: vec!["en".into()],
+        }
+    }
+
+    async fn is_available(&self) -> bool {
+        true
+    }
+
+    async fn transcribe(
+        &self,
+        _samples: &[f32],
+        _sample_rate: u32,
+        _opts: &AsrOptions,
+    ) -> Result<Transcript> {
+        self.batch_calls.fetch_add(1, Ordering::AcqRel);
+        Ok(Transcript {
+            text: "batch fallback".into(),
+            language: Some("en".into()),
+            duration_ms: 200,
+            latency_ms: 10,
+            engine: self.id.clone(),
+            segments: Vec::new(),
+        })
+    }
+
+    async fn start_stream(
+        &self,
+        _opts: &AsrOptions,
+        partial_tx: mpsc::Sender<String>,
+    ) -> Result<Box<dyn StreamingSession>> {
+        Ok(Box::new(RecordingStreamSession {
+            id: self.id.clone(),
+            partial_tx,
+            finishes: Arc::clone(&self.finishes),
+            cancels: Arc::clone(&self.cancels),
+        }))
+    }
+}
+
+#[tokio::test]
+async fn test_25_streaming_finish_used_without_redundant_batch_pass() {
+    let finishes = Arc::new(AtomicUsize::new(0));
+    let cancels = Arc::new(AtomicUsize::new(0));
+    let batch_calls = Arc::new(AtomicUsize::new(0));
+    let eng = Arc::new(RecordingStreamingEngine {
+        id: BackendId::from("tinyasr-mock"),
+        finishes: Arc::clone(&finishes),
+        cancels: Arc::clone(&cancels),
+        batch_calls: Arc::clone(&batch_calls),
+    });
+
+    let plat = editable_platform("Editor", None);
+    let store = Store::open_in_memory().await.unwrap();
+    let asr_reg = Arc::new(BackendRegistry::new(eng));
+    let mut cfg = Config::default();
+    cfg.asr.default = "tinyasr-mock".into();
+    cfg.asr.streaming_partials = true;
+
+    let (handle, task) = EngineBuilder::new(cfg, plat.clone(), store)
+        .asr_registry(asr_reg)
+        .audio_capture(Arc::new(MockAudioCapture::with_samples(vec![0.1; 640])))
+        .spawn();
+
+    let status = handle.status().await.unwrap();
+    assert!(status.active_asr_streaming);
+
+    let mut rx = handle.subscribe();
+    handle
+        .send(EngineCommand::StartCapture {
+            mode: DictationMode::Dictation,
+        })
+        .await
+        .unwrap();
+    wait_for_state(&mut rx, DictationState::Recording).await;
+    tokio::time::sleep(Duration::from_millis(30)).await;
+    handle.send(EngineCommand::StopCapture).await.unwrap();
+    let events = wait_for_state(&mut rx, DictationState::Idle).await;
+
+    assert_eq!(
+        finishes.load(Ordering::Acquire),
+        1,
+        "finish() must run once"
+    );
+    assert_eq!(cancels.load(Ordering::Acquire), 0, "cancel() must not run");
+    assert_eq!(
+        batch_calls.load(Ordering::Acquire),
+        0,
+        "batch transcribe() must NOT run when streaming finish() succeeded"
+    );
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e, AgamEvent::Final { asr_text, .. } if asr_text == "final second pass text")),
+        "expected streaming finish transcript in Final event"
+    );
+
+    shutdown(handle, task).await;
+}
+
+#[tokio::test]
+async fn test_26_audio_level_not_double_normalized() {
+    let plat = editable_platform("Editor", None);
+    let store = Store::open_in_memory().await.unwrap();
+    let asr_reg = Arc::new(BackendRegistry::new(Arc::new(MockSpeechEngine::new(
+        "mock-asr", "ok",
+    ))));
+    let mut cfg = Config::default();
+    cfg.asr.default = "mock-asr".into();
+    cfg.asr.streaming_partials = false;
+
+    struct RawRmsCapture;
+    impl AudioCapture for RawRmsCapture {
+        fn list_input_devices(&self) -> Result<Vec<AudioDeviceInfo>> {
+            Ok(Vec::new())
+        }
+        fn start(
+            &self,
+            _: Option<&str>,
+            sr: u32,
+            _: u32,
+            frame_tx: mpsc::Sender<AudioFrame>,
+        ) -> Result<Box<dyn AudioCaptureStream>> {
+            let _ = frame_tx.try_send(AudioFrame {
+                samples: vec![0.05; 320],
+                sample_rate: sr,
+                timestamp_ms: 0,
+                rms: 0.42, // already normalized to 0..=1 by RmsMeter
+            });
+            Ok(Box::new(MockCaptureStream {
+                sample_rate: sr,
+                samples: vec![0.05; 320],
+            }))
+        }
+    }
+
+    let (handle, task) = EngineBuilder::new(cfg, plat, store)
+        .asr_registry(asr_reg)
+        .audio_capture(Arc::new(RawRmsCapture))
+        .spawn();
+
+    let mut rx = handle.subscribe();
+    handle
+        .send(EngineCommand::StartCapture {
+            mode: DictationMode::Dictation,
+        })
+        .await
+        .unwrap();
+    let events = collect_until(&mut rx, |e| matches!(e, AgamEvent::AudioLevel(_))).await;
+    let level = events
+        .iter()
+        .find_map(|e| match e {
+            AgamEvent::AudioLevel(v) => Some(*v),
+            _ => None,
+        })
+        .expect("AudioLevel emitted");
+    assert!(
+        (level - 0.42).abs() < 1e-4,
+        "expected raw normalized level 0.42 without double dBFS mapping, got {level}"
+    );
+    handle.send(EngineCommand::Cancel).await.unwrap();
+    wait_for_state(&mut rx, DictationState::Idle).await;
+    shutdown(handle, task).await;
+}
+
+#[tokio::test]
+async fn test_27_get_status_replies_during_transcribing_wait_for_cancel() {
+    let plat = editable_platform("Editor", None);
+    let store = Store::open_in_memory().await.unwrap();
+    let asr = Arc::new(SlowSpeechEngine {
+        id: BackendId::from("slow-asr"),
+        delay: Duration::from_secs(2),
+    });
+    let asr_reg = Arc::new(BackendRegistry::new(asr));
+    let mut cfg = Config::default();
+    cfg.asr.default = "slow-asr".into();
+    cfg.asr.streaming_partials = false;
+
+    let (handle, task) = EngineBuilder::new(cfg, plat, store)
+        .asr_registry(asr_reg)
+        .audio_capture(Arc::new(MockAudioCapture::with_samples(vec![0.1; 800])))
+        .spawn();
+
+    let mut rx = handle.subscribe();
+    handle
+        .send(EngineCommand::StartCapture {
+            mode: DictationMode::Dictation,
+        })
+        .await
+        .unwrap();
+    wait_for_state(&mut rx, DictationState::Recording).await;
+    handle.send(EngineCommand::StopCapture).await.unwrap();
+    wait_for_state(&mut rx, DictationState::Transcribing).await;
+
+    let status = tokio::time::timeout(Duration::from_millis(300), handle.status())
+        .await
+        .expect("GetStatus must not hang during transcribing")
+        .expect("GetStatus must return Ok");
+    assert_eq!(status.state, DictationState::Transcribing);
+
+    handle.send(EngineCommand::Cancel).await.unwrap();
+    wait_for_state(&mut rx, DictationState::Idle).await;
+    shutdown(handle, task).await;
+}
+
+#[tokio::test]
+async fn test_28_reconcile_prefers_tinyasr_over_alphabetical_engine() {
+    let plat = editable_platform("Editor", None);
+    let store = Store::open_in_memory().await.unwrap();
+    let unavailable = Arc::new(agam_engine::UnavailableSpeechEngine::new(
+        "missing-default",
+        "not installed",
+    ));
+    let alpha_other = Arc::new(MockSpeechEngine::new("aaa-other", "from alpha"));
+    let tinyasr = Arc::new(MockSpeechEngine::new("tinyasr-en", "from tinyasr"));
+
+    let asr_reg = Arc::new(BackendRegistry::new(unavailable));
+    asr_reg.register(alpha_other);
+    asr_reg.register(tinyasr);
+
+    let mut cfg = Config::default();
+    cfg.asr.default = "missing-default".into();
+    cfg.asr.fallback = "missing-fallback".into();
+
+    let (handle, task) = EngineBuilder::new(cfg, plat, store)
+        .asr_registry(asr_reg)
+        .spawn();
+
+    let status = handle.status().await.unwrap();
+    assert!(status.asr_available);
+    assert_eq!(status.active_asr, "tinyasr-en");
+
+    shutdown(handle, task).await;
+}

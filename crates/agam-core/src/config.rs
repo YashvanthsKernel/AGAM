@@ -61,6 +61,10 @@ pub struct CloudAsrConfig {
     pub streaming: bool,
 }
 
+fn default_true() -> bool {
+    true
+}
+
 /// Automatic Speech Recognition configuration.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -70,17 +74,30 @@ pub struct AsrConfig {
     pub language: Option<String>,
     pub per_app: BTreeMap<String, String>,
     pub idle_unload_secs: u64,
+    /// Optional worker thread count override for local engines (`None` = auto physical cores).
+    pub threads: Option<usize>,
+    /// Optional beam width override for full-context second-pass decoding (`None` = engine default).
+    pub beam_size: Option<usize>,
+    /// Enable low-CPU live streaming cadence on battery-constrained laptops.
+    pub low_cpu: bool,
+    /// Emit real-time streaming partial transcripts while speaking (when engine supports streaming).
+    #[serde(default = "default_true")]
+    pub streaming_partials: bool,
     pub cloud: CloudAsrConfig,
 }
 
 impl Default for AsrConfig {
     fn default() -> Self {
         Self {
-            default: "whisper-base".to_string(),
-            fallback: "whisper-tiny-en".to_string(),
+            default: "tinyasr-en".to_string(),
+            fallback: "whisper-base".to_string(),
             language: None,
             per_app: BTreeMap::new(),
             idle_unload_secs: 300,
+            threads: None,
+            beam_size: None,
+            low_cpu: false,
+            streaming_partials: true,
             cloud: CloudAsrConfig::default(),
         }
     }
@@ -318,8 +335,8 @@ mod tests {
     fn default_config_is_valid_and_matches_spec() {
         let cfg = Config::default();
         cfg.validate().expect("default config should validate");
-        assert_eq!(cfg.asr.default, "whisper-base");
-        assert_eq!(cfg.asr.fallback, "whisper-tiny-en");
+        assert_eq!(cfg.asr.default, "tinyasr-en");
+        assert_eq!(cfg.asr.fallback, "whisper-base");
         assert_eq!(cfg.llm.default, "rules");
         assert_eq!(cfg.llm.timeout_ms, 2500);
         assert_eq!(cfg.llm.ollama.model, "qwen3:4b-instruct-q4_K_M");
@@ -377,7 +394,7 @@ launch_at_login = false
         let loaded = Config::load(&path).expect("load config");
         assert_eq!(cfg, loaded);
         assert_eq!(loaded.asr.backend_for_app("code"), "whisper-turbo");
-        assert_eq!(loaded.asr.backend_for_app("Slack"), "whisper-base");
+        assert_eq!(loaded.asr.backend_for_app("Slack"), "tinyasr-en");
     }
 
     #[test]

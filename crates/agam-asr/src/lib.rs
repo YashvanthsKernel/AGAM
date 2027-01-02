@@ -5,6 +5,8 @@ pub mod mock;
 pub mod registry;
 #[cfg(feature = "asr-sherpa")]
 pub mod sherpa;
+#[cfg(feature = "asr-tinyasr")]
+pub mod tinyasr;
 #[cfg(feature = "asr-whisper")]
 pub mod whisper;
 
@@ -15,8 +17,54 @@ pub use mock::MockSpeechEngine;
 pub use registry::{BackendRegistry, detect_iso639_1, supports_language};
 #[cfg(feature = "asr-sherpa")]
 pub use sherpa::{MoonshinePaths, ParakeetPaths, SherpaMoonshineEngine, SherpaParakeetEngine};
+#[cfg(feature = "asr-tinyasr")]
+pub use tinyasr::{TinyAsrConfig, TinyAsrEngine, default_tinyasr_threads};
 #[cfg(feature = "asr-whisper")]
 pub use whisper::{WhisperEngine, WhisperParamsConfig};
+
+/// Construct a local [`TinyAsrEngine`] when `agam-asr` is built with the `asr-tinyasr` feature.
+#[allow(clippy::too_many_arguments)]
+pub fn try_tinyasr_engine(
+    id: impl Into<BackendId>,
+    tzf_path: impl Into<std::path::PathBuf>,
+    vad_path: impl Into<std::path::PathBuf>,
+    para_path: Option<std::path::PathBuf>,
+    lid_path: Option<std::path::PathBuf>,
+    default_language: impl Into<String>,
+    supported_languages: Vec<String>,
+    threads: Option<usize>,
+    beam: Option<usize>,
+    low_cpu: bool,
+) -> Option<std::sync::Arc<dyn SpeechEngine>> {
+    #[cfg(feature = "asr-tinyasr")]
+    {
+        let mut cfg = TinyAsrConfig::new(tzf_path, vad_path, default_language, supported_languages);
+        cfg.para_path = para_path;
+        cfg.lid_path = lid_path;
+        cfg.threads = threads;
+        if let Some(b) = beam {
+            cfg.beam = b.max(1);
+        }
+        cfg.low_cpu = low_cpu;
+        Some(std::sync::Arc::new(TinyAsrEngine::new(id, cfg)))
+    }
+    #[cfg(not(feature = "asr-tinyasr"))]
+    {
+        let _ = (
+            id,
+            tzf_path,
+            vad_path,
+            para_path,
+            lid_path,
+            default_language,
+            supported_languages,
+            threads,
+            beam,
+            low_cpu,
+        );
+        None
+    }
+}
 
 /// Construct a local [`WhisperEngine`] when `agam-asr` is built with the `asr-whisper` feature.
 /// Returns `None` on builds without `asr-whisper` so downstream crates like `agam-engine`

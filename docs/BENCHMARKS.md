@@ -266,10 +266,62 @@ Raw machine-readable results: [`docs/perf/v132_benchmarks.json`](perf/v132_bench
 
 ---
 
-## 9. Regression Trigger & Unmeasured Items
+## 9. Telegram TinyASR vs Whisper Base Head-to-Head (`feat/tinyasr-integration`)
+
+Raw machine-readable results: [`docs/perf/tinyasr_vs_whisper.json`](perf/tinyasr_vs_whisper.json). Measured sequentially on the same Windows 11 x64 host (`i5-13450HX`, `15.71 GiB` RAM, CPU-only release binaries `/O2 /Ob2 /DNDEBUG`, `GGML_NATIVE=OFF`, `threads=4` unless noted). Note: concurrent builds from the parallel UI worktree introduced transient CPU contention during the `t=2` / `b=1` sweep runs (called out honestly below).
+
+### A. Footprints & Startup
+
+| Artifact | TinyASR (`tinyasr-en` + `silero-vad-v5`) | Whisper Base | Delta |
+|---|---:|---:|---:|
+| Compressed download | **`31.85 MiB`** (`+2.22 MiB` VAD) | `141.10 MiB` | **`4.1× smaller`** |
+| Unpacked on disk | **`38.71 MiB`** (`36.49 + 2.22 MiB`) | `141.10 MiB` | **`3.6× smaller`** |
+| `agam.exe` / `agam-cli.exe` | `39.34 MiB` / `15.89 MiB` | `37.53 MiB` / `13.95 MiB` (`v1.3.2`) | `+1.81 / +1.94 MiB` |
+| Cold model load (short run) | **`183 ms`** | `256 ms` | **`-29%`** |
+| Peak Working Set / Private RAM (short/30s) | **`110.15 / 105.98 MiB`** | `451.66 / 851.09 MiB` | **`8.0× less private RAM`** |
+| Peak Working Set / Private RAM (5-min passage) | **`191.18 / 200.36 MiB`** | `510.23 / 921.26 MiB` | **`4.6× less private RAM`** |
+| `--headless-smoke` 20× startup | **`222.17 ms`** p50 (`417.72 ms` p95) | `216.52 ms` (mean, prior) | Parity |
+| 100-cycle engine stress | **`1.454 ms`** p50 (`2.988 ms` p95, `50/50`) | `0.306 ms` (`v1.3.2` quiet host) | `50/50` exact, `0` leaks |
+
+### B. English Fixtures (`tests/fixtures/`, Normalized WER / CER via `agam_text::eval`)
+
+| Fixture | Duration | TinyASR-EN (`beam=4, t=4`) | Whisper Base (`t=4`) | Speedup |
+|---|---:|---|---|---:|
+| `short_command.wav` (`n=5` / `n=3`) | `2.78 s` | **`86.6 ms`** (RTF `0.031`, WER **`0.000`**, CER `0.024`) | `1,155.4 ms` (RTF `0.416`, WER `0.286`, CER `0.048`) | **`13.3×`** |
+| `note_30s.wav` (`n=5` / `n=3`) | `38.98 s` | **`577.3 ms`** (RTF `0.015`, WER `0.092`, CER `0.036`) | `3,541.6 ms` (RTF `0.091`, WER **`0.079`**, CER `0.036`) | **`6.1×`** |
+| `passage_5m.wav` (`n=2` / `n=1`) | `299.95 s` | **`7,081.5 ms`** (RTF `0.024`, WER `0.072`, CER `0.016`) | `23,033.9 ms` (RTF `0.077`, WER **`0.042`**, CER `0.015`) | **`3.3×`** |
+| `immediate_speech.wav` | `2.51 s` | **`74.1 ms`** (RTF `0.030`, WER **`0.000`**) | `1,377.5 ms` (RTF `0.550`, WER `0.000`) | **`18.6×`** |
+| `final_syllable.wav` | `2.40 s` | **`69.1 ms`** (RTF `0.029`, WER **`0.000`**) | `1,515.5 ms` (RTF `0.631`, WER `0.000`) | **`21.9×`** |
+| `silence_2s.wav` | `2.00 s` | **`1.9 ms`** (`""`) | **`0.02 ms`** (`""`, VAD short-circuit) | Both empty |
+| `rapid_release.wav` | `0.10 s` | `35.0 ms` (`"Government."`, WER `1.0`) | `1.7 ms` (`""`, WER `1.0`) | Both fail 100 ms clip |
+
+**Live Streaming (`tinyasr-en --stream`, `beam=4, t=4`):**
+- `short_command.wav`: **`8` partials**, `finish()` **`451.0 ms`**, WER **`0.000`**.
+- `note_30s.wav`: **`108` partials**, **TTFT `23.4 ms`**, `finish()` `3,634.7 ms`, WER `0.105` (CLI fed all chunks immediately without real-time pacing, so the worker ran streaming frames concurrently with `finish()`).
+- `immediate_speech.wav` / `final_syllable.wav`: `7` partials each, `finish()` `360.2 ms` / `336.2 ms`, WER **`0.000`**.
+- **Thread/beam sweep caveat:** Single-threaded `tinyasr-en` (`t=1, beam=4`) completed `short_command` in `122.9 ms` / `note_30s` in `1,073.1 ms` (WER **`0.066`**, `92.9 MiB` priv RAM!). `t=2, beam=4` and `t=4, beam=1` overlapped heavy concurrent UI compilation on the host and showed CPU contention spikes (`12.0 s` / `5.7 s`); re-measure on a quiet host for clean tuning curves.
+
+### C. Real Human Multilingual Evaluation (28 Clips, 16 kHz Mono PCM16)
+
+| Dataset / Language | Clips | TinyASR Pack | TinyASR WER / CER / RTF | Whisper Base WER / CER / RTF | Peak Priv RAM (TinyASR vs Whisper) |
+|---|---:|---|---|---|---|
+| `google/fleurs` `en_us` | `4` | `tinyasr-en` | **`0.225 / 0.115`** / `0.153` | `0.762 / 0.757` / `0.047` *(Whisper EnergyZcrVad dropped 2 low-volume clips)* | **`93.4`** vs `835.5 MiB` |
+| `skbose/indian-english-nptel-v0` (`en-IN`) | `4` | `tinyasr-en` | **`0.337 / 0.267`** / `0.301` | `0.423 / 0.272` / `0.210` | **`80.6`** vs `840.1 MiB` |
+| `google/fleurs` `ta_in` | `4` | `tinyasr-ta` | **`0.250 / 0.051`** / `0.405` | `0.991 / 0.376` / `0.281` | **`105.4`** vs `840.1 MiB` |
+| `SPRINGLab/IndicVoices-R_Tamil` | `4` | `tinyasr-ta` | **`0.473 / 0.261`** / `0.447` | `0.992 / 0.512` / `0.989` | **`93.0`** vs `838.1 MiB` |
+| `google/fleurs` `hi_in` | `4` | `tinyasr-hi` | **`0.137 / 0.088`** / `0.301` *(Devanagari)* | `1.024 / 0.895` / `0.102` *(wrong Urdu script)* | **`124.6`** vs `844.9 MiB` |
+| `SPRINGLab/IndicVoices-R_Hindi` | `4` | `tinyasr-hi` | **`0.096 / 0.060`** / `0.282` *(Devanagari)* | `1.017 / 0.902` / `0.206` *(wrong Urdu script)* | **`107.4`** vs `842.8 MiB` |
+| `Xinclix/tamil-tanglish-speech-sample` | `4` | `tinyasr-ta` | **`0.431 / 0.167`** / `0.426` *(keeps English words!)* | `0.891 / 0.654` / `0.315` (`auto` same) | **`114.0`** vs `844.0 MiB` |
+
+*(Note: `tinyasr-en` on Tanglish scored `0.962` WER / `0.799` CER — expected, since `tinyasr-en` lacks Tamil script. Use `tinyasr-ta` for Tamil and Tanglish!)*
+
+---
+
+## 10. Regression Trigger & Unmeasured Items
 
 - **5% regression review trigger:** Any release build that regresses Hub-open or tray-only idle CPU, private RAM, warm launch latency, 10k-row FTS5 p95, or 100-cycle p95 by **`> 5%`** vs the pinned JSON baseline must be investigated and either fixed or explicitly justified before tagging.
 - **Honestly unmeasured / pending items:**
-  - Indian English (`en-IN`), Tamil (`ta-IN`), and Tanglish (`ta-en`) accuracy/WER/CER (zero local `en-IN`/`ta-IN` TTS voices or physical speaker fixtures on host).
+  - `tinyasr-en` 300-second sustained tray-only idle soak in full desktop `agam.exe` (CLI soak/100-cycle measured above).
+  - Real-time paced streaming (`1×` wall-clock microphone input) TTFT and release-to-visible-text end-to-end paste test for `tinyasr-en` inside `agam.exe`.
   - `sherpa-parakeet` / `sherpa-moonshine-base` ONNX inference latency/WER (quarantined `experimental = true`, `sha256_verified = false`).
   - Multi-hour endurance / suspend-resume mic hot-plug stress test on real hardware.

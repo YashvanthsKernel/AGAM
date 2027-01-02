@@ -71,6 +71,8 @@ rodio = "0.23"
 whisper-rs = "0.16"
 sherpa-rs = "0.6"
 opus = "0.4"
+tinyasr = { path = "vendor/tinyasr" }
+flate2 = "1.1"
 
 # Networking & HTTP / WebSocket
 reqwest = { version = "0.13", default-features = false, features = ["json", "stream", "multipart", "rustls"] }

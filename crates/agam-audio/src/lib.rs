@@ -14,9 +14,9 @@ pub use loopback::SystemLoopbackCapture;
 pub use meter::{RmsMeter, normalize_rms};
 pub use preroll::PreRollBuffer;
 pub use resample::{AudioResampler, resample_mono};
-pub use vad::EnergyZcrVad;
 #[cfg(feature = "silero-vad")]
 pub use vad::SileroVad;
+pub use vad::{EnergyZcrVad, VadFramer, trim_silence_with_padding};
 
 use agam_core::Result;
 use serde::{Deserialize, Serialize};
@@ -154,6 +154,21 @@ mod tests {
         let levels = meter.push(&loud);
         assert!(!levels.is_empty());
         assert!(levels.iter().all(|&v| (0.0..=1.0).contains(&v) && v > 0.7));
+
+        // Zero-alloc push_latest matches push().last().
+        let mut m2 = RmsMeter::new(16_000);
+        let latest = m2.push_latest(&loud);
+        assert_eq!(latest, levels.last().copied());
+    }
+
+    #[test]
+    fn vad_framer_emits_exact_fixed_size_windows() {
+        let mut framer = VadFramer::new(320);
+        let mut seen = Vec::new();
+        framer.push(&vec![1.0; 100], |f| seen.push(f.len()));
+        framer.push(&vec![2.0; 540], |f| seen.push(f.len()));
+        framer.push(&vec![3.0; 320], |f| seen.push(f.len()));
+        assert_eq!(seen, vec![320, 320, 320]);
     }
 
     #[test]

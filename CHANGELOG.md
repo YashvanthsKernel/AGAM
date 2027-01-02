@@ -5,6 +5,20 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Sem
 
 ## [Unreleased]
 
+### Added
+- **Native Telegram TinyASR integration (`vendor/tinyasr`, commit `82df8aaa`, Apache-2.0):** Implemented `agam_asr::TinyAsrEngine` & `TinyAsrStreamSession` using the existing `SpeechEngine` / `StreamingSession` interfaces, supporting official INT4 `.tzf` models, real-time streaming partial transcripts (`committed + open + tail`) with full-context `beam=4` second-pass refinement on `finish()`, optional `tinypar` paragraphing, optional `tinylid` spoken-language detection, cooperative cancellation, and zero-contention lazy `unload()`.
+- **8 verified TinyASR catalog models (`crates/agam-models/src/catalog.toml`):** Added `tinyasr-en`, `tinyasr-ta`, `tinyasr-hi`, `tinyasr-indic`, `tinyasr-eu-west`, `tinyasr-fr-de`, `tinyasr-lid`, and `tinyasr-par` (all pinned HuggingFace LFS SHA-256, `compression = "gzip"`, automatic `silero-vad-v5` dependency resolution via `requires`, plus additive `engine_kind` / `streaming` / `archive_size_bytes` fields).
+- **Additive contract & CLI upgrades:** Added `ModelCatalog::{recommended_id, recommended_for_language}`, `recommended_asr_model_id()`, `DownloadPhase` on `DownloadProgress`, `EngineStatus::active_asr_streaming`, `AsrConfig::{threads, beam_size, low_cpu, streaming_partials}`, `agam-cli models verify` (full SHA-256 re-hash), `agam-cli bench` (`--tinyasr-model`, `--vad-model`, `--para-model`, `--lid-model`, `--lang`, `--beam`, `--low-cpu`, `--stream`, `agam_text::eval` WER/CER), and [`docs/TINYASR_UI_CONTRACT.md`](docs/TINYASR_UI_CONTRACT.md).
+- **Benchmarks (`docs/perf/tinyasr_vs_whisper.json`):** Measured `tinyasr-en` vs `whisper-base` (CPU `/O2`, `GGML_NATIVE=OFF`) plus 28 real human multilingual clips (`en_us`, `en_in` NPTEL, `ta` FLEURS/IndicVoices-R, `hi` FLEURS/IndicVoices-R, and `Tanglish` Xinclix).
+
+### Changed
+- **Default recommended ASR switched to `tinyasr-en` (fallback `whisper-base`):** After head-to-head validation (`13.3×` faster short command, `6.1×` faster 30s note, `8.0×` less peak private RAM, `3.6×` smaller disk footprint, dramatically stronger Indian English / Tamil / Hindi / Tanglish accuracy). Existing user `config.toml` files pointing to `whisper-base` remain fully supported.
+- **Speech pipeline optimizations:**
+  - `agam-models`: O(1) `.verified.json` sidecar stamp in `status()`/`list_statuses()` (eliminates repeated full-file SHA-256 re-hashing on every UI tick) + atomic streaming gzip decompression (`flate2`).
+  - `agam-audio`: Replaced `RmsMeter`'s O(N×W) `Vec::drain` with a circular ring buffer and zero-alloc `push_latest()`; added `VadFramer` (fixed 20 ms windows), shared `trim_silence_with_padding()`, and `SileroVad` buffer reuse (`TensorRef`).
+  - `agam-asr`: Moved `WhisperEngine::ensure_loaded()` inside `spawn_blocking`, cached `(WhisperContext, WhisperState)`, offloaded `unload()`, and added TinyASR-first language routing in `BackendRegistry`.
+  - `agam-engine`: Wired `StreamingSession::finish()` on stop instead of `session.cancel()`, fixed double `normalize_rms()` on `AudioLevel`, fixed meeting audio double-recording bug in `stop_meeting()`, offloaded `encode_wav()`, answered `GetStatus` during `wait_for_cancel()`, and prioritized `recommended_asr_model_id()` in `reconcile_asr_backend()`.
+
 ## [1.3.2] - 2026-12-27
 
 ### Fixed

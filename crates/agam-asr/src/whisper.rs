@@ -6,7 +6,9 @@ use std::time::Instant;
 use agam_core::{AgamError, Result};
 use async_trait::async_trait;
 use tokio::sync::mpsc;
-use whisper_rs::{FullParams, SamplingStrategy, WhisperContext, WhisperContextParameters};
+use whisper_rs::{
+    FullParams, SamplingStrategy, WhisperContext, WhisperContextParameters, WhisperState,
+};
 
 use crate::{
     AsrCaps, AsrOptions, BackendId, SpeechEngine, StreamingSession, Transcript, TranscriptSegment,
@@ -132,7 +134,7 @@ pub struct WhisperEngine {
     params_cfg: WhisperParamsConfig,
     vad_trim: bool,
     suppress_blank: bool,
-    ctx: Arc<Mutex<Option<WhisperContext>>>,
+    ctx: Arc<Mutex<Option<(WhisperContext, WhisperState)>>>,
 }
 
 impl WhisperEngine {
@@ -184,24 +186,34 @@ impl WhisperEngine {
     }
 
     fn ensure_loaded(&self) -> Result<()> {
-        let mut guard = self
-            .ctx
+        Self::ensure_loaded_into(&self.ctx, &self.model_path, self.use_gpu)
+    }
+
+    fn ensure_loaded_into(
+        ctx_arc: &Arc<Mutex<Option<(WhisperContext, WhisperState)>>>,
+        model_path: &Path,
+        use_gpu: bool,
+    ) -> Result<()> {
+        let mut guard = ctx_arc
             .lock()
             .map_err(|_| AgamError::Asr("whisper context lock poisoned".into()))?;
         if guard.is_some() {
             return Ok(());
         }
-        if !self.model_path.exists() {
+        if !model_path.exists() {
             return Err(AgamError::Asr(format!(
                 "whisper model file not found: {}",
-                self.model_path.display()
+                model_path.display()
             )));
         }
         let mut params = WhisperContextParameters::default();
-        params.use_gpu(self.use_gpu);
-        let ctx = WhisperContext::new_with_params(&self.model_path, params)
+        params.use_gpu(use_gpu);
+        let ctx = WhisperContext::new_with_params(model_path, params)
             .map_err(|e| AgamError::Asr(format!("failed to load whisper model: {e}")))?;
-        *guard = Some(ctx);
+        let state = ctx
+            .create_state()
+            .map_err(|e| AgamError::Asr(format!("whisper create_state failed: {e}")))?;
+        *guard = Some((ctx, state));
         Ok(())
     }
 }
@@ -271,9 +283,9 @@ impl SpeechEngine for WhisperEngine {
             samples.to_vec()
         };
 
-        self.ensure_loaded()?;
-
         let ctx_arc = Arc::clone(&self.ctx);
+        let model_path = self.model_path.clone();
+        let use_gpu = self.use_gpu;
         let engine_id = self.id.clone();
         let language = opts.language.clone();
         let initial_prompt = match (&opts.initial_prompt, opts.hotwords.is_empty()) {
@@ -288,16 +300,15 @@ impl SpeechEngine for WhisperEngine {
         let suppress_blank = self.suppress_blank;
 
         tokio::task::spawn_blocking(move || -> Result<Transcript> {
+            // Load weights and cached WhisperState on the blocking pool (never block Tokio workers).
+            Self::ensure_loaded_into(&ctx_arc, &model_path, use_gpu)?;
             let started = Instant::now();
-            let guard = ctx_arc
+            let mut guard = ctx_arc
                 .lock()
                 .map_err(|_| AgamError::Asr("whisper context lock poisoned".into()))?;
-            let ctx = guard
-                .as_ref()
+            let (_ctx, state) = guard
+                .as_mut()
                 .ok_or_else(|| AgamError::Asr("whisper model not loaded".into()))?;
-            let mut state = ctx
-                .create_state()
-                .map_err(|e| AgamError::Asr(format!("whisper create_state failed: {e}")))?;
 
             let mut params = FullParams::new(SamplingStrategy::Greedy { best_of: 1 });
             params.set_n_threads(n_threads);
@@ -413,12 +424,16 @@ impl SpeechEngine for WhisperEngine {
     }
 
     async fn unload(&self) -> Result<()> {
-        let mut guard = self
-            .ctx
-            .lock()
-            .map_err(|_| AgamError::Asr("whisper context lock poisoned".into()))?;
-        *guard = None;
-        Ok(())
+        let ctx_arc = Arc::clone(&self.ctx);
+        tokio::task::spawn_blocking(move || -> Result<()> {
+            let mut guard = ctx_arc
+                .lock()
+                .map_err(|_| AgamError::Asr("whisper context lock poisoned".into()))?;
+            *guard = None;
+            Ok(())
+        })
+        .await
+        .map_err(|e| AgamError::Asr(format!("whisper unload panicked: {e}")))?
     }
 }
 

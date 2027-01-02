@@ -8,6 +8,7 @@ license.workspace = true
 default = ["asr-cloud"]
 asr-cloud = ["dep:reqwest", "dep:tokio-tungstenite", "dep:futures", "dep:serde_json", "dep:url"]
 asr-sherpa = ["dep:sherpa-rs"]
+asr-tinyasr = ["dep:tinyasr"]
 asr-whisper = ["dep:whisper-rs"]
 asr-whisper-cuda = ["asr-whisper", "whisper-rs/cuda"]
 test-utils = []
@@ -21,6 +22,7 @@ reqwest = { workspace = true, optional = true }
 serde.workspace = true
 serde_json = { workspace = true, optional = true }
 sherpa-rs = { workspace = true, optional = true }
+tinyasr = { workspace = true, optional = true }
 tokio.workspace = true
 tokio-tungstenite = { workspace = true, optional = true }
 tracing.workspace = true

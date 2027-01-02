@@ -10,6 +10,7 @@ agam-audio.workspace = true
 agam-core.workspace = true
 agam-llm.workspace = true
 agam-meeting.workspace = true
+agam-models.workspace = true
 agam-platform.workspace = true
 agam-store.workspace = true
 agam-text.workspace = true

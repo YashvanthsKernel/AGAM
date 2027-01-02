@@ -89,4 +89,54 @@ impl ModelCatalog {
             })
             .or_else(|| self.models.iter().find(|m| m.kind == kind))
     }
+
+    /// Return the ID of the default recommended model for `kind`.
+    pub fn recommended_id(&self, kind: ModelKind) -> Option<&str> {
+        self.recommended(kind).map(|m| m.id.as_str())
+    }
+
+    /// Return the best non-experimental model for `kind` supporting `lang`
+    /// (case-insensitive, matching base subtag e.g. `hi-Deva` → `hi`, preferring `recommended`).
+    pub fn recommended_for_language(&self, kind: ModelKind, lang: &str) -> Option<&ModelSpec> {
+        let req = lang.trim().to_ascii_lowercase();
+        let req_base = req.split(['-', '_']).next().unwrap_or(&req);
+        let matches = |m: &ModelSpec| {
+            m.languages.iter().any(|l| {
+                let ll = l.trim().to_ascii_lowercase();
+                let lbase = ll.split(['-', '_']).next().unwrap_or(&ll);
+                ll == req || lbase == req_base
+            })
+        };
+        self.models
+            .iter()
+            .find(|m| m.kind == kind && !m.experimental && m.recommended && matches(m))
+            .or_else(|| {
+                self.models
+                    .iter()
+                    .find(|m| m.kind == kind && !m.experimental && matches(m))
+            })
+            .or_else(|| {
+                self.models.iter().find(|m| {
+                    m.kind == kind
+                        && !m.experimental
+                        && m.languages
+                            .iter()
+                            .any(|l| l.eq_ignore_ascii_case("mul") || l == "*")
+                })
+            })
+    }
+}
+
+/// Centralized fallback-free lookup for the default recommended ASR model ID
+/// derived from the embedded catalog (with `"whisper-base"` as a compile-time safety net).
+pub fn recommended_asr_model_id() -> &'static str {
+    use std::sync::OnceLock;
+    static ID: OnceLock<String> = OnceLock::new();
+    ID.get_or_init(|| {
+        ModelCatalog::embedded()
+            .ok()
+            .and_then(|c| c.recommended_id(ModelKind::Asr).map(str::to_string))
+            .unwrap_or_else(|| "whisper-base".to_string())
+    })
+    .as_str()
 }

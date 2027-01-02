@@ -116,6 +116,102 @@ impl Vad for EnergyZcrVad {
     }
 }
 
+/// Fixed-size window accumulator ensuring VAD implementations receive deterministic
+/// frame lengths (e.g. 320 samples / 20 ms for EnergyZcrVad, 512 samples / 32 ms for SileroVad)
+/// regardless of audio callback chunk size.
+#[derive(Debug, Clone)]
+pub struct VadFramer {
+    frame_len: usize,
+    buf: Vec<f32>,
+}
+
+impl VadFramer {
+    pub fn new(frame_len: usize) -> Self {
+        let len = frame_len.max(1);
+        Self {
+            frame_len: len,
+            buf: Vec::with_capacity(len * 2),
+        }
+    }
+
+    pub fn for_ms(sample_rate: u32, frame_ms: u32) -> Self {
+        let len = ((sample_rate as u64) * (frame_ms as u64) / 1000).max(1) as usize;
+        Self::new(len)
+    }
+
+    pub fn frame_len(&self) -> usize {
+        self.frame_len
+    }
+
+    /// Push arbitrary samples and invoke `on_frame` for each complete fixed-size frame.
+    pub fn push(&mut self, samples: &[f32], mut on_frame: impl FnMut(&[f32])) {
+        if samples.is_empty() {
+            return;
+        }
+        // Fast path: when buffer is empty, process full chunks in-place without copying.
+        let mut rem = samples;
+        if self.buf.is_empty() {
+            let full = rem.len() / self.frame_len;
+            for i in 0..full {
+                on_frame(&rem[i * self.frame_len..(i + 1) * self.frame_len]);
+            }
+            rem = &rem[full * self.frame_len..];
+            if !rem.is_empty() {
+                self.buf.extend_from_slice(rem);
+            }
+            return;
+        }
+
+        self.buf.extend_from_slice(rem);
+        let full = self.buf.len() / self.frame_len;
+        if full > 0 {
+            for i in 0..full {
+                on_frame(&self.buf[i * self.frame_len..(i + 1) * self.frame_len]);
+            }
+            self.buf.drain(..full * self.frame_len);
+        }
+    }
+
+    pub fn reset(&mut self) {
+        self.buf.clear();
+    }
+}
+
+/// Trim leading/trailing silence using `EnergyZcrVad`, keeping `head_ms` head padding
+/// and `tail_ms` tail padding. Returns `None` when no speech frames are detected.
+pub fn trim_silence_with_padding(
+    samples: &[f32],
+    sample_rate: u32,
+    head_ms: u32,
+    tail_ms: u32,
+) -> Option<Vec<f32>> {
+    let frame_len = (sample_rate as usize * 20) / 1000;
+    if frame_len == 0 || samples.is_empty() {
+        return None;
+    }
+    let mut vad = EnergyZcrVad::default();
+    let mut first: Option<usize> = None;
+    let mut last: usize = 0;
+    for (idx, chunk) in samples.chunks(frame_len).enumerate() {
+        if vad
+            .process(chunk, sample_rate)
+            .map(|d| d.is_speech)
+            .unwrap_or(false)
+        {
+            if first.is_none() {
+                first = Some(idx);
+            }
+            last = idx;
+        }
+    }
+    let first_idx = first?;
+    let head_pad = (sample_rate as usize * head_ms as usize) / 1000;
+    let tail_pad = (sample_rate as usize * tail_ms as usize) / 1000;
+    let start = (first_idx * frame_len).saturating_sub(head_pad);
+    let end = (((last + 1) * frame_len) + tail_pad).min(samples.len());
+    Some(samples[start..end].to_vec())
+}
+
 /// Optional Silero VAD v5 ONNX Runtime wrapper (`silero-vad` feature).
 ///
 /// Expects `silero_vad.onnx` (v5) at the path supplied to `from_model_path`.
@@ -124,6 +220,8 @@ impl Vad for EnergyZcrVad {
 pub struct SileroVad {
     session: ort::session::Session,
     state: Vec<f32>,
+    padded: Vec<f32>,
+    sr_buf: [i64; 1],
     threshold: f32,
 }
 
@@ -144,6 +242,8 @@ impl SileroVad {
         Ok(Self {
             session,
             state: vec![0.0f32; Self::STATE_LEN],
+            padded: vec![0.0f32; Self::CHUNK_SAMPLES_16K],
+            sr_buf: [16_000],
             threshold,
         })
     }
@@ -152,7 +252,7 @@ impl SileroVad {
 #[cfg(feature = "silero-vad")]
 impl Vad for SileroVad {
     fn process(&mut self, frame: &[f32], sample_rate: u32) -> Result<VadDecision> {
-        use ort::value::Tensor;
+        use ort::value::TensorRef;
 
         let rms = AudioFrame::compute_rms(frame);
         let chunk_len = if sample_rate == 8_000 {
@@ -160,15 +260,19 @@ impl Vad for SileroVad {
         } else {
             Self::CHUNK_SAMPLES_16K
         };
-        let mut padded = vec![0.0f32; chunk_len];
+        let buf = &mut self.padded[..chunk_len];
+        buf.fill(0.0);
         let copy_len = frame.len().min(chunk_len);
-        padded[..copy_len].copy_from_slice(&frame[..copy_len]);
+        buf[..copy_len].copy_from_slice(&frame[..copy_len]);
+        self.sr_buf[0] = sample_rate as i64;
 
-        let input_tensor = Tensor::from_array(([1usize, chunk_len], padded))
+        let input_tensor = TensorRef::from_array_view(([1usize, chunk_len], &*buf))
             .map_err(|e| agam_core::AgamError::Audio(format!("silero input tensor failed: {e}")))?;
-        let state_tensor = Tensor::from_array(([2usize, 1usize, 128usize], self.state.clone()))
-            .map_err(|e| agam_core::AgamError::Audio(format!("silero state tensor failed: {e}")))?;
-        let sr_tensor = Tensor::from_array(([1usize], vec![sample_rate as i64]))
+        let state_tensor = TensorRef::from_array_view(([2usize, 1usize, 128usize], &*self.state))
+            .map_err(|e| {
+            agam_core::AgamError::Audio(format!("silero state tensor failed: {e}"))
+        })?;
+        let sr_tensor = TensorRef::from_array_view(([1usize], self.sr_buf.as_slice()))
             .map_err(|e| agam_core::AgamError::Audio(format!("silero sr tensor failed: {e}")))?;
 
         let outputs = self

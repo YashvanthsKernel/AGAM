@@ -8,7 +8,8 @@ Agam (அகம்) is a local-first, clean-room voice dictation, text-polish, a
 
 ## Highlights
 
-- **Local Whisper built in by default:** Ships with static `whisper.cpp` (CPU, `/O2 /Ob2 /DNDEBUG`, portable `GGML_NATIVE=OFF`) and a guided 1-click model downloader (`whisper-base` recommended, plus `whisper-tiny-en`, `whisper-tiny`, `whisper-base-en`, `whisper-small`, and `whisper-turbo` — all SHA-256 verified). Optional CUDA GPU acceleration is available via `--features gpu-cuda`.
+- **Telegram TinyASR built in as recommended default:** Native pure-Rust `vendor/tinyasr` (Apache-2.0, zero external deps, INT4 Zipformer/Zapformer RNN-T/TDT) with **real-time streaming partials + full-context `beam=4` second-pass refinement**, optional `tinypar` paragraphing, optional `tinylid` language detection, and individual verified language packs (`tinyasr-en` `31.9 MiB` gz / `36.5 MiB` unpacked, plus `tinyasr-ta`, `tinyasr-hi`, `tinyasr-indic`, `tinyasr-eu-west`, `tinyasr-fr-de` — auto-pulling `silero-vad-v5` `2.2 MiB`).
+- **Whisper preserved as selectable fallback:** Static `whisper.cpp` (CPU `/O2 /Ob2 /DNDEBUG`, portable `GGML_NATIVE=OFF`) remains built in (`whisper-base` fallback, plus `whisper-tiny-en`, `whisper-tiny`, `whisper-base-en`, `whisper-small`, `whisper-turbo`, and optional `--features gpu-cuda`).
 - **Global push-to-talk & hands-free dictation:** Low-level Windows hotkey hook with customizable presets (`Ctrl+Win` default, `Hold Caps Lock`, `Right Alt`, `Custom`), Start-menu suppression, focus-guarded paste across all 5 insertion paths, multi-format clipboard snapshot/restore, and abortable mid-transcribe/mid-refine `Escape` cancellation.
 - **Deterministic cleanup + optional LLM refinement:** Filler/repeat removal, personal dictionary, snippets, voice commands, ITN, casing, and post-insert edit diffs; optional refinement via built-in `rules`, `off`, local `ollama`, `openai_compat`, or `gemini` with timeout and ±40% length guardrails.
 - **Consumer-first Slint desktop UX:** Light/dark Brand Kit theme with bundled OFL-1.1 typography (`Inter`, `Manrope`, `JetBrains Mono`, `Noto Sans Tamil`), embedded 9-size `agam.ico` (`WINDOWS_GUI(2)` — zero console popup), responsive 2-column Home + FTS5 transcript sheet, 4-step interactive onboarding (real `cpal` mic check), real `rodio` WAV playback, event-driven zero-idle system tray, close-to-tray persistence, and a non-activating bottom-center overlay pill.
@@ -26,9 +27,16 @@ Externally measured on Intel Core i5-13450HX, 15.71 GiB RAM, RTX 4050 Laptop GPU
 | Win32 `EDIT` paste-readback (`n=5`) | **`5/5` exact**, **`7.40 ms`** median | `Ctrl+V` → `WM_GETTEXT`, clipboard restored |
 | 100-cycle engine stress | **`50/50`** exact inserts/cancels | `0.226 ms` median (`0.454 ms` p95) |
 | 10k-row SQLite FTS5 search | **`0.550 ms`** median (`0.791 ms` p95) | `0` full table scans (`EXPLAIN QUERY PLAN`) |
-| CPU Whisper `whisper-base` (`short_command`, 2.8 s) | **`1,483 ms`** (`8.9×` faster) | Fixed MSVC `/O2` vs `13.2 s` `/Od` in `v1.0.1` |
-| CPU Whisper `whisper-base` (`note_30s`, 39 s) | **`2,960 ms`** (RTF **`0.076`**, WER **`0.092`**) | `GGML_NATIVE=OFF`, `no_timestamps=false` |
-| CPU Whisper `whisper-base` (`passage_5m`, 300 s) | **`17.63 s`** (RTF **`0.059`**, WER **`0.048`**) | `7.3×` faster than `128.4 s` `/Od` |
+| **TinyASR-EN (`short_command`, 2.8 s, CPU)** | **`86.6 ms`** (`13.3×` faster than Whisper) | RTF **`0.031`**, WER **`0.000`** (`106 MiB` peak priv RAM) |
+| **TinyASR-EN (`note_30s`, 39 s, CPU)** | **`577.3 ms`** (`6.1×` faster than Whisper) | RTF **`0.015`**, WER **`0.092`** (`106 MiB` peak priv RAM) |
+| **TinyASR-EN (`passage_5m`, 300 s, CPU)** | **`7.08 s`** (`3.3×` faster than Whisper) | RTF **`0.024`**, WER **`0.072`** (`200 MiB` peak priv RAM) |
+| **TinyASR-EN Disk (`+ silero-vad-v5`)** | **`38.7 MiB`** (`3.6×` smaller) | `31.9 MiB` gz download vs `141.1 MiB` Whisper Base |
+| **Tamil (`ta_fleurs` / `ta_indicvoices`)** | WER **`0.250` / `0.473`** (`tinyasr-ta`) | vs `0.991` / `0.992` Whisper Base (`CER 0.051` on FLEURS) |
+| **Hindi (`hi_fleurs` / `hi_indicvoices`)** | WER **`0.137` / `0.096`** (`tinyasr-hi`) | Devanagari vs Whisper Base `1.024` / `1.017` (wrong script) |
+| **Tanglish (`Xinclix` code-switched)** | WER **`0.431`**, CER **`0.167`** (`tinyasr-ta`) | vs `0.891` / `0.654` Whisper Base |
+| CPU Whisper `whisper-base` (`short_command`, 2.8 s) | **`1,155 ms`** (`851 MiB` peak priv) | Selectable fallback (`WER 0.286` on this clip, `0.042` on 5m) |
+| CPU Whisper `whisper-base` (`note_30s`, 39 s) | **`3,542 ms`** (RTF **`0.091`**, WER **`0.079`**) | `GGML_NATIVE=OFF`, `no_timestamps=false` |
+| CPU Whisper `whisper-base` (`passage_5m`, 300 s) | **`23.03 s`** (RTF **`0.077`**, WER **`0.042`**) | `921 MiB` peak priv RAM |
 | CPU Whisper `silence_2s` | **`0 ms`**, `""` | VAD silence short-circuit, zero hallucinations |
 | Optional RTX 4050 CUDA (`--features gpu-cuda`) | **`128.4 ms`** p50 (`whisper-base`) | Separate opt-in GPU build (`495 MiB` VRAM) |
 

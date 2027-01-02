@@ -55,6 +55,7 @@ pub struct EngineStatus {
     pub active_llm: String,
     pub recording_meeting: bool,
     pub asr_available: bool,
+    pub active_asr_streaming: bool,
 }
 
 /// Cloneable handle used by frontends to send commands and subscribe to engine events.
