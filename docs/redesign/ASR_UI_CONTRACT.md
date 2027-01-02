@@ -62,9 +62,9 @@ Target v1.4 UI view model fields (derived from `ModelSpec` + `ModelStatus` + run
 | `id` | `string` | `ModelSpec::id` |
 | `display_name` | `string` | `ModelSpec::display_name` |
 | `languages` | `[string]` / grouped header | `ModelSpec::languages` |
-| `size_bytes` / `size_label` | `u64` / `string` | `archive_size_bytes` if `> 0`, else `size_bytes` |
-| `engine_kind` | `"whisper" \| "tinyasr" \| "cloud" \| "sherpa" \| "vad" \| "punctuation"` | Proposed `ModelSpec::engine_kind` (see §4); temporary fallback: prefix match (`whisper-`, `tinyasr-`, `sherpa-`, `cloud-`) inside `models_vm.rs` only |
-| `streaming` | `bool` | Proposed `ModelSpec::streaming` (see §4) + runtime `SpeechEngine::capabilities().streaming` |
+| `size_bytes` / `size_label` | `u64` / `string` | Download size: `archive_size_bytes` if `> 0`, else `size_bytes`; installed disk size: `ModelStatus::Installed { size_bytes }` |
+| `engine_kind` | `"tinyasr" \| "whisper" \| "sherpa" \| "vad" \| "lid" \| "punctuation" \| "diarization" \| "cloud"` | Confirmed `ModelSpec::engine_kind: String` (see §4); temporary fallback: prefix match (`whisper-`, `tinyasr-`, `sherpa-`, `cloud-`) inside `models_vm.rs` only |
+| `streaming` | `bool` | Confirmed `ModelSpec::streaming: bool` (see §4) + runtime `EngineStatus::active_asr_streaming` |
 | `recommended_for` | `[string]` / `bool` | `ModelSpec::recommended` + `ModelCatalog::recommended_for_language` |
 | `state` | `"available" \| "downloading" \| "verifying" \| "installed" \| "active" \| "failed"` | `ModelStatus` + active ASR ID + download/verify phase |
 | `progress` | `float` (`0.0..=1.0`) | `downloaded / total` |
@@ -154,23 +154,28 @@ Notice `active_asr_streaming: bool` is **not** currently in `EngineStatus` — t
 
 ---
 
-## 4. Minimal Proposed Additive Changes (for Coordination)
+## 4. Confirmed Additive Changes (TinyASR Coordination)
 
-### 4.1 For TinyASR / `agam-models` / `agam-engine` (do NOT modify from UI branch)
+### 4.1 Confirmed in `agam-models` / `agam-engine` (`feat/tinyasr-integration`, do NOT modify from UI branches)
+
+All 3 additive proposals are **confirmed non-breaking** by the TinyASR agent:
 
 1. **`ModelSpec` (`crates/agam-models/src/lib.rs`, `#[serde(default)]`):**
-   - `pub engine_kind: Option<String>` — one of `"whisper"`, `"tinyasr"`, `"sherpa"`, `"cloud"`, `"vad"`, `"punctuation"` (so UI never guesses from `id` prefixes).
-   - `pub streaming: bool` — default `false`, `true` for `tinyasr-*` (and any streaming cloud/local model) so uninstalled models can honestly show the **Streaming** badge.
-   - *(Optional)* `pub speed_tier: Option<String>` / `pub accuracy_tier: Option<String>` (e.g., `"fast" | "balanced" | "accurate"`) for descriptor-driven badges.
+   - `pub engine_kind: String` — one of `"tinyasr"` | `"whisper"` | `"sherpa"` | `"vad"` | `"lid"` | `"punctuation"` | `"diarization"` (default empty string for legacy configs; UI never guesses from `id` prefixes once populated).
+   - `pub streaming: bool` — default `false`, `true` for `tinyasr-*` (and any streaming model) so uninstalled models honestly display the **Streaming** badge.
+   - *(Optional future)* `speed_tier` / `accuracy_tier` for descriptor-driven badges.
 2. **`EngineStatus` (`crates/agam-engine/src/lib.rs`):**
-   - `pub active_asr_streaming: bool` — mirrors `self.asr_registry.active().capabilities().streaming`.
-3. **`AgamEvent::ModelDownloadProgress` (`crates/agam-core/src/types.rs`):**
-   - Consider adding optional `phase: DownloadPhase` (`Downloading` / `Verifying` / `Unpacking` / `Completed` / `Failed { message: String }`) and `bytes_per_sec: u64` (already computed in `agam_models::DownloadProgress`), or adding sibling `ModelDownloadState { model_id, phase, error }` so the UI can distinguish `"verifying"` and `"failed with retry"` honestly without polling disk.
-4. **Catalog hygiene note spotted in `feat/tinyasr-integration` diff:**
-   - `tinyasr-eu-west` filename is `en-es-it-pt.tzf` while `languages = ["es", "it", "pt"]` (intentionally omitting `en`? Confirm so English routing prefers `tinyasr-en`).
-   - `tinyasr-indic` filename is `gu-bn-pa-si-or-as.tzf` while `languages = ["gu", "pa", "si", "or", "as"]` (check whether `bn` Bengali should be listed).
-   - `tinyasr-*` entries set `size_bytes` equal to `archive_size_bytes` (compressed size). If unpacked size differs, document which value `size_bytes` represents so Models shows accurate disk usage.
-   - `tinyasr-ta` exists and supports `ta`! That directly unlocks the **Tamil** and **Tamil + English** options in Onboarding Step 2 with native local streaming.
+   - `pub active_asr_streaming: bool` — populated from `asr_registry.active().capabilities().streaming`.
+3. **`AgamEvent::ModelDownloadProgress` vs `agam_models::DownloadProgress`:**
+   - `AgamEvent::ModelDownloadProgress` stays **unchanged** for backward compatibility.
+   - `agam_models::DownloadProgress` adds `#[serde(default)] pub phase: DownloadPhase` (`Downloading` | `Verifying` | `Unpacking`) alongside `bytes_per_sec: u64`.
+4. **Confirmed catalog semantics (intentional upstream):**
+   - `tinyasr-eu-west` (`en-es-it-pt.tzf`) intentionally omits `en` (canonical English model is `tinyasr-en`).
+   - `tinyasr-indic` (`gu-bn-pa-si-or-as.tzf`) intentionally omits `bn` (a separate `bn.tzf` exists upstream).
+   - `archive_size_bytes` = compressed `.gz` download size; `size_bytes` = download size; `ModelStatus::Installed { size_bytes }` = unpacked disk size.
+   - `tinyasr-ta` supports `ta` and unlocks **Tamil** and **Tamil + English** in Onboarding Step 2 with native local streaming.
+
+> **Worktree compilation rule:** While working on `redesign/shell` and `redesign/screens`, continue compiling against clean `main`'s `agam-models` (no edits to `agam-models` / `agam-asr` / `agam-engine`). Keep adapter helpers in `models_vm.rs` / overlay state isolated so switching to `engine_kind`, `streaming`, `active_asr_streaming`, and `DownloadPhase` at merge time is a tiny drop-in.
 
 ### 4.2 For Onboarding Backend Signals (`agam-platform` / `agam-ui` only)
 
