@@ -33,6 +33,7 @@ export component NotesView inherits Rectangle {
     // Sidebar is 216px when window >= 900px; >=884px content ≈ >=1100px window width.
     private property <bool> split-mode: root.width >= 884px;
     private property <length> gutter: root.width < 900px ? Theme.gutter-narrow : Theme.gutter-wide;
+    private property <length> inner-width: max(0px, min(root.width - 2 * root.gutter, root.split-mode ? 1120px : Theme.content-max-width));
     private property <bool> show-list: root.split-mode || !root.editor-open;
     private property <bool> show-editor: root.split-mode || root.editor-open;
 
@@ -75,8 +76,7 @@ export component NotesView inherits Rectangle {
             padding-right: root.gutter;
 
             VerticalLayout {
-                horizontal-stretch: 1;
-                max-width: root.split-mode ? 1120px : Theme.content-max-width;
+                width: root.inner-width;
                 padding-bottom: Theme.space-16;
                 spacing: Theme.space-16;
 
@@ -117,7 +117,7 @@ export component NotesView inherits Rectangle {
 
                     // List pane
                     if root.show-list : VerticalLayout {
-                        width: root.split-mode ? 300px : root.width - 2 * root.gutter;
+                        width: root.split-mode ? 300px : root.inner-width;
                         horizontal-stretch: root.split-mode ? 0 : 1;
                         spacing: Theme.space-12;
 

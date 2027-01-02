@@ -40,7 +40,6 @@ component SettingsRow inherits Rectangle {
             padding-top: Theme.space-12;
             padding-bottom: Theme.space-12;
             spacing: Theme.space-16;
-            alignment: space-between;
 
             VerticalLayout {
                 horizontal-stretch: 1;
@@ -140,6 +139,7 @@ export component SettingsView inherits Rectangle {
     in property <string> models-error: "";
 
     private property <length> gutter: root.width < 900px ? Theme.gutter-narrow : Theme.gutter-wide;
+    private property <length> inner-width: max(0px, min(root.width - 2 * root.gutter, Theme.content-max-width));
     private property <bool> compact-nav: root.width < 760px;
 
     callback select-asr-backend(string);
@@ -168,8 +168,7 @@ export component SettingsView inherits Rectangle {
         padding-right: root.gutter;
 
         VerticalLayout {
-            horizontal-stretch: 1;
-            max-width: Theme.content-max-width;
+            width: root.inner-width;
             padding-bottom: Theme.space-16;
             spacing: Theme.space-16;
 
