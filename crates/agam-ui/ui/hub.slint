@@ -167,6 +167,7 @@ export component HubWindow inherits Window {
 
     callback dict-save(string, string, bool);
     callback dict-delete(string);
+    callback dict-refresh();
     callback suggestion-accept(string, string);
     callback suggestion-dismiss(string);
 
@@ -174,6 +175,7 @@ export component HubWindow inherits Window {
     callback note-select(string);
     callback note-save(string, string, string);
     callback note-delete(string);
+    callback notes-refresh();
 
     callback meeting-select(string);
     callback meeting-rename-speaker(int, string);
@@ -436,19 +438,31 @@ export component HubWindow inherits Window {
                     snippets-mode: false;
                     entries: root.dictionary-entries;
                     suggestions: root.suggestions;
+                    query <=> root.dict-query;
+                    loading: root.dict-loading;
+                    error-message: root.dict-error;
                     feedback: root.dict-feedback;
+                    feedback-is-error: root.dict-feedback-error;
                     save-entry(p, r, s) => { root.dict-save(p, r, s); }
                     delete-entry(p) => { root.dict-delete(p); }
                     accept-suggestion(p, r) => { root.suggestion-accept(p, r); }
                     dismiss-suggestion(p) => { root.suggestion-dismiss(p); }
+                    search-changed(q) => { root.dict-refresh(); }
+                    retry-load => { root.dict-refresh(); }
                 }
 
                 if root.current-tab == 2 : DictionaryView {
                     snippets-mode: true;
                     entries: root.snippet-entries;
+                    query <=> root.snippet-query;
+                    loading: root.dict-loading;
+                    error-message: root.dict-error;
                     feedback: root.dict-feedback;
+                    feedback-is-error: root.dict-feedback-error;
                     save-entry(p, r, s) => { root.dict-save(p, r, s); }
                     delete-entry(p) => { root.dict-delete(p); }
+                    search-changed(q) => { root.dict-refresh(); }
+                    retry-load => { root.dict-refresh(); }
                 }
 
                 if root.current-tab == 3 : NotesView {
@@ -456,11 +470,17 @@ export component HubWindow inherits Window {
                     selected-id <=> root.selected-note-id;
                     editor-title <=> root.note-title;
                     editor-content <=> root.note-content;
+                    query <=> root.notes-query;
+                    loading: root.notes-loading;
+                    error-message: root.notes-error;
                     feedback: root.note-feedback;
+                    feedback-is-error: root.note-feedback-error;
                     new-note => { root.note-new(); }
                     select-note(id) => { root.note-select(id); }
                     save-note(id, t, c) => { root.note-save(id, t, c); }
                     delete-note(id) => { root.note-delete(id); }
+                    search-changed(q) => { root.notes-refresh(); }
+                    retry-load => { root.notes-refresh(); }
                 }
 
                 if root.current-tab == 4 : MeetingsView {
@@ -470,10 +490,17 @@ export component HubWindow inherits Window {
                     selected-id <=> root.selected-meeting-id;
                     selected-title: root.selected-meeting-title;
                     selected-summary: root.selected-meeting-summary;
+                    query <=> root.meetings-query;
+                    loading: root.meetings-loading;
+                    error-message: root.meetings-error;
                     feedback: root.meeting-feedback;
+                    feedback-is-error: root.meeting-feedback-error;
                     select-meeting(id) => { root.meeting-select(id); }
                     rename-speaker(id, name) => { root.meeting-rename-speaker(id, name); }
                     export-markdown(id) => { root.meeting-export(id); }
+                    copy-meeting(id) => { root.meeting-copy(id); }
+                    delete-meeting(id) => { root.meeting-delete(id); }
+                    search-changed(q) => { root.meeting-refresh(); }
                     refresh => { root.meeting-refresh(); }
                 }
 
@@ -493,6 +520,7 @@ export component HubWindow inherits Window {
                     mic-devices: root.mic-devices;
                     selected-mic-index <=> root.selected-mic-index;
                     mic-level: root.mic-level;
+                    mic-testing: root.mic-testing;
                     selected-retention-index <=> root.selected-retention-index;
                     shortcut-presets: root.shortcut-presets;
                     shortcut-preset-index <=> root.shortcut-preset-index;
@@ -512,8 +540,14 @@ export component HubWindow inherits Window {
                     key-gemini-saved: root.key-gemini-saved;
                     key-cloud-asr-saved: root.key-cloud-asr-saved;
                     models: root.models;
+                    models-loading: root.models-loading;
+                    models-error: root.models-error;
                     feedback: root.settings-feedback;
                     feedback-is-error: root.settings-feedback-error;
+                    save-status: root.settings-save-status;
+                    app-version: root.app-version;
+                    data-dir: root.data-dir;
+                    config-path: root.config-path;
                     toggle-dark-mode(v) => { root.toggle-dark-mode(v); }
                     select-asr-backend(id) => { root.select-asr-backend(id); }
                     select-llm-backend(id) => { root.select-llm-backend(id); }
@@ -526,6 +560,10 @@ export component HubWindow inherits Window {
                     remove-secret(k) => { root.remove-secret(k); }
                     download-model(id) => { root.download-model(id); }
                     verify-model(id) => { root.verify-model(id); }
+                    model-activate(id) => { root.model-activate(id); }
+                    model-delete(id) => { root.model-delete(id); }
+                    model-retry(id) => { root.model-retry(id); }
+                    test-mic => { root.test-mic(); }
                     save-settings => { root.save-settings(); }
                 }
             }

@@ -28,12 +28,12 @@ use tracing::{debug, info, warn};
 
 use crate::icons::TrayVisualState;
 use crate::models_vm::{
-    DEFAULT_ASR_BACKENDS, DEFAULT_LLM_BACKENDS, ModelDescriptorExtras, SHORTCUT_PRESETS,
-    UiDownloadPhase, binding_to_preset_index, build_model_descriptors, compute_wave_bars,
-    current_personalized_greeting, format_count, format_duration_ms, format_short_time_ms,
-    format_shortcut_display, format_time_saved, format_timestamp_ms, index_to_retention,
-    map_dictation_state, matches_query, parse_shortcut_keycaps, preset_to_binding,
-    retention_to_index,
+    DEFAULT_LLM_BACKENDS, ModelDescriptorExtras, SHORTCUT_PRESETS, UiDownloadPhase,
+    binding_to_preset_index, build_model_descriptors, compute_wave_bars,
+    current_personalized_greeting, default_asr_backends, format_count, format_duration_ms,
+    format_short_time_ms, format_shortcut_display, format_time_saved, format_timestamp_ms,
+    index_to_retention, map_dictation_state, matches_query, parse_shortcut_keycaps,
+    preset_to_binding, retention_to_index,
 };
 use crate::sounds::{SoundCue, SoundPlayer};
 use crate::tray::{SystemTray, TrayAction};
@@ -107,10 +107,7 @@ impl Default for UiConfig {
             open_hub_on_start: true,
             enable_tray: true,
             enable_overlay: true,
-            asr_backends: DEFAULT_ASR_BACKENDS
-                .iter()
-                .map(|s| (*s).to_string())
-                .collect(),
+            asr_backends: default_asr_backends(),
             llm_backends: DEFAULT_LLM_BACKENDS
                 .iter()
                 .map(|s| (*s).to_string())
@@ -150,6 +147,10 @@ pub struct UiState {
     pub overlay_done_gen: u64,
     pub onboarding_checked: bool,
     pub mic_probe_cancel: Arc<AtomicBool>,
+    pub dict_query: String,
+    pub snippet_query: String,
+    pub notes_query: String,
+    pub meetings_query: String,
 }
 
 impl UiState {
@@ -194,6 +195,10 @@ impl UiState {
             overlay_done_gen: 0,
             onboarding_checked: false,
             mic_probe_cancel: Arc::new(AtomicBool::new(false)),
+            dict_query: String::new(),
+            snippet_query: String::new(),
+            notes_query: String::new(),
+            meetings_query: String::new(),
         }
     }
 }
@@ -783,8 +788,14 @@ impl UiApp {
                             refresh_history(&store, &state, &hub_w, q_opt, archived).await;
                         }
                         1 | 2 => refresh_dictionary(&store, &state, &hub_w).await,
-                        3 => refresh_notes(&store, &hub_w).await,
-                        4 => refresh_meetings(&store, &hub_w).await,
+                        3 => {
+                            let q = state.lock().expect("state").notes_query.clone();
+                            refresh_notes(&store, &q, &hub_w).await;
+                        }
+                        4 => {
+                            let q = state.lock().expect("state").meetings_query.clone();
+                            refresh_meetings(&store, &q, &hub_w).await;
+                        }
                         5 => refresh_models(&catalog, mgr.as_deref(), &state, &hub_w).await,
                         _ => {}
                     }
@@ -1196,6 +1207,7 @@ impl UiApp {
         }
         {
             let store = self.store.clone();
+            let state = Arc::clone(&self.state);
             let hub_weak = self.hub.as_weak();
             let rt = self.runtime.clone();
             self.hub.on_note_save(move |id, title, content| {
@@ -1206,6 +1218,7 @@ impl UiApp {
                     title.to_string()
                 };
                 let content_s = content.to_string();
+                let query = state.lock().expect("state").notes_query.clone();
                 let store = store.clone();
                 let hub_w = hub_weak.clone();
                 rt.spawn(async move {
@@ -1221,7 +1234,7 @@ impl UiApp {
                             .ok()
                             .map(|_| id_s)
                     };
-                    refresh_notes(&store, &hub_w).await;
+                    refresh_notes(&store, &query, &hub_w).await;
                     let _ = slint::invoke_from_event_loop(move || {
                         if let Some(hub) = hub_w.upgrade() {
                             if let Some(sid) = saved_id {
@@ -1239,6 +1252,7 @@ impl UiApp {
         }
         {
             let store = self.store.clone();
+            let state = Arc::clone(&self.state);
             let hub_weak = self.hub.as_weak();
             let rt = self.runtime.clone();
             self.hub.on_note_delete(move |id| {
@@ -1246,11 +1260,12 @@ impl UiApp {
                 if id_s.is_empty() {
                     return;
                 }
+                let query = state.lock().expect("state").notes_query.clone();
                 let store = store.clone();
                 let hub_w = hub_weak.clone();
                 rt.spawn(async move {
                     let res = store.soft_delete_note(id_s).await;
-                    refresh_notes(&store, &hub_w).await;
+                    refresh_notes(&store, &query, &hub_w).await;
                     let _ = slint::invoke_from_event_loop(move || {
                         if let Some(hub) = hub_w.upgrade() {
                             match res {
@@ -1275,16 +1290,65 @@ impl UiApp {
             });
         }
 
-        // Meetings callbacks
+        // Dictionary & Snippets refresh/search callbacks
         {
             let store = self.store.clone();
+            let state = Arc::clone(&self.state);
             let hub_weak = self.hub.as_weak();
             let rt = self.runtime.clone();
-            self.hub.on_meeting_refresh(move || {
+            self.hub.on_dict_refresh(move || {
+                if let Some(hub) = hub_weak.upgrade() {
+                    let mut st = state.lock().expect("state");
+                    st.dict_query = hub.get_dict_query().to_string();
+                    st.snippet_query = hub.get_snippet_query().to_string();
+                }
+                let store = store.clone();
+                let state = Arc::clone(&state);
+                let hub_w = hub_weak.clone();
+                rt.spawn(async move {
+                    refresh_dictionary(&store, &state, &hub_w).await;
+                });
+            });
+        }
+        // Notes refresh/search callbacks
+        {
+            let store = self.store.clone();
+            let state = Arc::clone(&self.state);
+            let hub_weak = self.hub.as_weak();
+            let rt = self.runtime.clone();
+            self.hub.on_notes_refresh(move || {
+                let query = if let Some(hub) = hub_weak.upgrade() {
+                    let q = hub.get_notes_query().to_string();
+                    state.lock().expect("state").notes_query = q.clone();
+                    q
+                } else {
+                    state.lock().expect("state").notes_query.clone()
+                };
                 let store = store.clone();
                 let hub_w = hub_weak.clone();
                 rt.spawn(async move {
-                    refresh_meetings(&store, &hub_w).await;
+                    refresh_notes(&store, &query, &hub_w).await;
+                });
+            });
+        }
+        // Meetings callbacks
+        {
+            let store = self.store.clone();
+            let state = Arc::clone(&self.state);
+            let hub_weak = self.hub.as_weak();
+            let rt = self.runtime.clone();
+            self.hub.on_meeting_refresh(move || {
+                let query = if let Some(hub) = hub_weak.upgrade() {
+                    let q = hub.get_meetings_query().to_string();
+                    state.lock().expect("state").meetings_query = q.clone();
+                    q
+                } else {
+                    state.lock().expect("state").meetings_query.clone()
+                };
+                let store = store.clone();
+                let hub_w = hub_weak.clone();
+                rt.spawn(async move {
+                    refresh_meetings(&store, &query, &hub_w).await;
                 });
             });
         }
@@ -1378,6 +1442,7 @@ impl UiApp {
         }
         {
             let store = self.store.clone();
+            let state = Arc::clone(&self.state);
             let hub_weak = self.hub.as_weak();
             let rt = self.runtime.clone();
             self.hub.on_meeting_delete(move |id| {
@@ -1385,6 +1450,7 @@ impl UiApp {
                 if id_s.is_empty() {
                     return;
                 }
+                let query = state.lock().expect("state").meetings_query.clone();
                 let store = store.clone();
                 let hub_w = hub_weak.clone();
                 rt.spawn(async move {
@@ -1396,7 +1462,7 @@ impl UiApp {
                             ("Failed to delete meeting.", true, false)
                         }
                     };
-                    refresh_meetings(&store, &hub_w).await;
+                    refresh_meetings(&store, &query, &hub_w).await;
                     let _ = slint::invoke_from_event_loop(move || {
                         if let Some(hub) = hub_w.upgrade() {
                             if clear_sel && hub.get_selected_meeting_id().as_str() == id_s {
@@ -2924,15 +2990,10 @@ async fn refresh_history(
 }
 
 async fn refresh_dictionary(store: &Store, state: &Arc<Mutex<UiState>>, hub_w: &Weak<HubWindow>) {
-    let (dict_q, snip_q) = hub_w
-        .upgrade()
-        .map(|h| {
-            (
-                h.get_dict_query().to_string(),
-                h.get_snippet_query().to_string(),
-            )
-        })
-        .unwrap_or_default();
+    let (dict_q, snip_q) = {
+        let st = state.lock().expect("state");
+        (st.dict_query.clone(), st.snippet_query.clone())
+    };
     let hb_loading = hub_w.clone();
     let _ = slint::invoke_from_event_loop(move || {
         if let Some(hub) = hb_loading.upgrade() {
@@ -2994,11 +3055,8 @@ async fn refresh_dictionary(store: &Store, state: &Arc<Mutex<UiState>>, hub_w: &
     });
 }
 
-async fn refresh_notes(store: &Store, hub_w: &Weak<HubWindow>) {
-    let query = hub_w
-        .upgrade()
-        .map(|h| h.get_notes_query().to_string())
-        .unwrap_or_default();
+async fn refresh_notes(store: &Store, query: &str, hub_w: &Weak<HubWindow>) {
+    let query = query.to_string();
     let hb_loading = hub_w.clone();
     let _ = slint::invoke_from_event_loop(move || {
         if let Some(hub) = hb_loading.upgrade() {
@@ -3032,11 +3090,8 @@ async fn refresh_notes(store: &Store, hub_w: &Weak<HubWindow>) {
     });
 }
 
-async fn refresh_meetings(store: &Store, hub_w: &Weak<HubWindow>) {
-    let query = hub_w
-        .upgrade()
-        .map(|h| h.get_meetings_query().to_string())
-        .unwrap_or_default();
+async fn refresh_meetings(store: &Store, query: &str, hub_w: &Weak<HubWindow>) {
+    let query = query.to_string();
     let hb_loading = hub_w.clone();
     let _ = slint::invoke_from_event_loop(move || {
         if let Some(hub) = hb_loading.upgrade() {
